@@ -17068,8 +17068,8 @@ function recordedReturn(rows, fn, call) {
   const got = /* @__PURE__ */ new Set();
   for (const c of rows) {
     const f0 = c.frames[0], from = c.frames[1];
-    if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || typeof c.ret?.s !== "string" || !from || !call.here(from)) continue;
-    if (args.every((v, k) => fixed[k] || (typeof v === "string" ? c.args.some((a) => a.frame === 0 && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
+    if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || typeof c.ret?.s !== "string" || c.awaited || !from || !call.here(from)) continue;
+    if (args.every((v, k) => fixed[k] || (typeof v === "string" ? c.args.some((a) => a.frame === 0 && !a.local && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
   }
   if (got.size > 1) return { no: "「记录加密调用」记到的同样输入的几次，返回的不一样（带随机数，或者用到了会变的值），不能用来核对" };
   for (const s of got) {
@@ -21654,7 +21654,7 @@ function describeCall(top, others = [], inCode) {
     const h = canon(a);
     if (!h) continue;
     learn(known, h, "参数 " + a.name, a.s !== void 0);
-    inputs.push("参数 " + a.name + "：" + rawText(a));
+    inputs.push("参数 " + a.name + (a.held ? "（返回时读的）" : "") + "：" + rawText(a));
   }
   if (top.partial) inputs.push("（" + top.partial + "）");
   const st = { steps: [], folded: 0, missing: 0 };
@@ -28425,13 +28425,25 @@ function renderRequestFields(r) {
 function contentTypeOf(r) {
   return (r.headers ?? []).find((h) => h.name.toLowerCase() === "content-type")?.value ?? null;
 }
+function dataText(s) {
+  if (/^\s*[{[]/.test(s)) {
+    try {
+      JSON.parse(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return /^[^=&\s]+=[^&]*(?:&[^=&\s]+=[^&]*)+$/.test(s);
+}
 function bodyProducer(r) {
   const body = (r.postData ?? "").trim();
   if (body.length < 16 || r.postDataTruncated) return null;
   let best = null;
   for (const c of cryptoCalls) {
-    if (c.partial || c.ret?.s !== body || c.time > r.time + 300 || best && c.time <= best.time) continue;
-    if (c.args.some((a) => a.frame === 0 && (a.s !== void 0 && sameBytesWritten(a.s, body) || a.h !== void 0 && sameBytesWritten(a.h, body)))) continue;
+    if (c.ret?.s !== body || c.time > r.time + 300 || best && c.time <= best.time) continue;
+    if (c.args.some((a) => a.frame === 0 && a.local !== "own" && !(a.local && a.s === body) && (a.s !== void 0 && sameBytesWritten(a.s, body) || a.h !== void 0 && sameBytesWritten(a.h, body)))) continue;
+    if (c.partial && !c.args.some((a) => a.frame === 0 && a.s !== void 0 && dataText(a.s))) continue;
     best = c;
   }
   return best;
@@ -28440,7 +28452,8 @@ function bodyPlainAtoms(r, f) {
   const made = f.where === "raw-body" ? null : bodyProducer(r);
   if (!made) return [];
   const body = (r.postData ?? "").trim();
-  return made.args.filter((a) => a.frame === 0 && a.s !== void 0 && a.s.length >= 2 && a.s !== body).slice(0, 3).map((a) => ({ label: "请求体加密前的明文（传给 " + made.label + " 的 " + a.name + "）", text: a.s, kind: "whole" }));
+  const loose = (a) => !!a.local || !!made.partial;
+  return made.args.filter((a) => a.frame === 0 && a.s !== void 0 && a.s.length >= 2 && a.s !== body && (!loose(a) || dataText(a.s))).sort((a, b) => Number(!!a.local) - Number(!!b.local)).slice(0, 3).map((a) => ({ label: "请求体加密前的明文（" + (a.local === "own" ? made.label + " 里的变量 " + a.name : a.local ? made.label + " 的参数 " + a.name + "，返回时的值" : "传给 " + made.label + " 的 " + a.name) + "）", text: a.s, kind: "whole" }));
 }
 const rsaModuliBy = /* @__PURE__ */ new Map();
 const bodyRsaBy = /* @__PURE__ */ new WeakMap();
@@ -29365,7 +29378,44 @@ function settleIn(row) {
     row.in = before + (first - before) / 2;
   }
 }
-const nestedIn = (b, a) => a.in !== void 0 && a.out !== void 0 && b.in !== void 0 && b.out !== void 0 && a.in < b.in && b.out < a.out;
+const returnUnseen = (c) => !c.ret && !(c.out !== void 0 && (!c.note || /不是字符串或字节$/.test(c.note)));
+function unseenLabels(l) {
+  const names2 = [...new Set(l.map((c) => c.label + (/^返回的是 Promise/.test(c.note ?? "") ? "，返回的是 Promise" : "")))];
+  return names2.slice(0, 3).join("；") + (names2.length > 3 ? " 等 " + names2.length + " 个" : "");
+}
+const nestedIn = (b, a) => a.in !== void 0 && a.out !== void 0 && b.in !== void 0 && b.out !== void 0 && a.in < b.in && b.out < a.out && (!a.waits || ranIn(b, a, true));
+let ranKept = { n: -1, last: void 0, bySeq: /* @__PURE__ */ new Map(), unseen: [], had: /* @__PURE__ */ new WeakMap() };
+function ranIn(b, a, sure) {
+  const n = cryptoCalls.length, last = cryptoCalls[n - 1];
+  if (ranKept.n !== n || ranKept.last !== last) ranKept = { n, last, bySeq: new Map(cryptoCalls.map((c) => [c.seq, c])), unseen: cryptoCalls.filter((c) => c.unseen), had: /* @__PURE__ */ new WeakMap() };
+  const { bySeq, unseen, had } = ranKept, kept = had.get(a) ?? /* @__PURE__ */ new Map();
+  had.set(a, kept);
+  const at = (c) => {
+    const key2 = c.seq * 2 + Number(sure), known = kept.get(key2);
+    if (known !== void 0) return known;
+    const through = (s) => {
+      if (s === a.seq) return true;
+      const o = bySeq.get(s);
+      return !!o && o.in !== void 0 && o.in > a.in && at(o);
+    };
+    const lost = (l) => unseen.some((u) => u.point === bySeq.get(l.find((s) => bySeq.has(s)) ?? 0)?.point && (u.out ?? Infinity) > c.in);
+    const yes = (c.under ?? []).some((l) => sure ? l.every(through) && !lost(l) : l.some(through));
+    kept.set(key2, yes);
+    return yes;
+  };
+  return at(b);
+}
+function moveBack(shift) {
+  for (const c of cryptoCalls) {
+    c.seq -= shift;
+    if (c.in !== void 0) c.in -= shift;
+    if (c.out !== void 0) c.out -= shift;
+    if (c.under) c.under = c.under.map((l) => l.map((s) => s ? s - shift : 0));
+    c.point = -1;
+  }
+}
+const mayNest = (b, a) => nestedIn(b, a) || !!a.waits && nestedIn(b, { ...a, waits: void 0 }) && ranIn(b, a, false);
+const mixedUp = (a) => a.waits && a.in !== void 0 && a.out !== void 0 ? cryptoCalls.filter((b) => b.in !== void 0 && a.in < b.in && b.in < a.out && ranIn(b, a, false) && !ranIn(b, a, true)) : [];
 function pointWhere(sc, d) {
   if (/^https?:/.test(sc.url)) return { url: sc.url };
   const hash = sc.url ? void 0 : cdpHashOf.get(d.scriptId);
@@ -29945,15 +29995,21 @@ function expandOnPath() {
         const own2 = row.args.filter((x) => x.frame === 0);
         const value = row.ret.s ?? row.ret.h ?? "";
         const got = own2.length && value.length >= 8 ? await localTry({ job: "match-calls", value, calls: [{ id: row.seq, args: own2 }], findings: modifiedFindings(), maxMs: 1200, slice: false }, "rec", "记录加密调用：核对 " + m.label + " 出错") : null;
-        let std = got?.matches.find((x) => x.how === "recomputed")?.kind ?? "";
+        const hit = got?.matches.find((x) => x.how === "recomputed");
+        let std = hit?.kind ?? "", inside2 = [hit?.msg, hit?.key].some((k) => k !== void 0 && !!own2[k]?.local);
         if (!std && own2.length && value.length >= 16) {
           const sources = own2.filter((x) => (x.s ?? x.h ?? "").length <= 4096).map((x) => x.s !== void 0 ? { from: x.name, text: x.s, near: true } : { from: x.name, bytes: (x.h.match(/../g) ?? []).map((y) => parseInt(y, 16)), near: true });
           const cr = sources.length ? await localTry({ job: "cipher", value, sources, maxMs: 1200 }, "rec", "记录加密调用：核对 " + m.label + " 出错") : null;
-          if (cr?.hit) std = cipherName(cr.hit);
+          if (cr?.hit) {
+            const h = cr.hit, used = [h.key.source, h.iv?.source].filter((x) => !!x).map((x) => x.from);
+            std = cipherName(h);
+            inside2 = own2.some((x) => !!x.local && (used.includes(x.name) || x.s !== void 0 && x.s === h.text));
+          }
         }
         if (recPoints[i] !== m) return;
         if (std) {
           m.standard = std;
+          m.inside = inside2 || void 0;
           m.pending = void 0;
           return;
         }
@@ -30113,12 +30169,7 @@ async function startCallRecording() {
       return;
     }
     const shift = cryptoCalls.reduce((m, c) => Math.max(m, c.seq, c.in ?? 0, c.out ?? 0), 0) + 1;
-    for (const c of cryptoCalls) {
-      c.seq -= shift;
-      if (c.in !== void 0) c.in -= shift;
-      if (c.out !== void 0) c.out -= shift;
-      c.point = -1;
-    }
+    moveBack(shift);
     recPoints.length = 0;
     recKeyTo.clear();
     nativeSeedAsked.clear();
@@ -31312,6 +31363,10 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
   if (!first) return { rows: out, place: null };
   const made = [];
   for (const m of marks) {
+    if (m.value.local) {
+      if (m.value.local === "own" && !through) made.push({ what: m.what, verb: m.verb, frame: 0, inside: true });
+      continue;
+    }
     const h = outermostHolder(c, m.value);
     if (!h) continue;
     let inside2 = false;
@@ -31389,7 +31444,7 @@ function jsonSourcesNear(c, atoms) {
       }
       if (!text || text.length > 2e5 || !/^\s*[{[]/.test(text) || seen.has(text)) continue;
       seen.add(text);
-      out.push({ label: (o === c ? "这次调用" : "传给 " + o.label + " ") + "的" + (a.h !== void 0 ? "字节（按 UTF-8 解开）" : "值") + " " + a.name, text });
+      out.push({ label: (o === c ? "这次调用" : a.local ? o.label + " 里" : "传给 " + o.label + " ") + "的" + (a.h !== void 0 ? "字节（按 UTF-8 解开）" : "值") + " " + a.name, text });
     }
   }
   return out;
@@ -31415,11 +31470,11 @@ async function explainCallParam(what, a, as, atoms, alive, c) {
     const near = spot || by ? null : literalNear(c, p.text);
     if (spot) out.push(spot.jump ? provLink("info", "其中 " + quoteShort(p.text) + " " + spot.text, "在代码里定位这个值", spot.jump) : provLine("info", "其中 " + quoteShort(p.text) + " " + spot.text));
     else if (by) {
-      const own2 = by.args.filter((x) => x.frame === 0 && x.s !== void 0).slice(0, 3);
+      const own2 = by.args.filter((x) => x.frame === 0 && !x.local && x.s !== void 0).slice(0, 3);
       const fr = by.frames[0];
       out.push(provLink(
         "ok",
-        whole + "是 " + by.label + " 返回的（这次调用之前 " + fmtAgo(Math.max(0, c.time - by.time)) + "，点这里定位）" + (own2.length ? "；传给它的值：" + own2.map((x) => x.name + " = " + quoteShort(x.s ?? "") + (atoms.find((t2) => t2.text === x.s) ? "（" + atoms.find((t2) => t2.text === x.s).label + "）" : "")).join("，") + (by.partial ? "（" + by.partial + "）" : "") : ""),
+        whole + "是 " + by.label + " 返回的（这次调用之前 " + fmtAgo(Math.max(0, c.time - by.time)) + "，点这里定位）" + (own2.length ? "；传给它的值" + (own2.some((x) => x.held) ? "（对象的内容是返回时读的）" : "") + "：" + own2.map((x) => x.name + " = " + quoteShort(x.s ?? "") + (atoms.find((t2) => t2.text === x.s) ? "（" + atoms.find((t2) => t2.text === x.s).label + "）" : "")).join("，") + (by.partial ? "（" + by.partial + "）" : "") : ""),
         "在代码里定位这个函数",
         () => {
           if (fr) void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => {
@@ -31432,7 +31487,7 @@ async function explainCallParam(what, a, as, atoms, alive, c) {
   }
   if (unknown) {
     const pointed = !!outermostHolder(c, a);
-    out.push(provLine("info", labelled || parts.length > 1 ? "其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" : whatSp + "不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" + (pointed ? "（怎么算的，看下面调用栈里标着「" + whatSp + "在…」的那一行）" : "（是从更上面的调用一路传下来的，看下面的调用栈）")));
+    out.push(provLine("info", labelled || parts.length > 1 ? "其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" : whatSp + "不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" + (a.local ? "" : pointed ? "（怎么算的，看下面调用栈里标着「" + whatSp + "在…」的那一行）" : "（是从更上面的调用一路传下来的，看下面的调用栈）")));
   }
   return { row: { k: what, v: s, m: s.length + " 个字符" + bytesAsText(as) + (named ? " · " + named : "") }, formula: labelled ? parts.map((p) => p.label ?? quoteShort(p.text)).join(" + ") : null, notes };
 }
@@ -31501,12 +31556,12 @@ async function processLines(c, alive) {
     const heapKids = kidsMeta.filter((k) => k.muted === "heap");
     const kidNames = (l) => l.slice(0, 3).map((k) => nameOf(k.label)).join("、");
     const mutedText = [hot.length ? kidNames(hot) + " 调用太频繁（在循环里），没有逐次记录" : "", deepKids.length ? kidNames(deepKids) + " 停在很深的调用里，记过一次就不再记录" : "", heapKids.length ? kidNames(heapKids) + " 因为页面内存涨多了，不再记录" : ""].filter(Boolean);
-    const state = depth === 0 ? "" : m?.standard ? "是" + (/^[A-Za-z]/.test(m.standard) ? " " : "") + m.standard + "（标准的：拿它的参数在本地重算过）" : m?.resolved && m.resolved.found === 0 ? "它里面没有再调用页面自己的函数：怎么算的就写在这个函数里" : mutedText.length ? "它里面的 " + mutedText.join("；") : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top2.time) ? "它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写" : m?.pending?.length ? "它里面还调用了 " + m.pending.length + " 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）" : "";
+    const state = depth === 0 ? "" : m?.standard && m.inside ? "里面用的是" + (/^[A-Za-z]/.test(m.standard) ? " " : "") + m.standard + "（标准的：拿它返回时的变量在本地重算过）" : m?.standard ? "是" + (/^[A-Za-z]/.test(m.standard) ? " " : "") + m.standard + "（标准的：拿它的参数在本地重算过）" : m?.resolved && m.resolved.found === 0 ? "它里面没有再调用页面自己的函数：怎么算的就写在这个函数里" : mutedText.length ? "它里面的 " + mutedText.join("；") : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top2.time) ? "它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写" : m?.pending?.length ? "它里面还调用了 " + m.pending.length + " 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）" : "";
     const inner = [usesBy.get(top2.point) ?? "", state].filter(Boolean).join("；");
     return {
       id: top2.seq,
       name: nameOf(top2.label),
-      args: [...top2.args.filter((a) => a.frame === 0 && !a.big).map((a) => ({ name: a.name, ...a.s !== void 0 ? { s: a.s } : { h: a.h ?? "" }, ...a.at !== void 0 ? { at: a.at } : {} })), ...(top2.lits ?? []).map((l) => ({ name: l.name, lit: l.text, at: l.at }))],
+      args: [...top2.args.filter((a) => a.frame === 0 && !a.big && !a.local).map((a) => ({ name: a.name, ...a.s !== void 0 ? { s: a.s } : { h: a.h ?? "" }, ...a.at !== void 0 ? { at: a.at } : {}, ...a.held ? { held: true } : {} })), ...(top2.lits ?? []).map((l) => ({ name: l.name, lit: l.text, at: l.at }))],
       ...top2.ret && !top2.ret.big ? { ret: top2.ret.s !== void 0 ? { s: top2.ret.s } : { h: top2.ret.h ?? "" } } : {},
       ...top2.note ? { note: top2.note } : {},
       ...top2.partial ? { partial: top2.partial } : {},
@@ -31535,6 +31590,8 @@ async function processLines(c, alive) {
     if (st.depth > 0) line.style.paddingLeft = st.depth * 18 + "px";
     out.push(line);
   }
+  const mixed = mixedUp(c).length;
+  if (mixed) out.push(provLine("info", "另有 " + mixed + " 次调用分不清是不是在这一次里面（它会停在半路，停着的时候也可能是它的另一次调用在执行），没有写进来"));
   if (proc.output) out.push(provLine(proc.outputComplete ? "ok" : "info", "输出：" + proc.output));
   else out.push(provLine("info", "输出：对不上上面任何一步的结果（最后一段是在这个函数自己里面算的，或者算它的函数没有记录到）"));
   const tail = [];
@@ -31555,8 +31612,10 @@ function traceStatusLine(c) {
   const kids = m.kids.map((i) => recPoints[i]).filter((k) => !!k);
   if (!kids.length) return provLine("info", "它调用的 " + m.resolved.found + " 个页面函数没能加进来记录" + (m.unlisted ? "（" + m.unlisted + " 个所在的脚本不在「文件」列表里，或对不上函数）" : m.depth >= TRACE_DEPTH_MAX ? "（已经往里追了 " + m.depth + " 层）" : "（记录的函数到了上限）") + "：再往里定不了");
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine("info", "往里追：它调用的 " + kids.length + " 个页面函数是这次调用之后才开始记录的；" + again);
-  if (c.partial && !c.late) return provLine("info", "它调用的 " + kids.length + " 个页面函数也记录了。它会停在半路，这次不一定是从头记的，分不清哪几次是在它里面调用的：这个值是不是最早从它里面出来的，看不出来");
-  const inside2 = cryptoCalls.filter((x) => nestedIn(x, c)).length;
+  if (c.partial && c.late === void 0) return provLine("info", "它调用的 " + kids.length + " 个页面函数也记录了。它会停在半路，这次不一定是从头记的，分不清哪几次是在它里面调用的：这个值是不是最早从它里面出来的，看不出来");
+  const dark = cryptoCalls.filter((x) => x !== c && returnUnseen(x) && x.in !== void 0 && c.in !== void 0 && c.out !== void 0 && x.in > c.in && (x.out ?? x.in) < c.out && (!c.waits || ranIn(x, c, false)));
+  const mixed = mixedUp(c).length;
+  const inside2 = cryptoCalls.filter((x) => nestedIn(x, c) || x.out === void 0 && dark.includes(x)).length;
   const hot = kids.filter((k) => k.muted === "hot" || k.muted === "dull");
   const deepKids = kids.filter((k) => k.muted === "deep");
   const heapKids = kids.filter((k) => k.muted === "heap");
@@ -31567,9 +31626,10 @@ function traceStatusLine(c) {
     hot.length ? hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + kidLabels(hot) + "）" : "",
     deepKids.length ? deepKids.length + " 个停在很深的调用里，记过一次就不再记录（" + kidLabels(deepKids) + "）" : "",
     heapKids.length ? heapKids.length + " 个因为页面内存涨多了不再记录（" + kidLabels(heapKids) + "）" : "",
-    inner.length ? inner.length + " 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（" + kidLabels(inner) + "）" : ""
+    inner.length ? inner.length + " 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（" + kidLabels(inner) + "）" : "",
+    dark.length ? dark.length + " 次没有记到返回值（" + unseenLabels(dark) + "）" : ""
   ].filter(Boolean);
-  return provLine(unseen.length || failed.length || m.unlisted || maybe ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + maybe + (unseen.length ? "；其中 " + unseen.join("；") + "，是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
+  return provLine(unseen.length || failed.length || m.unlisted || maybe ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次" + (mixed ? "，另有 " + mixed + " 次分不清是不是" : "") + "），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + maybe + (unseen.length ? "；其中 " + unseen.join("；") + "，是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
 }
 async function rsaLines(rsa, c, r, when, alive) {
   const out = [];
@@ -31942,7 +32002,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     if (!alive()) return null;
     const call = got ? owners[got.index] : void 0;
     if (got && call) {
-      const outer22 = cryptoCalls.filter((x) => x !== call && x.what === "cipher" && x.in !== void 0 && call.in !== void 0 && x.in < call.in && (x.out === void 0 || call.in < x.out) && call.time - x.time < 5e3).sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0] ?? null;
+      const outer22 = cryptoCalls.filter((x) => x !== call && x.what === "cipher" && x.in !== void 0 && call.in !== void 0 && x.in < call.in && (x.out === void 0 || call.in < x.out) && (!x.waits || ranIn(call, x, true)) && call.time - x.time < 5e3).sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0] ?? null;
       sm2v = { v: got, call, outer: outer22, when: when(call) };
     }
   }
@@ -31963,7 +32023,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
       if (got && call) sm2s = { m: got, call };
     }
   }
-  const gaps = before.filter((c) => c.partial).length;
+  const missed = before.filter((c) => c.partial && !c.ret).length, gaps = sm2c ? before.filter((c) => c.partial && (!c.ret || (c.ret.h ?? c.ret.s ?? "").length === 64)).length : missed;
   const sm2Note = "记录到 " + cryptoCalls.length + " 次加密调用，" + (gaps ? "记下的参数里没有 SM2 加密内部的 SM3 的输入（" : "里面没有 SM2 加密内部的 SM3 调用（输入是 ") + "x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了" + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : gaps ? "（发这次请求之前有 " + gaps + " 次调用的参数没有记全，SM3 的那次可能就在里面；也可能是页面里算 SM3 的函数没认出来，或没有记录到）" : "（页面里算 SM3 的函数没认出来，或没有记录到）");
   const bigCalls = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h })), ret: c.ret.h }));
   const recTexts = bigCalls.length ? [...new Set([...before, ...after].flatMap((c) => [...c.args.map((a) => a.s), c.ret?.s]).filter((s) => typeof s === "string" && s.length >= 1 && s.length <= 512))].slice(0, 400) : [];
@@ -31977,11 +32037,11 @@ async function recordedVerdictLines(r, f, alive, progress) {
   let outer2 = [];
   if (innermost) {
     const first = innermost.c;
-    const root = returnedAll.filter((x) => x.c === first || nestedIn(first, x.c)).sort((a, b) => (a.c.in ?? 0) - (b.c.in ?? 0))[0];
-    const within = returnedAll.filter((x) => x.c === root.c || nestedIn(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
+    const root = returnedAll.filter((x) => x.c === first || mayNest(first, x.c)).sort((a, b) => (a.c.in ?? 0) - (b.c.in ?? 0))[0];
+    const within = returnedAll.filter((x) => x.c === root.c || mayNest(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
     innermost = within[0] ?? innermost;
     const me = innermost.c;
-    outer2 = returnedAll.filter((x) => x.c !== me && nestedIn(me, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0));
+    outer2 = returnedAll.filter((x) => x.c !== me && mayNest(me, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0));
   }
   const returned = innermost?.m;
   let shown = null;
@@ -32041,7 +32101,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     res.settled = true;
   } else if (rsa && rsaCall) {
     shown = rsaCall;
-    through = libraryLayers(rsaCall, returnedAll.filter((x) => x.c !== rsaCall && nestedIn(rsaCall, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)));
+    through = libraryLayers(rsaCall, returnedAll.filter((x) => x.c !== rsaCall && mayNest(rsaCall, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)));
     const l = await rsaLines(rsa, rsaCall, r, when(rsaCall), alive);
     if (!l) return null;
     out.push(...l);
@@ -32092,7 +32152,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     produced = c.kind === "traced" || c.kind === "named" || c.kind === "shape";
     through = libraryLayers(c, outer2);
     for (const o of outer2.slice(0, 3)) {
-      const own2 = o.args.filter((a) => a.frame === 0 && a.s !== void 0 && a.s.length >= 4).slice(0, 3);
+      const own2 = o.args.filter((a) => a.frame === 0 && !a.local && a.s !== void 0 && a.s.length >= 4).slice(0, 3);
       const fr = o.frames[0];
       const texts = [];
       for (const a of own2) {
@@ -32102,7 +32162,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
       }
       out.push(provLink(
         "info",
-        "往外一层：" + o.label + " 也返回这个值（上面那次调用是在它执行期间发生的，点这里定位）" + (texts.length ? "；传给它的值：" + texts.join("，") + (o.partial ? "（" + o.partial + "）" : "") : ""),
+        "往外一层：" + o.label + " 也返回这个值（上面那次调用是在它执行期间发生的，点这里定位）" + (texts.length ? "；传给它的值" + (own2.some((a) => a.held) ? "（对象的内容是返回时读的）" : "") + "：" + texts.join("，") + (o.partial ? "（" + o.partial + "）" : "") : ""),
         "在代码里定位这个函数",
         () => {
           if (fr) void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => {
@@ -32113,7 +32173,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     }
     if (!res.settled && sm2c) res.note = sm2Note;
     else if (!res.settled) {
-      const others = new Set([...before, ...outer2].filter((x) => x.partial)).size;
+      const others = missed + new Set([...before, ...outer2].filter((x) => x.partial && x.ret && returnedAll.some((y) => y.c === x))).size;
       const lack = c.partial ? "（" + c.partial + "，不能靠这个说算法不标准）" : others ? "（记录到的调用里有 " + others + " 次的参数没有记全，不能靠这个说算法不标准）" : "";
       res.note = (produced ? c.label + " 不是认出的标准算法入口；" : "") + "拿这次调用的参数按标准的" + (search?.kinds.length ? " " + search.kinds.join("、") + "（连同 HMAC）" : "摘要") + "重算不出这个值" + (c.what === "cipher" ? "，当密文用这些参数当密钥也解不开" : "") + (lack ? lack : produced ? "：算法是页面自己写的，或在标准算法外面又处理过（它的代码见下面「加密位置」里标着「算出这个值的函数」的那一行）" : "");
       const procTop = outer2.length ? outer2[outer2.length - 1] : c;
@@ -32129,11 +32189,14 @@ async function recordedVerdictLines(r, f, alive, progress) {
       if (keptFromBefore(r, f)) res.note += "。这次的值和刷新前一样，这次调用可能只是读出存着的值，没有重算：" + recomputeHint(r, f);
       const st = traceStatusLine(c);
       if (st && (!res.process?.length || /最早是从这个函数里出来的/.test(st.textContent ?? ""))) out.push(st);
-      const own2 = c.args.filter((a) => a.frame === 0);
-      const list2 = (own2.length ? own2 : c.args).slice(0, 6);
-      const word = c.partial && !own2.length ? "变量 " : "参数 ";
-      out.push(provLine("info", list2.length && word === "变量 " ? "这次调用传给它的值没有记到（" + c.partial + "）。调用它的那几层里的变量（" + list2.length + " 个）：" : list2.length ? "这次调用传给它的值（" + list2.length + " 个" + (c.partial ? "；" + c.partial : "") + "）：" : c.partial ? "这次调用传给它的值没有记到（" + c.partial + "）" : "这次调用没有读到传给它的字符串或字节（参数是对象、数字，或没有参数）"));
-      for (const a of list2) {
+      const own2 = c.args.filter((a) => a.frame === 0 && !a.local);
+      const list2 = (own2.length || c.args.some((a) => a.local) ? own2 : c.args).slice(0, 6);
+      const vars = c.args.filter((a) => a.local && !(a.s !== void 0 ? a.s === c.ret?.s : a.h === c.ret?.h)).slice(0, Math.max(0, 6 - list2.length));
+      const passed = c.partial && !own2.length ? "变量 " : "参数 ";
+      out.push(provLine("info", list2.length && passed === "变量 " ? "这次调用传给它的值没有记到（" + c.partial + "）。调用它的那几层里的变量（" + list2.length + " 个）：" : list2.length ? "这次调用传给它的值（" + list2.length + " 个" + (list2.some((a) => a.held) ? "；对象的内容是返回时读的" : "") + (c.partial ? "；" + c.partial : "") + "）：" : c.partial ? "这次调用传给它的值没有记到（" + c.partial + "）" : "这次调用没有读到传给它的字符串或字节（参数是对象、数字，或没有参数）"));
+      for (const a of [...list2, ...vars]) {
+        const word = a.local === "own" ? "变量 " : a.local ? "参数 " : passed;
+        if (a === vars[0]) out.push(provLine("info", vars.some((x) => x.local === "changed") ? "它返回时的值（" + vars.length + " 个；参数在函数里可能改过）：" : "它返回时的变量（" + vars.length + " 个）："));
         if (a.s !== void 0 && a.s.length >= 4) {
           const l = await explainCallValue(word + a.name, a, void 0, atoms, alive, c);
           if (!l) return null;
@@ -32150,7 +32213,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
     const n = before.length;
     const seedIsThis = !!callRec.seedField && callRec.seedField.toLowerCase() === (f.where === "header" ? f.path.toLowerCase() : f.path.toLowerCase());
     const carried = carriedOverText(r, f);
-    res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次" + (gaps ? "，其中 " + gaps + " 次的参数没有记全" : "") + "）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : keptFromBefore(r, f) ? "。" + recomputeHint(r, f) : carried ? "。" + carried : (gaps ? "。参数没有记全的可能就是算它的那一次，不能靠重算不出说算法不标准；也可能算出来之后又处理过，或者算它的函数没有记录" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过") + (callRec.seeds && seedIsThis ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，" + (sameThroughLoad(r, f) ? recomputeHint(r, f) : "让页面再发一次，再点新请求里的这个字段") : callRec.seeds ? "；这次记录是从写「" + callRec.seedField + "」的函数往里追的，追不到这个字段" + (callRec.active ? "：要从这个字段追，先点「停止记录」，再点这个字段下面的「记录加密调用」" : "：点「再记录」会从这个字段的写入位置所在的函数往里追") : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
+    const unseen = before.filter((c) => !c.partial && returnUnseen(c));
+    res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次" + (gaps ? "，其中 " + gaps + " 次的参数没有记全，也没有记到返回值" : "") + (unseen.length ? (gaps ? "，另有 " : "，其中 ") + unseen.length + " 次没有记到返回值" : "") + "）：" + (gaps || unseen.length ? "记到的返回值里没有这个值" : "没有哪一次的返回值是这个值") + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : keptFromBefore(r, f) ? "。" + recomputeHint(r, f) : carried ? "。" + carried : (gaps ? "。参数没有记全的" + (unseen.length ? "、没有记到返回值的（" + unseenLabels(unseen) + "）" : "") + "可能就是算它的那一次，不能靠重算不出说算法不标准；也可能算出来之后又处理过，或者算它的函数没有记录" : unseen.length ? "。没有记到返回值的可能就是算它的那一次（" + unseenLabels(unseen) + "）；也可能算出来之后又处理过，或者算它的函数没有记录" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过") + (callRec.seeds && seedIsThis ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，" + (sameThroughLoad(r, f) ? recomputeHint(r, f) : "让页面再发一次，再点新请求里的这个字段") : callRec.seeds ? "；这次记录是从写「" + callRec.seedField + "」的函数往里追的，追不到这个字段" + (callRec.active ? "：要从这个字段追，先点「停止记录」，再点这个字段下面的「记录加密调用」" : "：点「再记录」会从这个字段的写入位置所在的函数往里追") : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
   }
   if (shown) {
     res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
@@ -34141,7 +34205,7 @@ async function recordedKeyDecrypt(value, r, alive) {
   const add = (row, role, name, v) => {
     if (v.big || cands.length >= 80) return;
     const lab = labelInText(row.label);
-    const from = role === "ret" ? "记录到的" + lab + "这次的返回值" : "记录到的变量 " + name + "（传给" + lab + "的）";
+    const from = role === "ret" ? "记录到的" + lab + "这次的返回值" : "记录到的变量 " + name + (v.local ? "（" + lab.trim() + " 里的）" : "（传给" + lab + "的）");
     if (v.s !== void 0) {
       if (v.s.length < 8 || v.s.length > 128 || v.s === value || seen.has("s" + v.s)) return;
       seen.add("s" + v.s);
@@ -34718,7 +34782,7 @@ async function showResponseIn(r, out) {
     const from = !!st.place && c.frames.length > 1;
     recPlace = [
       from ? placeHead("解密", st.place) : provHead("ok", "解密位置", c.label),
-      provEvidence("依据：" + (c.time >= r.time - 50 ? "发这次请求之后 " + fmtAgo(Math.max(0, c.time - r.time)) : "更早的一次请求返回过同样的密文，那时") + (from ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (via ? "它里面的 " + via.label + " 收到的" : arg2.frame === 0 ? "传给它的" : "调用它的那几层里的") + "变量 " + arg2.name + " 就是这段密文" + (arg2.s === void 0 ? "（解码后的字节）" : "")),
+      provEvidence("依据：" + (c.time >= r.time - 50 ? "发这次请求之后 " + fmtAgo(Math.max(0, c.time - r.time)) : "更早的一次请求返回过同样的密文，那时") + (from ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (via ? "它里面的 " + via.label + " 收到的" : arg2.local ? "它里面的" : arg2.frame === 0 ? "传给它的" : "调用它的那几层里的") + "变量 " + arg2.name + " 就是这段密文" + (arg2.s === void 0 ? "（解码后的字节）" : "")),
       ...st.rows
     ];
     const sources = c.args.filter((a) => a !== arg2 && (a.s ?? a.h ?? "").length >= 1 && (a.s ?? a.h ?? "").length <= 4096).map((a) => a.s !== void 0 ? { from: "记录到的变量 " + a.name, text: a.s, near: true } : { from: "记录到的变量 " + a.name, bytes: (a.h.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true });

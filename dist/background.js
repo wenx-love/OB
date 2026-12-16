@@ -555,6 +555,31 @@ function suspends(src, fn) {
   if (t2?.kind === "name" && t2.text === "function" && src[t2.s - 1] !== ".") return isAsync(backToken(src, t2.s));
   return isAsync(t2);
 }
+function paramsOf(src, fn) {
+  if (!(fn >= 0 && fn < src.length)) return null;
+  const h = src[fn] === "(" ? null : arrowHead(src, fn), from = h ? h.params : fn;
+  const close = src[from] === "(" ? scan(src, from, "") : h ? h.arrow : -1;
+  if (close < 0) return null;
+  let body = skipTrivia(src, close);
+  if (src.startsWith("=>", body)) body = skipTrivia(src, body + 2);
+  else if (src[body] !== "{") return null;
+  const code = codeOnly(src, from, close);
+  if (code === null || code.includes("\\")) return null;
+  const names = /* @__PURE__ */ new Set();
+  let depth = 0, value = -1;
+  for (const m of code.matchAll(new RegExp(NAME + "|=>|[=!<>]=+|[()\\[\\]{},=]", "g"))) {
+    const t = m[0];
+    if ("([{".includes(t)) depth++;
+    else if (")]}".includes(t)) {
+      if (--depth < value) value = -1;
+    } else if (t === ",") {
+      if (depth === value) value = -1;
+    } else if (t === "=") {
+      if (value < 0) value = depth;
+    } else if (value < 0 && !/^[\d=!<>]/.test(t) && !/^\s*:/.test(code.slice(m.index + t.length))) names.add(t);
+  }
+  return { names, body };
+}
 function asyncOnly(src, fn) {
   if (suspends(src, fn) !== true) return false;
   if (src[fn] !== "(") return true;
@@ -749,7 +774,7 @@ function codeOnly(src, from, end) {
 }
 const ASSIGN_MAX = 2e5;
 const STORE = "\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])", STEP = "(?:\\+\\+|--)";
-const MUTATE = "\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin)\\s*\\(";
+const MUTATE = "\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set)\\s*\\(";
 const ARGUMENTS = /(?<![\w$]|(?<!\.\.)\.\s*)arguments(?![\w$])/g, ARGUMENTS_READ = new RegExp("(?<![\\w$]|\\.\\s*)(?<!" + STEP + "\\s*)(?<!delete\\s+)arguments\\s*(?:\\.\\s*length(?![\\w$])|\\[[^\\[\\]]*\\])(?!" + STORE + "|\\s*" + STEP + ")|\\.\\s*apply\\s*\\([^()]*,\\s*arguments\\s*\\)|\\.\\s*slice\\s*\\.\\s*call\\s*\\(\\s*arguments(?![\\w$])|(?:\\.\\.\\.|(?<![\\w$.])of\\s)\\s*arguments\\s*\\)", "g");
 let lastCode = null;
 function mayAssign(src, fn, from, end, name) {
@@ -947,6 +972,7 @@ const capReturns = (locs) => {
 const placeKey = (l) => (l?.scriptId ?? "") + ":" + (l?.lineNumber ?? 0) + ":" + (l?.columnNumber ?? 0);
 const placeOf = (l) => ({ scriptId: String(l?.scriptId ?? ""), lineNumber: Number(l?.lineNumber ?? 0), columnNumber: Number(l?.columnNumber ?? 0) });
 const samePlace = (a, b) => a?.lineNumber === b?.lineNumber && (a?.columnNumber ?? 0) === (b?.columnNumber ?? 0);
+const isFresh = (by) => /^Promise\.(?:then|catch|finally)$/.test(String(by ?? ""));
 const callersOf = (stack, from = 1) => stack.slice(from, from + 64).map((f) => placeKey(f?.location)).join(" ");
 const exactUrl = (url) => "^" + url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "$";
 const MAX_TEXT = 2e5;
@@ -1208,6 +1234,8 @@ class CallRecorder {
   doubt = /* @__PURE__ */ new Set();
   /** 记录的函数里有没有可能给哪个变量重新赋值（见 mayAssign） */
   assigns = /* @__PURE__ */ new Map();
+  /** 返回时才读变量的函数（键是 frameFn）：参数表里的名字，函数体在源码的哪一段，各个名字在里面会不会改（见 mayAssign）。看不出来的 null（见 asPassed） */
+  heads = /* @__PURE__ */ new Map();
   /** 停在半路的几次调用里有一次返回了、认不出是哪一次时，当时开着的那几条（见 sameArgs） */
   unclear = /* @__PURE__ */ new WeakSet();
   /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
@@ -1294,6 +1322,13 @@ class CallRecorder {
   docs = 0;
   /** 还在开始记录：断点没有下完（见 start） */
   starting = false;
+  /**
+   * 正在下断点的（开始记录、中途加函数），和正在做的停止。停止要等它们看到已经停了、收了尾才算完，再开始要等停止做完：答复到了只看 active，就知道是不是停止以后
+   * 才下好的（见 put）。2026-12-16 6d 在 Chrome 里核对，原来：还没开始完就停止（开始以后马上关了面板），开始照样走完，又记了起来，最长 15 分钟；还在加函数时
+   * 停止、再开始，旧的下标指到了新的一批里，两个函数的调用标反了
+   */
+  arming = /* @__PURE__ */ new Set();
+  ending = null;
   lastGen = 0;
   /** 这次暂停到时放行的计时（见 PAUSE_GUARD_MS） */
   guardTimer = null;
@@ -1453,7 +1488,29 @@ class CallRecorder {
     return this.active;
   }
   async start(plan) {
-    if (this.active) await this.stop("重新开始");
+    while (this.active || this.ending || this.arming.size) await (this.active || this.ending ? this.stop("重新开始") : Promise.allSettled(this.arming));
+    return this.during(this.begin(plan));
+  }
+  during(p) {
+    const off = () => {
+      this.arming.delete(p);
+    };
+    this.arming.add(p);
+    p.then(off, off);
+    return p;
+  }
+  /**
+   * 下断点。停止以后不再下；等答复的时候停止了的，下好了就撤掉：停止的时候不知道它的编号。2026-12-16 6d 在 Chrome 里核对，原来：正给浏览器自带的函数下断点时
+   * 停止，后下好的没人撤，以后页面每调一次都停一下
+   */
+  async put(method, params) {
+    if (!this.active) return null;
+    const r = await this.send(method, params);
+    if (this.active) return r;
+    this.discard(String(r?.breakpointId ?? ""));
+    return null;
+  }
+  async begin(plan) {
     this.plan = plan;
     this.bps.clear();
     this.pbps.clear();
@@ -1468,6 +1525,7 @@ class CallRecorder {
     this.climbedAt.clear();
     this.climbedIdx.clear();
     this.lazyRows = /* @__PURE__ */ new WeakSet();
+    this.heads.clear();
     this.climbs = 0;
     this.gone.clear();
     this.nests.clear();
@@ -1520,7 +1578,7 @@ class CallRecorder {
     const noted = this.noteOthers(0, doc);
     void this.deferReturns();
     let watches = [];
-    if (this.watches.length) {
+    if (this.watches.length && this.active) {
       try {
         await this.send("Page.enable", {});
         const r = await this.send("Page.addScriptToEvaluateOnNewDocument", { source: "debugger;\n//# sourceURL=" + FIRST_STATEMENT_URL });
@@ -1535,7 +1593,7 @@ class CallRecorder {
     }
     const wasm = await this.armWasm();
     this.starting = false;
-    this.active = this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || this.watches.length > 0 && this.firstStmt !== null;
+    this.active &&= this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || this.watches.length > 0 && this.firstStmt !== null;
     if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => {
       void this.stop("到了时间上限（" + Math.round(plan.maxMs / 6e4) + " 分钟）");
@@ -1576,7 +1634,7 @@ class CallRecorder {
         state.set(fi, st);
         const bp = { fn: fi, role: b.role, byUrl, sid, col: b.at };
         try {
-          const r = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: m.url, lineNumber: 0, columnNumber: b.at }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: sid, lineNumber: 0, columnNumber: b.at } });
+          const r = byUrl ? await this.put("Debugger.setBreakpointByUrl", { url: m.url, lineNumber: 0, columnNumber: b.at }) : await this.put("Debugger.setBreakpoint", { location: { scriptId: sid, lineNumber: 0, columnNumber: b.at } });
           const id = String(r?.breakpointId ?? "");
           if (!id) continue;
           this.wasmBps.set(id, bp);
@@ -1621,7 +1679,7 @@ class CallRecorder {
     for (const bp of [...this.wasmAt.values()]) {
       if (bp.sid !== sid || bp.byUrl || this.wasmFns[bp.fn]?.muted) continue;
       try {
-        const r = await this.send("Debugger.setBreakpoint", { location: { scriptId: sid, lineNumber: 0, columnNumber: bp.col } });
+        const r = await this.put("Debugger.setBreakpoint", { location: { scriptId: sid, lineNumber: 0, columnNumber: bp.col } });
         const id = String(r?.breakpointId ?? "");
         if (id) this.wasmBps.set(id, bp);
       } catch {
@@ -1707,7 +1765,7 @@ class CallRecorder {
           const loc = await this.locationOf(o.objectId);
           if (doc !== this.docs) break;
           const condition = watchCondition(w);
-          const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId, ...condition ? { condition } : {} });
+          const bp = await this.put("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId, ...condition ? { condition } : {} });
           const id = String(bp?.breakpointId ?? "");
           if (!id) continue;
           if (doc !== this.docs) break;
@@ -1750,7 +1808,9 @@ class CallRecorder {
   /** 记录中途再加几个函数（往里追到的）。base：第一个新加的在 points 里的下标 */
   async add(points) {
     const plan = this.plan;
-    if (!this.active || !plan) return { base: -1, points: [] };
+    return this.active && plan ? this.during(this.addTo(plan, points)) : { base: -1, points: [] };
+  }
+  async addTo(plan, points) {
     const base = plan.points.length, doc = this.docs;
     const take = points.slice(0, Math.max(0, POINTS_MAX - (base - this.gone.size)));
     plan.points.push(...take);
@@ -1762,7 +1822,8 @@ class CallRecorder {
   }
   /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
   async arm(index, p, doc) {
-    const left = { ok: false, error: "下断点的时候网页换了，这个函数没有下上" }, now = this.hooks.script?.(p.scriptId);
+    const left = { ok: false, error: "下断点的时候网页换了，这个函数没有下上" }, off = { ok: false, error: "下断点的时候记录停止了" }, now = this.hooks.script?.(p.scriptId);
+    if (!this.active) return off;
     if (doc !== this.docs || (p.url ? now?.url && now.url !== p.url : p.hash && now?.hash && now.hash !== p.hash)) return left;
     try {
       const s = await this.sourceOf(p.scriptId);
@@ -1807,7 +1868,7 @@ class CallRecorder {
         const ok = here ? await Promise.all((at?.length ? at : [p.scriptId]).map((sid) => this.returnsIn(index, l, sid))) : [!!at];
         if (ok.some(Boolean)) retOk = true;
       }
-      if (!at && !retOk) return { ok: false, error: "设不上断点（这个位置可能已经有断点）" };
+      if (!at && !retOk) return this.active ? { ok: false, error: "设不上断点（这个位置可能已经有断点）" } : off;
       return { ok: true, entry: !!at, ret: retOk };
     } catch (e) {
       return { ok: false, error: String(e?.message ?? e).slice(0, 160) };
@@ -2049,7 +2110,7 @@ class CallRecorder {
     const list = [...this.planned].filter(([i, pl]) => i >= from && !!pl.hash && pl.fn >= 0 && !!this.plan?.points[i]?.url);
     for (const url of new Set(list.map(([i]) => this.plan.points[i].url))) {
       const there = await Promise.all((this.hooks.scriptsAt?.(url) ?? []).map(async (id) => ({ at: this.hooks.script?.(id), src: await this.rawSource(id) })));
-      if (doc !== this.docs) return;
+      if (!this.active || doc !== this.docs) return;
       for (const [i, pl] of list) {
         if (this.plan?.points[i]?.url !== url || !there.length) continue;
         pl.twin = there.some(({ at, src }) => !(at?.hash === pl.hash && at.startLine === pl.text.line && at.startColumn === pl.text.column) && (src === null || movedTo(pl.text.src, pl.fn, pl.body, pl.end, src) !== -1));
@@ -2080,7 +2141,7 @@ class CallRecorder {
     if (!byUrl) this.dropSite(placeKey({ scriptId: p.scriptId, ...pos }));
     let r, via;
     try {
-      r = byUrl ? await this.send("Debugger.setBreakpointByUrl", { ...p.url ? how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url } : { scriptHash: p.hash }, ...pos }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos } });
+      r = byUrl ? await this.put("Debugger.setBreakpointByUrl", { ...p.url ? how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url } : { scriptHash: p.hash }, ...pos }) : await this.put("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos } });
     } catch (e) {
       via = byUrl || role !== "return" ? void 0 : this.mateAt(index, p.scriptId, at, !!how.early);
       if (!via) throw e;
@@ -2093,7 +2154,7 @@ class CallRecorder {
       return null;
     }
     const placed = byUrl ? Array.isArray(r.locations) ? r.locations : [] : r.actualLocation ? [{ ...r.actualLocation, scriptId: p.scriptId }] : [];
-    if (!this.active || this.muted.has(index) || role === "return" && (!byUrl || how.early) && placed.some((x) => String(x?.scriptId ?? "") === p.scriptId && !samePlace(x, at))) {
+    if (this.muted.has(index) || role === "return" && (!byUrl || how.early) && placed.some((x) => String(x?.scriptId ?? "") === p.scriptId && !samePlace(x, at))) {
       if (via) return null;
       this.retire(id);
       void this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
@@ -2439,7 +2500,7 @@ class CallRecorder {
             const sid = here.scriptId, keys = [bp.point + " ", bp.point + " " + sid];
             if (!this.skipped && hit.some((b) => b.point === bp.point && b.role === "entry" && b.byUrl && !b.old?.includes(sid))) for (const k of keys) this.blind.get(k)?.add(sid);
             const unknown = keys.filter((k) => this.blind.has(k) && !this.blind.get(k).has(sid) && this.blind.delete(k)).length > 0;
-            if (this.again(bp.point, at, stack)) {
+            if (this.again(bp.point, at, stack, params.asyncStackTrace?.description)) {
               if ((this.once.has(bp.point) || this.manyRounds(bp.point)) && !(loop.back && this.tooHot(bp.point, p))) await this.entryOff(bp.point, top);
               continue;
             }
@@ -2465,8 +2526,15 @@ class CallRecorder {
           if (this.tooHot(bp.point, p)) continue;
           if (p.kind === "shape" && !deep) await this.climb(params, bp.point, gen);
           const lazy = hasReturn && this.lazy(bp.point, p);
-          const row = lazy ? this.bareRow(params, bp.point, p) : await this.readEntry(params, bp.point, p, gen);
-          if (!lazy && this.mayGoOn(bp.point, stack)) this.settled(bp.point, row, "可能是停在半路、接着执行的一次");
+          const row = lazy ? await this.bareRow(params, bp.point, p, gen) : await this.readEntry(params, bp.point, p, gen);
+          if (row.partial) row.late = false;
+          if (this.mayGoOn(bp.point, stack, params.asyncStackTrace?.description)) {
+            row.unseen = true;
+            if (!lazy) {
+              this.settled(bp.point, row, "可能是停在半路、接着执行的一次");
+              delete row.late;
+            }
+          }
           if (!hasReturn) await this.resolveCallees(top, bp.point, p, gen);
           if (hasReturn && this.past(gen)) {
             this.noReturn(row);
@@ -2494,6 +2562,8 @@ class CallRecorder {
           } else this.push(row);
         } else {
           if (this.nests.get(bp.point)?.key === "fn:" + frameFn(top)) ended.push(bp.point);
+          const by = params.asyncStackTrace?.description, value = await this.settledValue(top.returnValue, gen), back = value ? { ...top, returnValue: value } : top;
+          if (this.past(gen)) return;
           const found = this.climbedIdx.has(bp.point);
           if (found && kept) {
             if (this.tooHot(bp.point, p)) continue;
@@ -2503,17 +2573,18 @@ class CallRecorder {
             continue;
           }
           const pl = this.planned.get(bp.point), call = this.loops.find((c) => c.index === bp.point && !c.away && this.frameOf(c.at, stack) === 0);
-          const own = call && !(call.unknown && pl?.waits) && (!pl?.gen || this.siteOk(call)) ? call : void 0;
+          const own = call && !(call.unknown && pl?.waits) && (!pl?.gen || this.siteOk(call)) && !(value && pl?.waits && !pl.gen && !this.surely(call, stack, by)) ? call : void 0;
           const left = own ? this.takeRow(bp.point, own.row) : this.takeOpen(bp.point, top, stack);
-          let row = Array.isArray(left) ? void 0 : left, skip = false, made = false;
+          let row = Array.isArray(left) ? void 0 : left, skip = false, made = false, unseen = false;
           if (Array.isArray(left)) {
             const now = await this.readEntry(params, bp.point, p, gen);
             if (this.past(gen)) return;
-            const is = this.sameArgs(bp.point, left, now, stack);
+            const is = this.sameArgs(bp.point, left, now, stack, !!value);
             if (is) row = is;
-            else if (is === null || top.returnValue?.subtype !== "promise") {
-              row = pl ? this.settled(bp.point, now, is === null ? void 0 : "分不清是哪一次调用返回的") : now;
+            else if (is === null || back.returnValue?.subtype !== "promise") {
+              row = pl || value ? this.settled(bp.point, now, is === null ? void 0 : "分不清是哪一次调用返回的") : now;
               made = true;
+              unseen = is === null;
             } else skip = true;
           } else if (row && own && !pl?.waits && !this.lazyRows.has(row) && this.mayBeOther(own)) {
             const had = row, now = await this.readEntry(params, bp.point, p, gen);
@@ -2530,7 +2601,9 @@ class CallRecorder {
             row = this.atReturn(bp.point, now);
           }
           if (pl?.loop) {
-            this.loops = this.loops.filter((c) => c !== call && (!row || c.row !== row));
+            const over = own || !row || !call?.row || call.row === row ? call : void 0;
+            if (call && !over) call.away = true;
+            this.loops = this.loops.filter((c) => c !== over && (!row || c.row !== row));
             if (!call && this.once.has(bp.point)) this.calledFrom(bp.point, stack);
             later.push(this.entryOn(bp.point, stack.slice(1), false, gen).then(() => this.keepSites()));
           }
@@ -2542,8 +2615,8 @@ class CallRecorder {
             if (p.kind === "shape" && this.insideKnown(bp.point, p, stack, false)) continue;
             if (this.tooHot(bp.point, p)) continue;
             if (p.kind === "shape" && !deep) await this.climb(params, bp.point, gen);
-            row = this.lazy(bp.point, p) ? this.bareRow(params, bp.point, p) : await this.readEntry(params, bp.point, p, gen);
-            made = true;
+            row = this.lazy(bp.point, p) ? await this.bareRow(params, bp.point, p, gen) : await this.readEntry(params, bp.point, p, gen);
+            made = unseen = true;
             if (!this.lazyRows.has(row) && !pl?.rets.includes(pl.entry)) {
               if (pl?.waits) this.settled(bp.point, row);
               else this.atReturn(bp.point, row);
@@ -2555,11 +2628,17 @@ class CallRecorder {
             row.up = true;
             if (!waits) row.in = twin.in;
           }
-          await this.readReturn(top, row, gen);
-          const worth = this.worthReading(top, row);
+          if (value) row.awaited = true;
+          const yields = pl?.gen ?? true;
+          if (this.mayWait(bp.point, top) && (yields || stack.length === 1)) {
+            row.waits = yields ? "gen" : "async";
+            if (unseen) row.unseen = true;
+          }
+          await this.readReturn(back, row, gen);
+          const worth = this.worthReading(back, row);
           if (this.lazyRows.has(row)) {
             this.lazyRows.delete(row);
-            if (worth) await this.readAtReturn(top, row, gen);
+            if (worth) await this.readAtReturn(top, row, gen, !made || row.in === twin?.in);
           }
           if (p.prims) {
             const k = this.primOpen.findIndex((x) => x.row === row);
@@ -2800,7 +2879,7 @@ class CallRecorder {
           this.wasmOpen = this.wasmOpen.filter((x) => x.fn !== b.fn || x.depth < frames.length);
           if (isWasmFrame(frames[1]) || this.wasmTooHot(b.fn)) continue;
           const t0 = Date.now();
-          const row = { seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: f.label, kind: "wasm", what: "wasm", frames: frames.slice(0, 12).map(frameOf), args: [] };
+          const row = { seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: f.label, kind: "wasm", what: "wasm", frames: frames.slice(0, 12).map(frameOf), args: [], ...this.underOf(frames, []) };
           if (row.frames[0] && !row.frames[0].url) row.frames[0].url = f.url;
           const ask = (m, q) => this.read(gen, m, q, true);
           const vals = await wasmParams(ask, top, f.params).catch(() => []);
@@ -2935,7 +3014,7 @@ class CallRecorder {
         const o = all ? all[i] : await this.evalOne(callFrameId, pr.expr, gen);
         if (!o?.objectId || o.type !== "function") return;
         const loc = await this.locationOf(o.objectId, (m, q) => this.read(gen, m, q));
-        const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId });
+        const bp = await this.put("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId });
         const id = String(bp?.breakpointId ?? "");
         if (id && doc === this.docs) this.pbps.set(id, { prim: i, native: !loc });
       } catch {
@@ -3280,6 +3359,8 @@ class CallRecorder {
     const mine = l.filter((r) => (this.openAt.get(r)?.fn ?? fn) === fn);
     const here = mine.filter((r) => this.sameSpot(r, stack, below));
     const waits = mine.length ? this.mayWait(index, top) ?? !here.length : false;
+    const pl = this.planned.get(index);
+    if (waits && pl && !pl.gen && stack.length > 1 && here.length && !this.once.has(index) && !this.doubt.has(index) && !this.skipped) return this.takeRow(index, here[here.length - 1]);
     if (waits && mine.length && !mine.some((r) => this.lazyRows.has(r)) && !(mine.length === 1 && this.fromStart(index, String(top.location?.scriptId ?? "")))) return mine;
     const row = waits ? here[0] ?? mine[0] : here[here.length - 1];
     if (!row) return void 0;
@@ -3292,27 +3373,22 @@ class CallRecorder {
   /**
    * 停在半路的那几次调用里（rows），现在（now：照现在读到的）返回的是哪一次。null：哪一次都不是；undefined：分不清（可能是的那几条记在 unclear 里）。
    * 函数里从不重新赋值的参数（见 mayAssign）不一样的，不是它。剩下的：
-   *  - 生成器返回的是值，配错了就是错的（2026-12-16 5d 核对：抛了异常的那一次，领走了后一次的返回值，因为有一个参数碰巧一样）：要认准。每次进去都记下了的（见
+   *  - 生成器、有了结果的 async 函数（value）返回的是值，配错了就是错的（2026-12-16 5d 核对：抛了异常的那一次，领走了后一次的返回值，因为有一个参数碰巧一样）：要认准。每次进去都记下了的（见
    *    fromStart），就在剩下的里面；不然要剩下的每一条参数都和现在一样、都是从不重新赋值的。剩下几条的，参数、调用它的地方都一样才不用分
-   *  - async 函数返回的是 Promise，没有值可记，认错了只是说明写得不对：剩下一条就是它；几条的，进去时读到的值现在都还在的那一次（里面的变量后来才有值，不比），
+   *  - 返回的 Promise 还没有结果的，没有值可记，认错了只是说明写得不对：剩下一条就是它；几条的，进去时读到的值现在都还在的那一次（里面的变量后来才有值，不比），
    *    几次都对得上时取对上的最多的。都对不全的（参数在里面改过了）：对上的最多、只有一次这么多的。取不到源码、看不出会不会停在半路的也这样认
    * 几条都行的：有同一串调用位置的先取，再取最早的（先进去的先做完）
    */
-  sameArgs(index, rows, now, stack) {
-    const pl = this.planned.get(index), below = callersOf(stack);
-    const own = (r) => r.args.filter((x) => x.frame === 0 && x.at !== void 0);
-    const has = (r) => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text]))];
-    const names = (r) => [...own(r), ...r.lits ?? []].map((x) => x.name);
-    const have = new Set(has(now)), got = names(now);
-    const could = rows.filter((r) => !this.differs(index, r, now));
+  sameArgs(index, rows, now, stack, value) {
+    const pl = this.planned.get(index), below = callersOf(stack), { could, still, have, has, same } = this.fits(index, rows, now);
     if (!could.length) return null;
     let l = could;
-    if (pl?.gen) {
-      const same = (r) => {
-        const n = names(r);
-        return has(r).every((x) => have.has(x)) && !n.some((x) => this.mayChange(index, x)) && got.every((x) => n.includes(x) || this.mayChange(index, x) || !!r.partial && x.includes("."));
-      };
-      const sure = (this.fromStart(index, String(stack[0]?.location?.scriptId ?? "")) || could.every(same)) && new Set(could.map((r) => JSON.stringify([has(r), this.openAt.get(r)?.below]))).size === 1;
+    if (pl?.gen || value) {
+      if (still.length && still.length < could.length) {
+        l = still;
+        for (const r of still) for (const x of r.args) if (x.frame === 0 && x.name.includes(".")) x.held = true;
+      }
+      const sure = (this.fromStart(index, String(stack[0]?.location?.scriptId ?? "")) || l.every(same)) && new Set(l.map((r) => JSON.stringify([has(r), this.openAt.get(r)?.below]))).size === 1;
       if (!sure) l = [];
     } else if (could.length > 1 || !pl) {
       const fits = could.map((r) => {
@@ -3354,6 +3430,23 @@ class CallRecorder {
     if (n < limit) return;
     this.unarm(index, "dull");
     this.hooks.log("info", "记录加密调用：" + p.label + " 连着 " + limit + " 次返回的都不是字符串或字节（取对象、取模块的工具函数），不再记录它");
+  }
+  /**
+   * 开着的几条（rows）里，现在这一帧里的值（now）可能是哪几条的。could：从不重新赋值的参数没有不一样的。still（生成器不分）：里面记到的值现在都还在、函数自己不改的
+   */
+  fits(index, rows, now) {
+    const pl = this.planned.get(index);
+    const own = (r) => r.args.filter((x) => x.frame === 0 && x.at !== void 0);
+    const has = (r) => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text]))];
+    const names = (r) => [...own(r), ...r.lits ?? []].map((x) => x.name);
+    const have = new Set(has(now)), got = names(now);
+    const could = rows.filter((r) => !this.differs(index, r, now));
+    const same = (r) => {
+      const n = names(r);
+      return has(r).every((x) => have.has(x)) && !n.some((x) => this.mayChange(index, x)) && got.every((x) => n.includes(x) || this.mayChange(index, x) || !!r.partial && x.includes("."));
+    };
+    const still = pl && !pl.gen ? could.filter((r) => has(r).length > 0 && same(r)) : [];
+    return { could, still, have, has, same };
   }
   /** 这一条返回了：不再是开着的 */
   takeRow(index, row) {
@@ -3404,9 +3497,9 @@ class CallRecorder {
    * 停在入口上（不是记着的哪一次，见 again），可能是停在半路、没记着的一次接着执行：接着执行时还会经过入口的（见 comesBack）。async 函数接着执行时外面没有别的
    * 函数，外面有的就是刚进去
    */
-  mayGoOn(index, stack) {
+  mayGoOn(index, stack, by) {
     const pl = this.planned.get(index);
-    return !!pl?.back && (pl.gen || stack.length === 1) && !this.fromStart(index, String(stack[0]?.location?.scriptId ?? ""));
+    return !!pl?.back && (pl.gen || stack.length === 1 && !isFresh(by)) && !this.fromStart(index, String(stack[0]?.location?.scriptId ?? ""));
   }
   /** 进了没等到返回的那一条交出去之前，写上为什么没有返回值 */
   noReturn(row) {
@@ -3449,6 +3542,51 @@ class CallRecorder {
     if (w !== null) this.waiting.set(index, w);
     return w;
   }
+  /**
+   * 2026-12-16：调用栈上（第 0 帧刚进去，从第 1 帧起）会停在半路的函数，各是开着的哪一次（见 CallRecordRow.under）。开着的和栈上的一样多：都在栈上。
+   * 多出来的停在半路：async 函数接着执行时外面没有别的函数，外面还有的那一帧是从同样那几层进去的里面最后的一次；剩下的分不清，都列出来。
+   * 开始记录以前就进去、一直停在半路的那一次（比如隔几秒问一次的循环）看不到：没看全的函数，接着执行的那一帧带上 0，读了参数对得上才认（见 callersOfRow）
+   */
+  underOf(stack, ask) {
+    const under = [];
+    let fns;
+    for (const [index, rows] of this.open) {
+      const pl = this.planned.get(index), fn = rows.length && pl?.waits !== false ? this.openAt.get(rows[0])?.fn : void 0;
+      if (!fn) continue;
+      const on = (fns ??= stack.map(frameFn)).flatMap((x, k) => k && x === fn ? [k] : []);
+      if (!on.length || !pl && !this.mayWait(index, stack[on[0]])) continue;
+      const all = this.fromStart(index, String(stack[on[0]]?.location?.scriptId ?? "")), lost = this.once.has(index) || this.doubt.has(index) || this.skipped;
+      const known = /* @__PURE__ */ new Set();
+      let left = rows.filter((r) => this.openAt.get(r)?.fn === fn), n = on.length;
+      for (const k of on) {
+        if (!pl || pl.gen || lost || k === stack.length - 1 || all && left.length === n) continue;
+        const below = callersOf(stack, k + 1), r = left.filter((x) => {
+          const at = this.openAt.get(x);
+          return at.depth === stack.length - k && at.below === below;
+        }).pop();
+        if (r) {
+          under.push([r.seq]);
+          known.add(k);
+          left = left.filter((x) => x !== r);
+          n--;
+        }
+      }
+      const each = all && left.length === n;
+      for (let k = 0; k < n && left.length; k++) under.push(each ? [left[k].seq] : [...left.map((r) => r.seq), ...all ? [] : [0]]);
+      if (!each && n === 1 && left.length && !left.some((r) => this.lazyRows.has(r))) ask.push({ index, frame: stack[on.find((k) => !known.has(k))], rows: left, at: under.length - 1, lost });
+    }
+    return under.length ? { under } : {};
+  }
+  /** 照调用位置分不清是哪一次的那一帧（ask，见 underOf）：读它自己的参数，和开着的几条对（见 fits），不是的划掉 */
+  async callersOfRow(row, ask, gen) {
+    for (const a of ask) {
+      const lits = [], args = await this.readLocals(a.frame, 0, gen, false, false, lits).catch(() => null);
+      if (!args || !row.under) continue;
+      const { could, still } = this.fits(a.index, a.rows, { args, lits }), l = still.length ? still : could;
+      const unseen = row.under[a.at].includes(0);
+      if (l.length || unseen) row.under[a.at] = [...l.map((r) => r.seq), ...unseen && (a.lost || !still.length) ? [0] : []];
+    }
+  }
   /** 这一次执行的那一帧现在是调用栈里的第几帧（同一个函数，调用它的那几层都停在原处）；不在了给 -1 */
   frameOf(at, stack) {
     const k = stack.length - at.depth;
@@ -3460,12 +3598,12 @@ class CallRecorder {
    * （见 LoopCall）。会停在半路的：循环里没有 await、yield 的，接着执行时不会再经过入口（见 comesBack），停到的是另一次。会再经过的分不清：async 函数接着执行时
    * 外面没有别的函数，这样停到的当成接着执行；生成器从哪里接着执行都可能，有停在半路的就当是它
    */
-  again(index, at, stack) {
+  again(index, at, stack, by) {
     const pl = this.planned.get(index), mine = this.loops.filter((c) => c.index === index && c.at.fn === at.fn);
     const here = mine.find((c) => !c.away && c.at.depth === at.depth && c.at.below === at.below);
-    const yes = !!here || !!pl?.back && mine.some((c) => c.away) && (stack.length === 1 || pl.gen);
+    const yes = !!here || !!pl?.back && mine.some((c) => c.away) && (stack.length === 1 && !isFresh(by) || pl.gen);
     if (here) here.turned = true;
-    if (yes && pl?.waits && !(here && (!pl.gen || this.siteOk(here)))) this.doubt.add(index);
+    if (yes && pl?.waits && !(here && (pl.gen ? this.siteOk(here) : !this.mayBeOther(here)))) this.doubt.add(index);
     return yes;
   }
   /** 这一次的调用处（LoopCall 的 site）的断点在那里放着：再从那里调用时先停得到（见 keepSites） */
@@ -3532,6 +3670,13 @@ class CallRecorder {
    */
   mayBeOther(c) {
     return (!!c.turned || !!c.loose || this.once.has(c.index)) && !this.siteOk(c);
+  }
+  /**
+   * 2026-12-16：async 函数（开头是循环的）这次返回的是值（见 settledValue），一定就是记着的这一次（c）：外面还有调用它的函数，或者 V8 说它是刚进去的（by），从进去到
+   * 现在就一次也没停过，是同一处最后进去的；后来又从同一处进去过的，另外看（见 mayBeOther）
+   */
+  surely(c, stack, by) {
+    return (stack.length > 1 || isFresh(by)) && !this.mayBeOther(c);
   }
   /**
    * 调用处的断点（见 LoopCall）现在该在哪几处：正在执行的那几次各自的；撤过入口的函数正在执行的，见过的几处都要（它里面自己调自己、抛了异常以后从别处
@@ -3752,7 +3897,7 @@ class CallRecorder {
     return true;
   }
   async readEntry(params, index, p, gen) {
-    const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+    const frames = Array.isArray(params.callFrames) ? params.callFrames : [], ask = [];
     const row = {
       seq: ++this.seq,
       time: Date.now(),
@@ -3761,9 +3906,11 @@ class CallRecorder {
       label: p.label,
       kind: p.kind,
       what: p.what,
-      frames: frames.slice(0, 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
-      args: []
+      frames: frames.slice(0, 12).map(frameOf),
+      args: [],
+      ...this.underOf(frames, ask)
     };
+    if (ask.length) await this.callersOfRow(row, ask, gen);
     const t0 = Date.now();
     const depth = p.kind === "traced" || p.kind === "shape" ? READ_FRAMES_TRACED : READ_FRAMES;
     const lits = [];
@@ -3794,8 +3941,8 @@ class CallRecorder {
     return p.kind === "traced" && index >= this.initial;
   }
   /** 不读变量的一行：只记先后和调用栈，返回时看返回值再决定读不读 */
-  bareRow(params, index, p) {
-    const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+  async bareRow(params, index, p, gen) {
+    const frames = Array.isArray(params.callFrames) ? params.callFrames : [], ask = [];
     const row = {
       seq: ++this.seq,
       time: Date.now(),
@@ -3804,12 +3951,14 @@ class CallRecorder {
       label: p.label,
       kind: p.kind,
       what: p.what,
-      frames: frames.slice(0, 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+      frames: frames.slice(0, 12).map(frameOf),
       args: [],
       read: 0,
-      paused: 0
+      paused: 0,
+      ...this.underOf(frames, ask)
     };
     this.lazyRows.add(row);
+    if (ask.length) await this.callersOfRow(row, ask, gen);
     return row;
   }
   /** 返回值值得读变量：至少 LAZY_MIN_TEXT 个字符的字符串，或一段字节、一个大整数（数字、对象、没有返回值的不读） */
@@ -3819,8 +3968,8 @@ class CallRecorder {
     if (v.type === "string") return String(v.value ?? "").length >= LAZY_MIN_TEXT;
     return v.type === "bigint" || v.type === "object" && row.ret.h !== void 0;
   }
-  /** 进去时没读的函数返回了字符串或字节：读它这一帧的变量（参数和算出的中间值；太长的字节不读，不读 this，见 LAZY_MAX_BYTES） */
-  async readAtReturn(top, row, gen) {
+  /** 进去时没读的函数返回了字符串或字节：读它这一帧的变量（参数和算出的中间值；太长的字节不读，不读 this，见 LAZY_MAX_BYTES）。seen：进去时停到了 */
+  async readAtReturn(top, row, gen, seen) {
     const t0 = Date.now();
     const lits = [];
     try {
@@ -3830,10 +3979,63 @@ class CallRecorder {
         row.args.push(...got);
         row.read = 1;
       }
-      if (lits.length) row.lits = lits.slice(0, 8);
+      await this.asPassed(top, row, lits, gen, seen);
     } finally {
       row.paused = (row.paused ?? 0) + Date.now() - t0;
     }
+  }
+  /**
+   * 返回时才读的变量里（自己这一帧的），哪些是传给它的：参数，函数里没有给它重新赋值的字符串、数字（看源码，见 mayAssign）。函数自己的变量标上 own，可能重新赋值过的参数标上 changed；
+   * 对象、数组的内容标上 held，函数自己可能改过的、和返回值一样的（它调用的函数就地改的）算 changed。有参数原来的值看不到了的、看不出来的写 partial。
+   * 2026-12-16 6d 核对：原来都当成传给它的。function sign(t) { var out = mix(t, SALT); return out; } 的 out 也成了「参数」，和返回值一样，加密过程里这一步当成
+   * 只是换了写法收起来了；t = t + SALT 以后的 t 也说成是传给它的
+   */
+  async asPassed(top, row, lits, gen, seen) {
+    const h = this.past(gen) ? null : await this.headOf(top).catch(() => null);
+    const changed = (name) => {
+      let yes = h.set.get(name);
+      if (yes === void 0) h.set.set(name, yes = mayAssign(h.src, h.fn, h.body, h.end, name));
+      return yes;
+    };
+    const set = !h || [...h.names].some(changed);
+    let lost = set;
+    for (const x of row.args) {
+      if (x.frame !== 0) continue;
+      const name = x.name.split(".")[0];
+      if (!h || !(h.names.has(name) || name === "this" || name === "arguments")) {
+        x.local = "own";
+        continue;
+      }
+      if (x.name === name && x.s !== void 0) {
+        if (changed(name)) x.local = "changed";
+        continue;
+      }
+      const same = x.s !== void 0 ? x.s === row.ret?.s : x.h === row.ret?.h;
+      if (name === "arguments" && set || changed(name) || changed(x.name === name ? name + ".0" : x.name) || same) {
+        x.local = "changed";
+        lost = true;
+      } else x.held = true;
+    }
+    const own = h ? lits.filter((x) => h.names.has(x.name) && !changed(x.name)).slice(0, 8) : [];
+    if (own.length) row.lits = own;
+    else delete row.lits;
+    if (!seen) {
+      if (h && suspends(h.src, h.fn) === false) row.late = true;
+      else lost = true;
+    }
+    if (lost) row.partial ??= "返回时才读的，参数只记了没改过的";
+    if (row.partial && seen) row.late = false;
+  }
+  /** 停住的这一帧的函数：参数表、函数体在源码的哪里（见 heads） */
+  async headOf(top) {
+    const key = frameFn(top), had = this.heads.get(key), doc = this.docs;
+    if (had !== void 0) return had;
+    const at = top?.functionLocation, end = (Array.isArray(top?.scopeChain) ? top.scopeChain : []).find((x) => x?.type === "local")?.endLocation;
+    const s = at && end ? await this.sourceOf(String(at.scriptId ?? top.location?.scriptId ?? "")) : null;
+    const fn = s ? scriptOffset(s, at) : -1, p = s ? paramsOf(s.src, fn) : null;
+    const got = s && p ? { src: s.src, fn, body: p.body, end: scriptOffset(s, end), names: p.names, set: /* @__PURE__ */ new Map() } : null;
+    if (doc === this.docs) this.heads.set(key, got);
+    return got;
   }
   /**
    * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」；同意「按代码写法挑函数 + 停下时往上找调用者」）。
@@ -3922,7 +4124,7 @@ class CallRecorder {
         label: p.label,
         kind: "traced",
         what: "fn",
-        frames: frames.slice(i, i + 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+        frames: frames.slice(i, i + 12).map(frameOf),
         // 这时不读它的变量：返回了字符串或字节才读（见 LAZY_MIN_TEXT）
         args: [],
         read: 0
@@ -4111,6 +4313,17 @@ class CallRecorder {
       row.paused = (row.paused ?? 0) + Date.now() - t0;
     }
   }
+  /**
+   * 2026-12-16：async 函数停在返回处时，返回的 Promise 多半已经完成了，结果就是等它的人（await、then）拿到的值。还没完成的（return 的是另一个 Promise）给 null。
+   * Chrome 159 实测：有没有 await、提前返回、箭头函数、方法都一样。原来只写「返回的是 Promise」，这种签名函数的返回值一直没有，加密位置也就定不了；连着几次还当成
+   * 不返回字符串的工具函数撤掉
+   */
+  async settledValue(v, gen) {
+    if (v?.subtype !== "promise" || !v.objectId) return null;
+    const r = await this.read(gen, "Runtime.getProperties", { objectId: String(v.objectId), ownProperties: true }).catch(() => null);
+    const of = (name) => (Array.isArray(r?.internalProperties) ? r.internalProperties : []).find((x) => x?.name === name)?.value;
+    return of("[[PromiseState]]")?.value === "fulfilled" ? of("[[PromiseResult]]") ?? null : null;
+  }
   async readReturnValue(top, row, gen) {
     const v = top.returnValue;
     if (!v) {
@@ -4129,7 +4342,7 @@ class CallRecorder {
         return;
       }
       const skip = NOT_BYTES.has(String(v.subtype ?? "")), r = skip ? null : await this.readObject(v.objectId, gen);
-      if (!skip && r === null && this.missed.has(gen)) row.note = CUT + "，返回值没有记";
+      if ((!skip || v.subtype === "promise") && r === null && this.missed.has(gen)) row.note = CUT + "，返回值没有记";
       else if (r && r[0] === "h") row.ret = { h: r.slice(1) };
       else if (r && r[0] === "n" && r.length > 1) row.ret = { h: r.slice(1), big: true };
       else row.note = v.subtype === "promise" ? "返回的是 Promise（结果要等它完成，没有记）" : "返回的是 " + String(v.className ?? "对象") + "，不是字符串或字节";
@@ -4164,8 +4377,16 @@ class CallRecorder {
     this.wasmOpen = [];
   }
   async stop(reason) {
-    if (!this.active) return;
+    if (!this.active) return this.ending ?? void 0;
     this.active = false;
+    this.ending = this.end(reason);
+    try {
+      await this.ending;
+    } finally {
+      this.ending = null;
+    }
+  }
+  async end(reason) {
     this.probe = null;
     if (this.stopTimer) {
       clearTimeout(this.stopTimer);
@@ -4197,6 +4418,7 @@ class CallRecorder {
       await this.busy;
     } catch {
     }
+    await Promise.allSettled(this.arming);
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0)));
     for (const sid of stale) if (this.wasmLive.has(sid)) await this.leftovers.sweep(this.send, sid);
@@ -4246,6 +4468,7 @@ class CallRecorder {
       this.nests.clear();
       this.waiting.clear();
       this.sources.clear();
+      this.heads.clear();
       this.checked.clear();
       for (const pl of this.planned.values()) pl.sid = "";
       for (const b of this.bps.values()) {
