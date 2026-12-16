@@ -424,6 +424,18 @@ const frameFn = (f: any): string => {
     : String(f?.location?.scriptId ?? '') + '#' + String(f?.functionName ?? '');
 };
 
+/**
+ * 往上找到的调用者是哪一个（climb 的 climbed、climbedAt 的键）：V8 给的函数位置，没给时用这一层停的位置。
+ * 有地址的（返回处按地址下断点）用地址代替脚本编号，前面加 url:——刷新后 V8 在新文档的同一个脚本里重新放上断点，脚本编号换了也认得出来（见 reset）
+ */
+const climbKey = (fr: any): string => {
+  const fl = fr?.functionLocation, loc = fr?.location;
+  const at = fl?.scriptId ? fl : loc;
+  const url = String(fr?.url ?? '');
+  const tail = ':' + at.lineNumber + ':' + (at.columnNumber ?? 0);
+  return /^https?:/.test(url) ? 'url:' + (fl?.scriptId ? 'fn ' : 'at ') + url + tail : (fl?.scriptId ? 'fn:' : 'at:') + at.scriptId + tail;
+};
+
 /** 字节数组、数组有多长（调试器给的 description：Uint8Array(70000)、ArrayBuffer(70000)、Array(70000)）；别的对象、看不出的 0 */
 const sizeOf = (v: any): number => {
   if (!/^(typedarray|arraybuffer|array|dataview)$/.test(String(v?.subtype ?? ''))) return 0;
@@ -476,11 +488,13 @@ export class CallRecorder {
   private climbedIdx = new Set<number>();
   /** 往里追到的函数连着几次没有返回字符串或字节 */
   private dull = new Map<number, number>();
-  /** 往上找过的调用者（V8 给的函数位置）和一共加了几个 */
+  /** 往上找过的调用者（有地址的按地址和函数位置，别的按 V8 给的函数位置，见 climbKey）和一共加了几个 */
   private climbed = new Set<string>();
-  /** 往上找到、设上了断点的调用者：V8 给的函数位置 → 点的下标 */
+  /** 往上找到、设上了断点的调用者：climbKey → 点的下标 */
   private climbedAt = new Map<string, number>();
   private climbs = 0;
+  /** 按位置（脚本编号）下的点里断点已经撤掉、或随旧文档没了的（下标）：不再下回来，不占 POINTS_MAX 的名额 */
+  private gone = new Set<number>();
   /** 开始时给的函数个数（之后加进来的是往里追到的） */
   private initial = 0;
   private busy: Promise<void> = Promise.resolve();
@@ -659,6 +673,7 @@ export class CallRecorder {
     this.climbedIdx.clear();
     this.lazyRows = new WeakSet();
     this.climbs = 0;
+    this.gone.clear();
     this.probe = null;
     this.stallPauses = 0;
     this.stallHits.clear();
@@ -912,7 +927,8 @@ export class CallRecorder {
     if (!this.active || !plan) return { base: -1, points: [] };
     // 先把下标占好（下断点要等，等的时候可能又来一批）
     const base = plan.points.length;
-    const take = points.slice(0, Math.max(0, POINTS_MAX - base));
+    // 按位置下、断点已经没了的不算（见 gone）
+    const take = points.slice(0, Math.max(0, POINTS_MAX - (base - this.gone.size)));
     plan.points.push(...take);
     const out: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[] = [];
     for (let j = 0; j < take.length; j++) out.push(await this.arm(base + j, take[j]));
@@ -1698,6 +1714,13 @@ export class CallRecorder {
       this.retire(id);
       void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
     }
+    if (this.byLocation(index)) this.gone.add(index);
+  }
+
+  /** 按位置（脚本编号）下断点的点：没有地址、也没有 CDP 的哈希（见 setAt）；刷新后随旧文档没了，不再下回来 */
+  private byLocation(index: number): boolean {
+    const p = this.plan?.points[index];
+    return !!p && !p.url && !p.hash;
   }
 
   /**
@@ -1881,11 +1904,11 @@ export class CallRecorder {
       const url = String(fr?.url ?? '');
       if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
       const fl = fr.functionLocation;
-      const key = fl?.scriptId ? 'fn:' + fl.scriptId + ':' + fl.lineNumber + ':' + (fl.columnNumber ?? 0) : 'at:' + loc.scriptId + ':' + loc.lineNumber + ':' + (loc.columnNumber ?? 0);
+      const key = climbKey(fr);
       let index = this.climbedAt.get(key);
       if (index === undefined) {
         // 第一次见到这个调用者：问它里面能停的地方，在返回处下断点
-        if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) continue;
+        if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX) continue;
         this.climbed.add(key);
         try {
           const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
@@ -2157,6 +2180,17 @@ export class CallRecorder {
     this.flush();
     if (reason.startsWith('page')) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
+      // 2026-12-15：按位置下的点随旧文档没了，不再占 POINTS_MAX 的名额。往上找过的调用者只留有地址的（新文档里换了脚本编号也认得出来，
+      // 见 climbKey），次数只算它们。原来都留着：CLIMB_MAX 刷新一次就用完，之后不再往上找；有地址的在新文档里换了编号，又当成新的加一遍
+      // （同一处已经有断点，设不上，白占一个）；新文档的脚本编号和旧的重复时，还会把别的函数认成找过的
+      if (this.plan) for (let i = 0; i < this.plan.points.length; i++) if (this.byLocation(i)) this.gone.add(i);
+      for (const k of [...this.climbed]) if (!k.startsWith('url:')) this.climbed.delete(k);
+      for (const k of [...this.climbedAt.keys()]) if (!k.startsWith('url:')) this.climbedAt.delete(k);
+      this.climbs = this.climbedAt.size;
+      // 「太频繁」从新文档起重新数（2026-12-16 5d 核对：两次加载里各调用二十几次的，加在一起过了 HOT_HITS，不再记录了）
+      this.recent.clear();
+      this.watchRecent.clear();
+      for (const f of this.wasmFns) f.recent = [];
       // 2026-12-07 gdtv.cn：WASM 的断点不丢。实测页面刷新后 V8 沿用同一个 WASM 脚本（编号不变），按脚本编号下的断点还在、照样停，
       // 原来在这里把它们从记着的里去掉，停下时又报不出编号（hitBreakpoints 是空的），当成用户的断点交给了面板，页面一直停在函数入口。
       // 现在都留着：停下时按位置认（wasmAt），调试器把脚本重新报上来时在同一处重新下（onWasmScript）
