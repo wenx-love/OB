@@ -3385,8 +3385,9 @@ const pendingCookies = new Map<string, { cookies: { name: string; value: string 
 /** 2026-12-10：headers：浏览器实际发出的请求头（右键复制成 Python / fetch 请求用；只有它时不重画详情） */
 /** 2026-12-10：httpOnlyAt：HttpOnly 的在 Cookie 那一行里排第几（复制成 Python 时按浏览器的先后排） */
 function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[], headers?: { name: string; value: string }[], httpOnlyAt?: number[]): void {
-  const r = requests.find((x) => x.requestId === requestId);
-  if (r) { if (headers?.length) r.sentHeaders = headers; if (cookies.length) r.cookies = cookies; if (httpOnly?.length) { r.httpOnlyCookies = httpOnly; r.httpOnlyAt = httpOnlyAt; } if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r); return; }
+  // 重定向以后浏览器跟着发的那一次是同一个编号：前一次已经有自己的了，这一份是跟着发的那一次的（可能还没来，先存着）
+  const r = [...requests].reverse().find((x) => x.requestId === requestId);
+  if (r && !r.sentHeaders) { if (headers?.length) r.sentHeaders = headers; if (cookies.length) r.cookies = cookies; if (httpOnly?.length) { r.httpOnlyCookies = httpOnly; r.httpOnlyAt = httpOnlyAt; } if ((cookies.length || httpOnly?.length) && reqSelected === requestId) cookiesCameLate(r); return; }
   pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}), ...(headers?.length ? { headers } : {}), ...(httpOnlyAt?.length ? { httpOnlyAt } : {}) });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
 }
@@ -3677,6 +3678,7 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   const chipOf = (f: WireField, tag: string | null): HTMLButtonElement => {
     const b = document.createElement('button');
     b.className = 'req-field' + (tag ? '' : ' plain');
+    b.dataset.field = f.where + ' ' + f.path;
     const n = document.createElement('span');
     n.className = 'req-field-name';
     n.textContent = f.path;
@@ -10886,6 +10888,52 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   finish(false);
 }
 
+/** 详情里跟着 Cookie 变的几块：「加密字段」那一节（fields）；带上的 HttpOnly 的 Cookie、瑞数或挑战页（extra）。next：它们后面的「返回内容」 */
+let detailParts: { r: NetworkRequestInfo; fields: HTMLElement; extra: HTMLElement[]; next: HTMLElement } | null = null;
+function cookieParts(r: NetworkRequestInfo): HTMLElement[] {
+  const kids: HTMLElement[] = [];
+  // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
+  // 在这里写一行：它们只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了；见到了设它的响应就写是哪个
+  if (r.httpOnlyCookies?.length) {
+    const names = r.httpOnlyCookies.slice(0, 12).map((n) => { const by = cookieSetBy(n); const last = by[by.length - 1]; return n + (last ? '（' + shortUrl(last.url) + ' 的响应设的，' + cookieLifeText(last) + '）' : ''); });
+    kids.push(provLine('info', '另外带了 ' + r.httpOnlyCookies.length + ' 个 HttpOnly 的 Cookie：' + names.join('、') + (r.httpOnlyCookies.length > 12 ? ' 等' : '')
+      + '。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的'));
+  }
+  // 2026-12-06 华能电商：认出是瑞数时，把这次看到的各层写成一节
+  const river = riverSection(r);
+  if (river) kids.push(river);
+  else {
+    // 2026-12-06 同花顺：挑战页之后重新打开的文档，写挑战页（瑞数那一节已经写了的不再写）
+    const chal = challengeSection(r);
+    if (chal) kids.push(chal);
+  }
+  return kids;
+}
+/**
+ * 选中的这个请求的 Cookie 晚到了（要先发 CORS 预检的，等预检回来才有）：只重画跟着 Cookie 变的几块，别的不动；点开着的字段照样开着，
+ * 重新分析一遍（Cookie 的值也是拼签名的材料，前面那一遍没有它）。
+ * 2026-12-16 携程实测：点开 signature 以后 0.3 秒 Cookie 才到。原来整个详情重画，点开的字段没有了，分析还在往拿掉的那一块里写：
+ * 面板上什么都不出来，要再点一次（和有没有在记录加密调用无关）
+ */
+function cookiesCameLate(r: NetworkRequestInfo): void {
+  const was = detailParts;
+  // 看着的是同一串重定向里的另一次：和它无关
+  if (was?.r !== r) return;
+  const chips = (box: HTMLElement, of?: string): HTMLElement[] => Array.from(box.querySelectorAll<HTMLElement>('.req-field')).filter((b) => of === undefined || b.dataset.field === of);
+  // 同名的有几个时，按是第几个认
+  const open = chips(was.fields).find((b) => b.classList.contains('active')), nth = open ? chips(was.fields, open.dataset.field).indexOf(open) : -1;
+  const unfolded = !!was.fields.querySelector('.req-group.plain');
+  const fields = renderRequestFields(r), extra = cookieParts(r);
+  was.fields.replaceWith(fields);
+  for (const x of was.extra) x.remove();
+  was.next.before(...extra);
+  detailParts = { ...was, fields, extra };
+  const again = (): HTMLElement | undefined => (open ? chips(fields, open.dataset.field)[nth] : undefined);
+  // 「其余明文字段」原来展开着的照样展开；点开的字段收在里面的也展开
+  if (unfolded || (open && !again())) fields.querySelector<HTMLElement>('.req-more')?.click();
+  again()?.click();
+}
+
 function renderRequestDetail(r: NetworkRequestInfo): void {
   if (!reqDetailEl) return;
   const kids: HTMLElement[] = [];
@@ -10905,27 +10953,17 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   // 2026-12-06 同花顺：翻回看过的一页（max-age=60 之内），浏览器直接拿缓存里的返回：请求没发出去，所以字段里没有 Cookie
   if (r.cached) kids.push(provLine('warn', '这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie' + (callRec.active ? '' : '。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去')));
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
-  kids.push(renderRequestFields(r));
+  const fields = renderRequestFields(r);
+  kids.push(fields);
   // 2026-12-08 用户（birdreport）：整段是一个值、不是 key=value 的正文有「请求体」一节；2026-12-09 用户：拆成了字段的（表单、JSON）和没有正文的不要这一节
   const bodySec = renderBodySection(r);
   if (bodySec) kids.push(bodySec);
-  // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
-  // 在这里写一行：它们只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了；见到了设它的响应就写是哪个
-  if (r.httpOnlyCookies?.length) {
-    const names = r.httpOnlyCookies.slice(0, 12).map((n) => { const by = cookieSetBy(n); const last = by[by.length - 1]; return n + (last ? '（' + shortUrl(last.url) + ' 的响应设的，' + cookieLifeText(last) + '）' : ''); });
-    kids.push(provLine('info', '另外带了 ' + r.httpOnlyCookies.length + ' 个 HttpOnly 的 Cookie：' + names.join('、') + (r.httpOnlyCookies.length > 12 ? ' 等' : '')
-      + '。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的'));
-  }
-  // 2026-12-06 华能电商：认出是瑞数时，把这次看到的各层写成一节
-  const river = riverSection(r);
-  if (river) kids.push(river);
-  else {
-    // 2026-12-06 同花顺：挑战页之后重新打开的文档，写挑战页（瑞数那一节已经写了的不再写）
-    const chal = challengeSection(r);
-    if (chal) kids.push(chal);
-  }
+  const extra = cookieParts(r);
+  kids.push(...extra);
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
-  kids.push(renderResponseSection(r));
+  const response = renderResponseSection(r);
+  kids.push(response);
+  detailParts = { r, fields, extra, next: response };
   const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
   kids.push(stack.box);
   // 重定向之后浏览器跟着发的：调用栈是重定向之前那一次的
