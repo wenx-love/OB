@@ -274,7 +274,7 @@ export interface CallRecordRow {
   /** 进入时的调用栈（第 0 帧是加密函数自己） */
   frames: CallRecordFrame[];
   args: CallRecordValue[];
-  /** 读了前几帧的局部变量 */
+  /** 读了前几帧的局部变量。停在浏览器自带的函数上、没读完暂停就结束了的是 0：哪一帧都不算读全了 */
   read?: number;
   /** kind prim（写字段的函数执行期间调用的浏览器自带函数）：在哪一次写字段的调用里（那一行的 seq）、调用处写了几个实参 */
   within?: number;
@@ -286,6 +286,12 @@ export interface CallRecordRow {
   paused?: number;
   /** 返回值没记到的原因 */
   note?: string;
+  /** 2026-12-16：函数自己的参数没有都记下的原因（进去时没停到的，返回时只读得出没改过的那几个；还没读完暂停就结束了的，kind 'native'、'prim'、'wasm' 的也有）。没列出来的不等于没有，拿列出来的几个重算不出也说明不了什么 */
+  partial?: string;
+  /** 进去时没停到、返回时才记的，而且不会停在半路的（参数都没改过的，没有 partial）：in 是返回那一刻的，它里面的调用都排在它前面。面板照调用栈把 in 挪回去（panel.ts 的 settleIn） */
+  late?: boolean;
+  /** 这个函数也是往上找到的调用者（见 CallRecordClimbed）：里面按写法挑的函数停下时，这一次正在执行 */
+  up?: boolean;
   /** 停在浏览器自带的函数上（kind 'native'）：XMLHttpRequest 的方法、fetch 现在是谁（换掉了的才列） */
   hooked?: CallRecordHooked[];
   /** 停在浏览器自带的函数上时，条件里的名字（请求头名、Cookie 名）：只有一个时这次调用就是它的 */

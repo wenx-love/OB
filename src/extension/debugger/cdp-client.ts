@@ -3,7 +3,7 @@
  * 在 Background Service Worker 中运行
  */
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
-import { FIRST_STATEMENT_URL, READ_URL } from './call-recorder.js';
+import { FIRST_STATEMENT_URL, OVER_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
 import type { ChallengeRoundMeta, ObservedRequest } from '../../core/ruishu-round.js';
@@ -66,6 +66,8 @@ const tk = (tabId: number, sid: string): string => tabId + '|' + sid;
 function metaOf(tabId: number, sid: string, scriptId: string): ScriptMetaInfo | undefined {
   return sid ? childMeta.get(tk(tabId, sid))?.get(scriptId) : scriptMeta.get(tabId)?.get(scriptId);
 }
+/** 主页面里一份脚本内容的哈希（调试器报脚本时给的）；没有的 undefined */
+export const scriptHash = (tabId: number, scriptId: string): string | undefined => metaOf(tabId, '', scriptId)?.hash;
 /** 已设的「这里不再暂停」断点：key → 断点编号与所在会话 */
 const mutedDebugger = new Map<number, Map<string, { id: string; sid: string }>>();
 /** 匿名脚本按内容：上次停下的时刻、是否紧挨着反复停过（递归、死循环：不设「不再暂停」）、设过的「不再暂停」、设了以后新建的时刻 */
@@ -583,8 +585,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       firstStmtScripts.set(tabId, ids);
       return;
     }
-    // 记录加密调用读值时交给 Runtime.callFunctionOn 的函数（每调一次 V8 编译出一段，见 call-recorder.ts 的 READ_URL）：不是页面的脚本
-    if ((params as any)?.url === READ_URL) return;
+    // 记录加密调用读值、问页面执行完没有时交给 Runtime.callFunctionOn 的函数（每调一次 V8 编译出一段，见 call-recorder.ts 的 READ_URL、OVER_URL）：不是页面的脚本
+    if ((params as any)?.url === READ_URL || (params as any)?.url === OVER_URL) return;
     handleScriptParsed(tabId, params as any);
   } else if (method === 'Runtime.executionContextCreated') {
     // 新文档的默认上下文（扩展的隔离世界 isDefault 为 false，不算）

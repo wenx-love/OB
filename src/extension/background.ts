@@ -90,9 +90,14 @@ function getOrCreateRecorder(tabId: number): CallRecorder {
   if (!cr) {
     cr = new CallRecorder((method, params) => cdp.sendCommand(tabId, method, params), {
       emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
-      quiet: (method) => cdp.sendQuiet(tabId, method),
+      quiet: (method, stop) => cdp.sendQuiet(tabId, method, stop),
       log: (level, message) => postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level, message } }),
       wasm: () => wasmExportsOf(tabId),
+      script: (scriptId) => {
+        const x = scriptCollectors.get(tabId)?.getScript(scriptId);
+        return x ? { source: x.source || null, startLine: x.startLine, startColumn: x.startColumn, hash: cdp.scriptHash(tabId, scriptId), url: x.url } : null;
+      },
+      scriptsAt: (url) => (scriptCollectors.get(tabId)?.getAllScripts() ?? []).filter((x) => x.url === url).map((x) => x.scriptId),
     });
     callRecorders.set(tabId, cr);
   }
@@ -206,6 +211,8 @@ cdp.addEventListener((tabId, msg) => {
   if (msg.type === 'debugger-event' && msg.event.kind === 'script-parsed') {
     const collector = getOrCreateCollector(tabId);
     const script = collector.addScript(msg.event.info);
+    // 2026-12-16：刷新后内容没变、位置（网页里上面多了几行）或地址变了的脚本，记录加密调用的断点按编号再下（call-recorder.ts 的 onScript）
+    try { callRecorders.get(tabId)?.onScript(msg.event.info.scriptId); } catch { /* 忽略 */ }
     // 2026-11-30 nhsa 实测：断点时每次在帧里求值都会产生一段几十字符的匿名脚本，原来每段都取源码、交给面板做静态分析，
     // 拖慢了逐个求值（每个约 0.7 秒）。没有 URL、只有一行、不到 500 个字符的脚本不可能是混淆解码器：记下但不取源码、不通知面板
     const info = msg.event.info;

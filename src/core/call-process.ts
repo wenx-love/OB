@@ -25,6 +25,8 @@ export interface ProcCall {
   ret?: { s?: string; h?: string };
   /** 返回值没记到的原因 */
   note?: string;
+  /** 参数没有都记下的原因 */
+  partial?: string;
   /** 它执行期间直接调用的函数（按先后；记录到的） */
   kids?: ProcCall[];
   /** 关于它里面的调用还要说的一句（例如哪个函数调用太频繁没有逐次记录） */
@@ -112,6 +114,7 @@ export function describeCall(top: ProcCall, others: ProcCall[] = [], inCode?: (t
     learn(known, h, '参数 ' + a.name, a.s !== undefined);
     inputs.push('参数 ' + a.name + '：' + rawText(a));
   }
+  if (top.partial) inputs.push('（' + top.partial + '）');
   const st = { steps: [] as ProcStep[], folded: 0, missing: 0 };
   walk(top, others, known, '', 0, st, inCode);
   if (!st.steps.length && !st.folded) return null;
@@ -165,7 +168,7 @@ function walk(top: ProcCall, peers: ProcCall[], known: KnownMap, prefix: string,
     if (!k.ret) {
       st.missing++;
       n++;
-      st.steps.push({ n: prefix + n, depth, id: k.id, name: k.name, text: k.name + '（' + args.map(told).join('，') + '）：返回值没记到' + (k.note ? '（' + k.note + '）' : '') });
+      st.steps.push({ n: prefix + n, depth, id: k.id, name: k.name, text: k.name + '（' + args.map(told).join('，') + '）：返回值没记到' + (k.note || k.partial ? '（' + [k.note, k.partial].filter(Boolean).join('；') + '）' : '') });
       return;
     }
     const rh = canon(k.ret)!;
@@ -195,6 +198,7 @@ function walk(top: ProcCall, peers: ProcCall[], known: KnownMap, prefix: string,
     const vary = variance(idx, k, same);
     if (vary) notes.push(vary);
     if (k.inner) notes.push(k.inner);
+    if (k.partial) notes.push(k.partial);
     st.steps.push({ n: prefix + n, depth, id: k.id, name: k.name, text: k.name + '（' + args.map(told).join('，') + '） → ' + sizeText(k.ret) + '：' + (isText ? JSON.stringify(clip(k.ret.s!)) : dump(rh)) + (notes.length ? '（' + notes.join('；') + '）' : '') });
     // 它里面的调用：先写里面，再把它的结果记成「第 n 步的结果」
     if (k.kids?.length) walk(k, same.map((p) => p.kids![idx]), known, prefix + n + '.', depth + 1, st, inCode);
@@ -265,5 +269,5 @@ function variance(idx: number, k: ProcCall, peers: ProcCall[]): string | null {
   if (!rets.length) return null;
   const mine = canon(k.ret);
   if (rets.every((c) => canon(c.ret!) === mine)) return '每次相同';
-  return rets.every((c) => sig(c) === sig(k)) ? '同样的参数每次结果不同：随机数，或用了时间这类会变的值' : null;
+  return [k, ...rets].every((c) => !c.partial && sig(c) === sig(k)) ? '同样的参数每次结果不同：随机数，或用了时间这类会变的值' : null;
 }
