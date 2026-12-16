@@ -74,7 +74,7 @@ function getOrCreateTracer(tabId: number): VmTracer {
   if (!vt) {
     vt = new VmTracer((method, params) => cdp.sendCommand(tabId, method, params), {
       emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
-      quiet: (method) => cdp.sendQuiet(tabId, method),
+      quiet: (method, stop) => cdp.sendQuiet(tabId, method, stop),
       panelAlive: () => panelPorts.has(tabId),
       wasm: () => wasmExportsOf(tabId),
     });
@@ -126,7 +126,7 @@ cdp.setHooks({
     // 记录加密调用自己的断点：同样读完立刻继续
     if (callRecorders.get(tabId)?.onPaused(params)) return true;
     // 记录加密调用加在新文档最前面的那句 debugger：记录已经不在了（后台重启过）也直接继续，不交给面板
-    if (isFirstStatementPause(params)) { void cdp.sendQuiet(tabId, 'Debugger.resume'); return true; }
+    if (isFirstStatementPause(params)) { void cdp.sendQuiet(tabId, 'Debugger.resume', params.obStop).catch(() => undefined); return true; }
     const mc = getOrCreateManualCapture(tabId);
     if (mc.isEnabled()) {
       void mc.onManualPause(params).then((result) => {

@@ -17,8 +17,8 @@ type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
 export interface VmTracerHooks {
   emit(ev: { kind: 'vm-trace-rows'; rows: VmTraceRow[] } | { kind: 'vm-trace-need-reader'; key: string; scriptId: string; lineNumber: number; columnNumber: number; label: string } | { kind: 'vm-trace-stopped'; reason: string; total: number; skipped: number }): void;
-  /** 继续运行 / 单步越过（resumed 事件不交给面板） */
-  quiet(method: 'Debugger.resume' | 'Debugger.stepOver' | 'Debugger.stepOut'): Promise<void>;
+  /** 继续运行 / 单步越过（resumed 事件不交给面板）。stop：对着哪一次暂停（暂停参数里的 obStop）；那一次已经不在了的不发，报错（见 cdp-client 的 stopNow） */
+  quiet(method: 'Debugger.resume' | 'Debugger.stepOver' | 'Debugger.stepOut', stop?: number): Promise<void>;
   /** 面板还连着（要读法时没有面板就停止记录） */
   panelAlive(): boolean;
   /** 2026-12-06 spa14：页面里的 WASM 模块和它们导出的函数（后台按调试器报的 WASM 脚本取的字节） */
@@ -209,7 +209,7 @@ export class VmTracer {
   onPaused(params: any): boolean {
     // 记录结束前页面刷新过、还留在 WASM 模块里的断点：直接继续，不交给面板
     if (this.leftovers.matches(params)) {
-      this.busy = this.busy.then(() => this.hooks.quiet('Debugger.resume').catch(() => undefined));
+      this.busy = this.busy.then(() => this.hooks.quiet('Debugger.resume', params?.obStop).catch(() => undefined));
       return true;
     }
     const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints : [];
@@ -308,8 +308,8 @@ export class VmTracer {
       if (this.seq > 0 && this.outbox.length) this.outbox[this.outbox.length - 1].error ??= String(e?.message ?? e).slice(0, 200);
     } finally {
       try {
-        if (step) await this.hooks.quiet(step);
-        else await this.hooks.quiet('Debugger.resume');
+        if (step) await this.hooks.quiet(step, params.obStop);
+        else await this.hooks.quiet('Debugger.resume', params.obStop);
       } catch {
         if (step) this.pendingStep = null;
       }
@@ -335,7 +335,7 @@ export class VmTracer {
         }
       }
     } finally {
-      try { await this.hooks.quiet('Debugger.resume'); } catch { /* 已恢复 */ }
+      try { await this.hooks.quiet('Debugger.resume', params.obStop); } catch { /* 已恢复 */ }
     }
   }
 

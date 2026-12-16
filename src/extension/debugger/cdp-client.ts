@@ -111,8 +111,14 @@ const heldForStorm = new Set<number>();
 const MUTED_STORM_PER_SEC = 20;
 /** 跳过的次数（日志：第 1 次和每 100 次） */
 const skippedDebugger = new Map<number, number>();
-/** 每次恢复运行加一：判断期间别人（DevTools）已经恢复了，就什么都不做 */
-const resumeSeq = new Map<number, number>();
+/**
+ * 现在停着的是第几次暂停（键见 tk）：来一次 Debugger.paused 换一个编号，写在暂停的参数里（obStop）；继续了、换了网页就是 0；后台重启以后还没见过暂停的没有这一项。
+ * 插件要放行哪一次、要把哪一次交给面板，都先看它还在不在（stillPaused）。2026-12-16 5d 在 Chrome 159 里核对：换网页时旧网页停着的那一次随它没了，
+ * 不报 Debugger.resumed，只报执行环境清空了；这以后才发出去的「继续」落到了新网页的第一次暂停上，用户下的断点停了不到 1 毫秒就自己继续了。
+ * 新网页的暂停总在清空的通知之后才到。跨站 iframe 自己换网页时没有这个通知（它的会话没有打开 Runtime），只看有没有继续过、有没有又停过
+ */
+const stopNow = new Map<string, number>();
+let stopCount = 0;
 /** 我们自己发的 resume 带来的 resumed 事件不转给面板（面板没收到那次暂停） */
 const swallowResumed = new Map<number, number>();
 
@@ -135,7 +141,21 @@ export function setSkipDebuggerStatements(tabId: number, enabled: boolean): void
   for (const [k, st] of anonByHash) if (k.startsWith(tabId + '|')) delete st.mute;
 }
 
+/** 又停了一次：给它一个编号 */
+function markPaused(tabId: number, sid: string, params: any): void {
+  stopNow.set(tk(tabId, sid), ++stopCount);
+  if (params) params.obStop = stopCount;
+}
+
+/** 这一次暂停（stop：暂停参数里的 obStop；没有的只看现在停着没有）还在不在 */
+function stillPaused(tabId: number, sid: string, stop?: number): boolean {
+  const now = stopNow.get(tk(tabId, sid));
+  return now === undefined || (now > 0 && (stop === undefined || stop === now));
+}
+
 function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
+  // 换网页时不删：删了就成了「还没见过暂停的」，旧网页那一次的「继续」又会发出去
+  if (!keepMutes) for (const k of [...stopNow.keys()]) if (k.startsWith(tabId + '|')) stopNow.delete(k);
   scriptMeta.delete(tabId);
   for (const k of [...childMeta.keys()]) if (k.startsWith(tabId + '|')) childMeta.delete(k);
   for (const k of [...pausedSourceCache.keys()]) if (k.startsWith(tabId + '|')) pausedSourceCache.delete(k);
@@ -180,7 +200,6 @@ async function skipIfDebuggerStatement(tabId: number, sid: string, params: any):
   const top = params?.callFrames?.[0];
   const loc = top?.location;
   if (!loc || !loc.scriptId) return false;
-  const seq = resumeSeq.get(tabId) ?? 0;
   const meta = metaOf(tabId, sid, loc.scriptId);
   // 同样内容的脚本、同一位置已经确认过是 debugger：不再取源码（定时器、递归每次都是新脚本）
   const vkey = meta?.hash ? meta.hash + ':' + (loc.lineNumber ?? 0) + ':' + (loc.columnNumber ?? 0) : '';
@@ -190,8 +209,8 @@ async function skipIfDebuggerStatement(tabId: number, sid: string, params: any):
     if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
     if (vkey) debuggerAt.add(vkey);
   }
-  // 判断期间已经被别人恢复：不再恢复，也不交给面板（只对主页面计数）
-  if (!sid && (resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  // 判断期间别人已经让它继续了、网页换了：不再恢复，也不交给面板
+  if (!stillPaused(tabId, sid, params.obStop)) return true;
   const anonymous = !meta?.url;
   const where = sid ? '（' + (childSessions.get(tabId)?.get(sid)?.type ?? '子目标') + '）' : '';
   let muted = mutedDebugger.get(tabId);
@@ -255,6 +274,8 @@ async function skipIfDebuggerStatement(tabId: number, sid: string, params: any):
       }
     }
   }
+  // 设「不再暂停」的时候已经过去了的，不用放行（要在 swallowResumed 加一之前看：加了又没发，以后用户点的继续会被当成插件自己的，面板一直显示停着）
+  if (!stillPaused(tabId, sid, params.obStop)) return true;
   const n = (skippedDebugger.get(tabId) ?? 0) + 1;
   skippedDebugger.set(tabId, n);
   if (n === 1 || n % 100 === 0) {
@@ -306,7 +327,10 @@ function handleChildEvent(tabId: number, sid: string, method: string, params: an
     guardMutedStorm(tabId, sid, params.hash);
   } else if (method === 'Debugger.paused') {
     const p = params;
+    markPaused(tabId, sid, p);
     if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) void skipIfDebuggerStatement(tabId, sid, p).catch(() => false);
+  } else if (method === 'Debugger.resumed') {
+    stopNow.set(tk(tabId, sid), 0);
   } else if (method === 'Target.attachedToTarget') {
     handleAttachedChild(tabId, params);
   } else if (method === 'Target.detachedFromTarget') {
@@ -318,6 +342,7 @@ function forgetChild(tabId: number, sid: string): void {
   if (!sid) return;
   childSessions.get(tabId)?.delete(sid);
   childMeta.delete(tk(tabId, sid));
+  stopNow.delete(tk(tabId, sid));
   pausedSourceCache.delete(tk(tabId, sid));
   for (const k of [...anonByHash.keys()]) if (k.startsWith(tk(tabId, sid) + '|')) anonByHash.delete(k);
   const m = mutedDebugger.get(tabId);
@@ -370,6 +395,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === 'Target.detachedFromTarget') { forgetChild(tabId, String((params as any)?.sessionId ?? '')); return; }
 
   if (method === 'Debugger.paused') {
+    markPaused(tabId, '', params);
     // 插桩暂停（本插件不设插桩断点，是 DevTools 等其他客户端设的，例如为 source map 布断点）：不是用户的断点，不交给面板，由设它的客户端恢复
     if ((params as any)?.reason === 'instrumentation') return;
     // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
@@ -380,15 +406,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 2026-12-07 gdtv.cn：停在 WASM 里的（WASM 没有 debugger 语句）不用看是不是 debugger：原来要取一遍这个脚本的源码，
     // WASM 脚本给的是整个模块的字节（几百 KB），每次都取
     if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length) && !isWasmFrame(p.callFrames?.[0])) {
-      void skipIfDebuggerStatement(tabId, '', p).then(
-        (skipped) => { if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p); },
-        () => { if (attachedTabs.has(tabId)) deliverPaused(tabId, p); },
-      );
+      void skipIfDebuggerStatement(tabId, '', p).catch(() => false).then((skipped) => {
+        // 看的时候已经过去了的（用户点了继续、网页换了）不再交给面板：面板会一直显示停着
+        if (!skipped && attachedTabs.has(tabId) && stillPaused(tabId, '', p.obStop)) deliverPaused(tabId, p);
+      });
       return;
     }
     deliverPaused(tabId, p);
   } else if (method === 'Debugger.resumed') {
-    resumeSeq.set(tabId, (resumeSeq.get(tabId) ?? 0) + 1);
+    stopNow.set(tk(tabId, ''), 0);
     // 因为风暴停着的那一次被继续了（用户点了面板上的「继续运行」，或在 DevTools 里按了继续）：这次不是面板知道的暂停，不转给面板
     if (heldForStorm.delete(tabId)) { emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } }); return; }
     const sw = swallowResumed.get(tabId) ?? 0;
@@ -396,6 +422,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     hooks.onResumed?.(tabId);
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
+    stopNow.set(tk(tabId, ''), 0);
     pageResetEvent(tabId);
   } else if (method === 'Network.requestServedFromCache') {
     const p = params as any;
@@ -731,9 +758,13 @@ export async function sendCommand(
 
 /**
  * 2026-12-04 路线第 6 项：插件自己的暂停（虚拟机记录）读完后继续运行或单步越过。面板没收到那次暂停，
- * 随之而来的 resumed 事件也不转给面板（与跳过 debugger 语句相同）
+ * 随之而来的 resumed 事件也不转给面板（与跳过 debugger 语句相同）。
+ * stop：要放行的是哪一次（暂停参数里的 obStop）。已经不在了的不发，报错（见 stopNow）；要在 swallowResumed 加一之前看
  */
-export async function sendQuiet(tabId: number, method: 'Debugger.resume' | 'Debugger.stepOver' | 'Debugger.stepOut'): Promise<void> {
+export async function sendQuiet(tabId: number, method: 'Debugger.resume' | 'Debugger.stepOver' | 'Debugger.stepOut', stop?: number): Promise<void> {
+  if (!stillPaused(tabId, '', stop)) throw new Error('要放行的那一次暂停已经结束了');
+  // 发出去了：同一次暂停不再发第二回
+  stopNow.set(tk(tabId, ''), 0);
   swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
   try {
     await sendCommand(tabId, method, {});
