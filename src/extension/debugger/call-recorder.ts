@@ -1936,14 +1936,15 @@ export class CallRecorder {
           }
           const pl = this.planned.get(bp.point), call = this.loops.find((c) => c.index === bp.point && !c.away && this.frameOf(c.at, stack) === 0);
           // 生成器：调用处没有断点的（for…of 这些里面调用的），同一处可能已经是另一次了。会停在半路、进去时没停到的：也可能是开着的哪一次接着执行
-          // async 函数返回的是值的：停过以后接着执行的，可能是开着的别的哪一次（见 surely）
-          const own = call && !(call.unknown && pl?.waits) && (!pl?.gen || this.siteOk(call)) && !(value && pl?.waits && !pl.gen && !this.surely(call, stack, by)) ? call : undefined;
-          const left = own ? this.takeRow(bp.point, own.row) : this.takeOpen(bp.point, top, stack);
+          // async 函数返回的是值的：停过以后接着执行的，可能是开着的别的哪一次（见 surely）。straight：async 函数，从进去到现在一次也没停过
+          const straight = !!pl?.waits && !pl.gen && (stack.length > 1 || isFresh(by));
+          const own = call && !(call.unknown && pl?.waits && !straight) && (!pl?.gen || this.siteOk(call)) && !(value && pl?.waits && !pl.gen && !this.surely(call, stack, by)) ? call : undefined;
+          const left = own ? this.takeRow(bp.point, own.row) : this.takeOpen(bp.point, top, stack, straight);
           let row: CallRecordRow | undefined = Array.isArray(left) ? undefined : left, skip = false, made = false, unseen = false;
           if (Array.isArray(left)) {
             const now = await this.readEntry(params, bp.point, p, gen);
             if (this.past(gen)) return;
-            const is = this.sameArgs(bp.point, left, now, stack, !!value);
+            const is = this.sameArgs(bp.point, left, now, stack, !!value, straight);
             if (is) row = is;
             // 不是开着的哪一条；或者分不清，返回的是值：另记一条。分不清的 Promise 没有值可记，不另记（开着的那几条写着分不清，见 noReturn）
             else if (is === null || back.returnValue?.subtype !== 'promise') { row = pl || value ? this.settled(bp.point, now, is === null ? undefined : '分不清是哪一次调用返回的') : now; made = true; unseen = is === null; }
@@ -2683,9 +2684,12 @@ export class CallRecorder {
    * 进去时没停过的那次调用（见 firstPlace）、在别处跳过没记的那次，返回时领走的是别的调用留下的一条，参数和返回值对不上（2026-12-15，对着页面自己的
    * 调用清单核对出来的）。这样的有几条时取最后一条，先记的那几次抛了异常，不会再返回。一条也没有：在返回处读参数，新记一条（undefined）。
    * async 函数、生成器会停在半路、换一处再接着执行（同一处 it.next() 也可能是另一次的），调用位置不作数：都给出来，由调用的地方对参数认（sameArgs）。
-   * 进去时没读参数的（见 LAZY_MIN_TEXT）对不了，取最早的；只有一条、每次进去都记下了的（见 fromStart）就是它，不用对
+   * 进去时没读参数的（见 LAZY_MIN_TEXT）对不了，取最早的（straight 的取最后进去的）；只有一条、每次进去都记下了的（见 fromStart）就是它，不用对。
+   * straight：从进去到现在一次也没停过的 async 函数（外面还有调用它的函数，或者就在排它的那一段里）。同一处最后进去的那一次就是它，前面的几次是停在半路了，不算抛了异常；
+   * 入口撤过的、有分不清的不这样认，凭参数对。别处调用的都不是它（2026-12-16 7b 核对：参数一样的两次，前一次停在半路，后一次从没见过的地方进去、没停到，
+   * 它返回的值记到了前一次头上）
    */
-  private takeOpen(index: number, top: any, stack: any[]): CallRecordRow | CallRecordRow[] | undefined {
+  private takeOpen(index: number, top: any, stack: any[], straight = false): CallRecordRow | CallRecordRow[] | undefined {
     const l = this.open.get(index);
     if (!l?.length) return undefined;
     const fn = frameFn(top), below = callersOf(stack);
@@ -2693,12 +2697,10 @@ export class CallRecorder {
     const here = mine.filter((r) => this.sameSpot(r, stack, below));
     // 看不出会不会停在半路的：有同一串调用位置的就当不会
     const waits = mine.length ? this.mayWait(index, top) ?? !here.length : false;
-    // async 函数停过以后接着执行时，外面没有别的函数（V8 从任务队列里直接接着执行它）：外面还有调用它的函数的，从进去到现在一次也没停过，是同一处最后进去的那一次；
-    // 同一处前面的几次是停在半路了，不算抛了异常。入口撤过的、有分不清的不这样认
-    const pl = this.planned.get(index);
-    if (waits && pl && !pl.gen && stack.length > 1 && here.length && !this.once.has(index) && !this.doubt.has(index) && !this.skipped) return this.takeRow(index, here[here.length - 1]);
-    if (waits && mine.length && !mine.some((r) => this.lazyRows.has(r)) && !(mine.length === 1 && this.fromStart(index, String(top.location?.scriptId ?? '')))) return mine;
-    const row = waits ? here[0] ?? mine[0] : here[here.length - 1];
+    if (straight && here.length && !this.once.has(index) && !this.doubt.has(index) && !this.skipped) return this.takeRow(index, here[here.length - 1]);
+    const maybe = straight ? here : mine;
+    if (waits && maybe.length && !maybe.some((r) => this.lazyRows.has(r)) && !(maybe.length === 1 && this.fromStart(index, String(top.location?.scriptId ?? '')))) return maybe;
+    const row = waits && !straight ? here[0] ?? mine[0] : here[here.length - 1];
     if (!row) return undefined;
     const gone = waits ? [] : here.slice(0, -1);
     for (const r of gone) this.push(this.noReturn(r));
@@ -2714,10 +2716,10 @@ export class CallRecorder {
    *    fromStart），就在剩下的里面；不然要剩下的每一条参数都和现在一样、都是从不重新赋值的。剩下几条的，参数、调用它的地方都一样才不用分
    *  - 返回的 Promise 还没有结果的，没有值可记，认错了只是说明写得不对：剩下一条就是它；几条的，进去时读到的值现在都还在的那一次（里面的变量后来才有值，不比），
    *    几次都对得上时取对上的最多的。都对不全的（参数在里面改过了）：对上的最多、只有一次这么多的。取不到源码、看不出会不会停在半路的也这样认
-   * 几条都行的：有同一串调用位置的先取，再取最早的（先进去的先做完）
+   * 几条都行的：一次也没停过的（straight，见 takeOpen），是最后进去的那一次，前面的都停在半路；别的取最早的（先进去的先做完）
    */
-  private sameArgs(index: number, rows: CallRecordRow[], now: CallRecordRow, stack: any[], value: boolean): CallRecordRow | null | undefined {
-    const pl = this.planned.get(index), below = callersOf(stack), { could, still, have, has, same } = this.fits(index, rows, now);
+  private sameArgs(index: number, rows: CallRecordRow[], now: CallRecordRow, stack: any[], value: boolean, straight = false): CallRecordRow | null | undefined {
+    const pl = this.planned.get(index), { could, still, have, has, same } = this.fits(index, rows, now);
     if (!could.length) return null;
     let l = could;
     if (pl?.gen || value) {
@@ -2732,7 +2734,7 @@ export class CallRecorder {
       l = (whole.length ? whole : part.length === 1 ? part : []).map((x) => x.r);
     }
     if (!l.length) { for (const r of could) this.unclear.add(r); return undefined; }
-    return this.takeRow(index, l.find((r) => this.sameSpot(r, stack, below)) ?? l[0]);
+    return this.takeRow(index, l[straight ? l.length - 1 : 0]);
   }
 
   /** 同一个函数的两条，从不重新赋值的参数（见 mayAssign）有不一样的：不是同一次调用。只看字符串、数字、布尔（对象里的可以在里面改） */
