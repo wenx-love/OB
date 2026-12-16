@@ -150,6 +150,24 @@ export function planCallEval(ast: File, source: string, req: SelectionRequest, f
   };
 }
 
+/**
+ * 2026-12-16：原文 [start, end) 这次调用执行着的时候，V8 给的调用者的位置落在哪一段（[from, to)）：函数名、方法名，或者它后面的左括号
+ * （写成 a['b'](x)、(0, a.b)(x) 的；Chrome 159 里核对了 31 处）。到第一个参数为止，参数里的、前面连着的别的调用都不在这一段里
+ */
+export function callSite(ast: File, start: number, end: number): { from: number; to: number } | null {
+  let site: { from: number; to: number } | null = null;
+  traverse(ast as any, {
+    'CallExpression|OptionalCallExpression'(p: NodePath<t.CallExpression>) {
+      const n = p.node, f = n.callee;
+      if (n.start !== start || n.end !== end) return;
+      const name = t.isIdentifier(f) ? f : (t.isMemberExpression(f) || t.isOptionalMemberExpression(f)) && !f.computed ? f.property : null;
+      site = { from: (name ? name.start : f.end) as number, to: (n.arguments[0]?.start ?? n.end) as number };
+      p.stop();
+    },
+  } as any);
+  return site;
+}
+
 /** 在哪一帧求 p 这一段：见文件开头第 2 条 */
 function pickFrame(ast: File, p: NodePath, frames: FrameAt[]): { ok: true; frameIndex: number } | { ok: false; reason: string } {
   const start = p.node.start as number;

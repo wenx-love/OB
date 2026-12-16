@@ -195,28 +195,50 @@ export function libraryCallCode(lc: LibraryCall, c: { callee: string; args: Repr
 
 /** 记录到的一次调用里这里用到的几样（CallRecordRow） */
 export interface RecordedRow {
-  frames: { scriptId: string; fn?: { lineNumber: number; columnNumber: number } }[];
-  args: { frame: number; at?: number; s?: string }[];
+  frames: RecordedFrame[];
+  args: { name: string; frame: number; s?: string }[];
+  /** 数字、布尔：原样的写法 */
+  lits?: { name: string; text: string }[];
   ret?: { s?: string };
 }
+export interface RecordedFrame { scriptId: string; lineNumber: number; columnNumber: number; fn?: { lineNumber: number; columnNumber: number } }
+/** 断点时的这次调用 */
+export interface PausedCall {
+  args: unknown[];
+  /** 每个参数在代码里的写法 */
+  argTexts: string[];
+  /** 函数声明的参数名；读不到、有解构的给 null */
+  params: string[] | null;
+  /** 记录到的那一次，调用它的那一帧是不是停在代码里的同一处调用上 */
+  here: (caller: RecordedFrame) => boolean;
+}
+/** 写死在代码里的参数：从同一处调用，每次都一样 */
+const CONSTANT = /^(?:undefined|void 0|!0|!1|true|false|null|-?(?:0[xX][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/;
 
 /**
- * 2026-12-09 用户：「比如使用加密调用记录这里，就能自己得到」。同一个函数（第 0 帧的函数起点和悬停给的函数位置相同）、
- * 字符串参数都和断点时这次相同的那次调用（最近的在前），返回的字符串写成 JSON；没有这样的一次时 null
+ * 2026-12-09 用户：「比如使用加密调用记录这里，就能自己得到」。记录到的同一次调用：同一个函数（第 0 帧的函数起点和悬停给的函数位置相同）、
+ * 从代码里同一处调用、每个参数都和断点时这次相同。json 是它返回的字符串（写成 JSON）；没有能用的，no 写原因。
+ * 2026-12-16：原来只比字符串参数，cb(s) 和 cb(s, 回调)、doEncrypt(s, key, 0) 和 (s, key, 1) 会当成同一次。记录里没有函数、对象、空字符串、没传的参数，
+ * 也没有只从 arguments 里取的（ES5 的库：sm-crypto 的第 3 个参数）：从同一处调用，传几个、写死的是什么就都一样，其余的要和记下的对上
  */
-export function recordedReturn(rows: RecordedRow[], fn: { scriptId: string; lineNumber: number; columnNumber: number }, args: unknown[]): string | null {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const c = rows[i];
-    const f0 = c.frames[0];
-    if (!f0 || f0.scriptId !== fn.scriptId || !f0.fn || f0.fn.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber) continue;
-    if (typeof c.ret?.s !== 'string') continue;
-    // 函数自己这一帧的参数排在局部变量的最前面（at 0、1……）
-    const own = new Map(c.args.filter((a) => a.frame === 0 && typeof a.at === 'number').map((a) => [a.at as number, a.s]));
-    const strings = args.map((v, k) => ({ v, k })).filter((x) => typeof x.v === 'string');
-    if (!strings.length || !strings.every((x) => own.get(x.k) === x.v)) continue;
-    return JSON.stringify(c.ret.s);
+export function recordedReturn(rows: RecordedRow[], fn: { scriptId: string; lineNumber: number; columnNumber: number }, call: PausedCall): { json: string } | { no: string } {
+  const { args, argTexts, params } = call;
+  const fixed = args.map((_, k) => CONSTANT.test(argTexts[k] ?? ''));
+  if (!params || !args.some((v) => typeof v === 'string') || !args.every((v, k) => fixed[k] || (k < params.length && v !== '' && /^(?:string|number|boolean)$/.test(typeof v)))) {
+    return { no: '这次的输入和「记录加密调用」记到的对不出是不是同一次，记录到的结果没有拿来核对' };
   }
-  return null;
+  const got = new Set<string>();
+  for (const c of rows) {
+    const f0 = c.frames[0], from = c.frames[1];
+    if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || typeof c.ret?.s !== 'string' || !from || !call.here(from)) continue;
+    if (args.every((v, k) => fixed[k] || (typeof v === 'string' ? c.args.some((a) => a.frame === 0 && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
+  }
+  if (got.size > 1) return { no: '「记录加密调用」记到的同样输入的几次，返回的不一样（带随机数，或者用到了会变的值），不能用来核对' };
+  for (const s of got) {
+    // 返回的数字也是按文字记的
+    return String(Number(s)) === s ? { no: '「记录加密调用」记到的返回值 ' + s + ' 看不出是数字还是字符串，没有拿来核对' } : { json: JSON.stringify(s) };
+  }
+  return { no: '「记录加密调用」记到同样输入的那次调用后，再点「复现代码」就用它的结果核对' };
 }
 
 /** Base64 换成 URL 写法；页面的值没有 = 时也去掉 */

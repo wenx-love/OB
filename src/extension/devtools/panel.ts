@@ -12540,10 +12540,14 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
   if (call && call.ok) { try { const v = call.args !== null ? JSON.parse(call.args) : null; if (Array.isArray(v)) args = v; } catch { /* 读到的不是 JSON */ } }
   // 页面算出的结果：只读调用一次；V8 不让（用了 btoa、随机数……）时，用「记录加密调用」记到的同一个函数、同样输入的那次调用的返回值
   let expectedJson: string | null = call && call.ok ? call.expected : null;
-  let fromRecord = false;
-  if (call && call.ok && args && expectedJson === null) {
-    const rec = recordedReturn(cryptoCalls, s.fn, args);
-    if (rec) { expectedJson = rec; fromRecord = true; }
+  let fromRecord = false, noRecord = '';
+  if (sc && call && call.ok && args && expectedJson === null) {
+    const { site, argTexts } = call, at = frameScriptOffset(s.fn);
+    const ps = at ? await localTry<(string[] | null)[]>({ job: 'fn-params', code: at.sc.source, offsets: [at.offset] }, 'field', '复现代码：看函数的参数出错') : null;
+    if (seq !== exportSeq) return;
+    const rec = recordedReturn(cryptoCalls, s.fn, { args, argTexts, params: ps?.[0] ?? null,
+      here: (fr) => { const c = frameScriptOffset(fr); return !!c && !!site && c.sc.url === sc.url && c.sc.source === sc.source && c.offset >= site.from && c.offset < site.to; } });
+    if ('json' in rec) { expectedJson = rec.json; fromRecord = true; } else noRecord = '。' + rec.no;
   }
   if (expectedJson !== null && expectedJson !== 'undefined') { try { expected = JSON.parse(expectedJson); haveExpected = true; } catch { /* 同上 */ } }
   const callee = named || (call && call.ok ? call.callee : '');
@@ -12577,7 +12581,7 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
   else if (!call.ok) lines.push({ kind: 'warn', text: call.reason });
   else if (call.args === null) lines.push({ kind: 'warn', text: '这次调用的输入读不成纯数据：' + (call.argsReason ?? '') });
   else if (fromRecord) lines.push({ kind: 'info', text: '页面里不让只读调用它：页面算出的结果取自' + whose });
-  else if (call.expected === null) lines.push({ kind: 'warn', text: /副作用/.test(call.expectedReason ?? '') ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法）；插件不在页面里执行可能有副作用的代码。「记录加密调用」记到同样输入的那次调用后，再点「复现代码」就用它的结果核对' : '页面里调用它没有得到纯数据结果：' + (call.expectedReason ?? '') });
+  else if (call.expected === null) lines.push({ kind: 'warn', text: /副作用/.test(call.expectedReason ?? '') ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法）；插件不在页面里执行可能有副作用的代码' + noRecord : '页面里调用它没有得到纯数据结果：' + (call.expectedReason ?? '') });
   if (!fsc) { showExport(title, [...lines, { kind: 'bad', text: '这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码），切不出它的代码' }], null); return; }
   const line = s.fn.lineNumber - sl;
   const col = s.fn.lineNumber === sl ? s.fn.columnNumber - (ds?.startColumn ?? fsc.startColumn ?? 0) : s.fn.columnNumber;
@@ -12626,15 +12630,21 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
     if (kinds.libs.length) lines.push({ kind: 'info', text: '用到了 ' + libText + '：写成了 require，本地装好就能运行；插件里没有这些库，没有核对' });
     else if (c) {
       try {
-        const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [c.args]) });
+        const run = async (): Promise<any> => { const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [c.args]) }); return Array.isArray(res) ? res[0] : null; };
+        const r0 = await run();
         if (seq !== exportSeq) return;
-        const r0 = Array.isArray(res) ? res[0] : null;
         const got = r0 ? String(r0.value ?? 'undefined') : '';
         if (!r0) lines.push({ kind: 'bad', text: '沙箱没有返回结果' });
         else if (!r0.ok) lines.push({ kind: 'bad', text: '❌ 切出的代码在沙箱里报错：' + String(r0.error).slice(0, 200) });
         else if (c.expected === undefined) lines.push({ kind: 'info', text: '切出的代码在沙箱里用断点时这次的输入算出：' + got.slice(0, 200) + '（页面里没能调用它，没有和页面核对）' });
         else if (got === c.expected) lines.push({ kind: 'ok', text: '✅ ' + whose + '，切出的代码在沙箱里算出的和页面算出的一样' });
-        else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + c.expected.slice(0, 120) + '，切出的代码 ' + got.slice(0, 120) });
+        else {
+          // 记录到的那次，V8 不让只读调用：常常是带随机数的。同样的输入再算一次，自己就不一样的不说成不一致
+          const r1 = fromRecord ? await run() : null;
+          if (seq !== exportSeq) return;
+          if (r1?.ok && String(r1.value ?? 'undefined') !== got) lines.push({ kind: 'info', text: '切出的代码用同样的输入，每次算出的都不一样（带随机数），没法和页面算出的逐字比。这一次算出：' + got.slice(0, 200) });
+          else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + c.expected.slice(0, 120) + '，切出的代码 ' + got.slice(0, 120) + (fromRecord ? '（页面的是记到的那一次的：它用到的变量后来变过，也会不一样）' : '') });
+        }
       } catch (e: any) {
         lines.push({ kind: 'bad', text: '沙箱运行失败：' + String(e?.message ?? e) });
       }

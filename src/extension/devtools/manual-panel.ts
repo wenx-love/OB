@@ -18,7 +18,7 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
-import { planSelectionEval, planCallEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { planSelectionEval, planCallEval, callSite, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
 import type { ExportStatic } from '../../core/local-analysis.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
@@ -222,6 +222,8 @@ export type CallValues =
     page: { url: string; userAgent: string } | null;
     /** 被调的是对象的方法时，那个对象自己和它原型上的属性名（认 sm-crypto 的 sm2 这类库自己的函数）；不是方法、读不到时 null */
     calleeKeys: string[] | null;
+    /** 这次调用执行着的时候，V8 给的调用者的位置落在原文的哪一段（见 callSite） */
+    site: { from: number; to: number } | null;
   }
   | { ok: false; reason: string };
 
@@ -2107,6 +2109,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return {
       page,
       calleeKeys,
+      site: callSite(s.ast, plan.start, plan.end),
       ok: true,
       callee: plan.callee,
       argTexts: plan.args.map((x) => x.text),
