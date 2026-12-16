@@ -786,44 +786,119 @@ function codeOnly(src: string, from: number, end: number): string | null {
   return out.join('');
 }
 
+/** code（见 codeOnly）里从 k 起的一句，到哪里结束；看不出来的给 -1 */
+function statementEnd(code: string, k: number, depth = 0): number {
+  const at = (i: number): number => { while (i < code.length && /\s/.test(code[i])) i++; return i; };
+  const starts = (i: number, word: string): boolean => code.startsWith(word, i) && !/[\w$\u0080-￿]/.test(code[i + word.length] ?? '');
+  /** 括号里面的、或者一句的，结束的位置 */
+  const close = (i: number): number => { let n = 0; for (let j = i; j < code.length; j++) if ('([{'.includes(code[j])) n++; else if (')]}'.includes(code[j]) && --n === 0) return j + 1; return -1; };
+  const group = (i: number, open: string): number => { const o = i < 0 ? -1 : at(i); return o >= 0 && code[o] === open ? close(o) : -1; };
+  const body = (i: number): number => (i < 0 || depth > 40 ? -1 : statementEnd(code, i, depth + 1));
+  k = at(k);
+  if (code[k] === '{') return close(k);
+  if (starts(k, 'if')) { const e = body(group(k + 2, '(')), n = at(Math.max(0, e)); return e >= 0 && starts(n, 'else') ? body(n + 4) : e; }
+  if (starts(k, 'for')) { const n = at(k + 3); return body(group(starts(n, 'await') ? n + 5 : n, '(')); }
+  if (starts(k, 'while') || starts(k, 'with')) return body(group(k + (code[k + 2] === 'i' ? 5 : 4), '('));
+  if (starts(k, 'do')) { const e = body(k + 2), n = at(Math.max(0, e)); return e >= 0 && starts(n, 'while') ? group(n + 5, '(') : -1; }
+  if (starts(k, 'switch')) return group(group(k + 6, '('), '{');
+  if (starts(k, 'try')) {
+    let e = group(k + 3, '{'), n = at(Math.max(0, e));
+    if (e >= 0 && starts(n, 'catch')) { n = at(n + 5); e = group(code[n] === '(' ? close(n) : n, '{'); n = at(Math.max(0, e)); }
+    return e >= 0 && starts(n, 'finally') ? group(n + 7, '{') : e;
+  }
+  const label = /^[\w$\u0080-￿]+\s*:/.exec(code.slice(k, k + 80));
+  if (label) return body(k + label[0].length);
+  // 一个表达式、return 这些：到括号外面的分号、外面那一层的右括号，或者换行后面另起的一句
+  for (let j = k, n = 0; j < code.length; j++) {
+    const c = code[j];
+    if ('([{'.includes(c)) n++;
+    else if (')]}'.includes(c)) { if (--n < 0) return j; }
+    else if (!n && (c === ';' || (c === '\n' && /^\s*(?:return|if|for|while|do|var|let|const|try|switch|throw|break|continue)(?![\w$])/.test(code.slice(j, j + 200))))) return j + 1;
+  }
+  return -1;
+}
+const EACH_HEAD = /^for(?:\s+await)?\s*$/;
+/** for 的括号里面是不是 x of y（不是 x in y，也不是 a; b; c） */
+function eachOf(head: string): boolean {
+  let depth = 0, first = '';
+  for (const m of head.matchAll(/[([{]|[)\]}]|;|(?<![\w$.\u0080-￿])(?:of|in)(?![\w$\u0080-￿])/g)) {
+    const c = m[0];
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) depth--;
+    else if (depth || first) { if (!depth && c === ';') return false; }
+    else if (c === ';') return false;
+    // 名字就叫 of 的变量：for (of of y)、for (let of in y)
+    else if (c === 'in' || !/(?:^|(?<![\w$.\u0080-￿])(?:var|let|const|using))\s*$/.test(head.slice(0, m.index))) first = c;
+  }
+  return first === 'of';
+}
 /** 后面的 { 是语句的，不是函数体：if (…) {、for await (…) { 这些 */
 const BLOCK_HEAD = /(?<![\w$.])(?:if|for|while|switch|with|catch|await)\s*$/;
 /**
  * 2026-12-16 7b：往上找到的调用者（见 climb）里，函数体自己这一层的 return 和循环（里面的函数的不算）。body 是函数体的左大括号，end 是右大括号后面。
  * 只有 return 一个值的才有返回值可记：网易云刷新时找到的 188 个调用者里，146 个没有（整份脚本、一个模块外面包的那一层多半是），断点下了也是白停。
  * 不看 V8 给的位置：var r = f(t); return r 这样的，V8 不给 return 那一处（真实脚本的 4.5 万个 return 里有 15%）。
- * returns：return 一个值的，at 是这个词的位置，end 是这一句结束的地方（省掉了分号的，多看到后面去了也不要紧）。loops：for、while、do 这些词的位置。认不清的给 null
+ * returns：return 一个值的，at 是这个词的位置，end 是这一句结束的地方（省掉了分号的，多看到后面去了也不要紧）。loops：for、while、do 这些词的位置。认不清的给 null。
+ * mute：V8 不停的那些——写在有 finally 的 try、catch 里的，写在 for…of 里的（2026-12-16 6d 在 Chrome 159 里核对）
  */
-export interface OwnReturns { returns: { at: number; end: number }[]; loops: number[] }
+export interface OwnReturns { returns: { at: number; end: number; mute?: true }[]; loops: number[] }
 export function ownReturns(src: string, body: number, end: number): OwnReturns | null {
   const code = src[body] === '{' && src[end - 1] === '}' ? codeOnly(src, body, end) : null;
   if (code === null) return null;
-  const returns: { at: number; end: number }[] = [], loops: number[] = [];
-  /** 左括号的位置；最近配上的那一对；开着的左大括号是不是函数体；有几层函数 */
-  const parens: number[] = [], braces: boolean[] = [];
+  const returns: OwnReturns['returns'] = [], loops: number[] = [];
+  /** 左括号的位置；最近配上的那一对；开着的左大括号（fn：是函数体；guard、of：是 try 或 catch、是 for…of 的，开始时有几个 return）；有几层函数 */
+  const parens: number[] = [], braces: { fn: boolean; guard: number; of: number }[] = [];
   let pair = { open: -1, close: -1 }, inside = 0, value: { at: number; end: number; depth: number } | null = null;
+  /** 刚结束的 try、catch；刚看完头的 for…of（右括号的位置、开始时有几个 return）；不带大括号的 for…of（从哪里到哪里；看不出来的，到的比从的还前） */
+  let ended = { close: -1, guard: -1 }, each = { close: -1, of: -1 };
+  const bare: [number, number][] = [];
+  const mute = (from: number): void => { for (let i = from; i < returns.length; i++) returns[i].mute = true; };
+  const blank = (a: number, b: number): boolean => a >= 0 && !code.slice(a + 1, b).trim();
   const over = (k: number): void => { if (value) { value.end = body + k; returns.push({ at: value.at, end: value.end }); value = null; } };
-  for (const m of code.matchAll(/[(){};]|(?<![\w$.\u0080-￿])(?:return|for|while|do)(?![\w$\u0080-￿])/g)) {
+  for (const m of code.matchAll(/[(){};]|(?<![\w$.\u0080-￿])(?:return|for|while|do|finally)(?![\w$\u0080-￿])/g)) {
     const k = m.index, c = m[0];
     if (c === '(') parens.push(k);
-    else if (c === ')') { const open = parens.pop(); if (open === undefined) return null; pair = { open, close: k }; }
+    else if (c === ')') {
+      const open = parens.pop();
+      if (open === undefined) return null;
+      pair = { open, close: k };
+      const word = inside || !loops.length ? -1 : loops[loops.length - 1] - body;
+      if (word >= 0 && EACH_HEAD.test(code.slice(word, open)) && eachOf(code.slice(open + 1, k))) {
+        over(word);
+        each = { close: k, of: returns.length };
+        if (!/^\s*\{/.test(code.slice(k + 1, k + 400))) bare.push([body + word, body + statementEnd(code, k + 1)]);
+      }
+    }
     else if (c === '{') {
       const lead = code.slice(Math.max(0, k - 200), k).trimEnd(), p = k - (Math.min(k, 200) - lead.length) - 1;
       // 换了行的 f(x)⏎{…}：可能是省掉了分号的一次调用和后面的一段，当成不是函数
       const fn = k > 0 && (lead.endsWith('=>') || (p === pair.close && !BLOCK_HEAD.test(code.slice(Math.max(0, pair.open - 40), pair.open)) && (!code.slice(p, k).includes('\n') || /(?<![\w$.])function\s*\*?\s*[\w$\u0080-￿]*\s*$/.test(code.slice(Math.max(0, pair.open - 200), pair.open)))));
-      braces.push(fn);
+      const b = { fn, guard: -1, of: -1 };
+      braces.push(b);
       if (fn) inside++;
+      else if (!inside) {
+        // try {、catch {、catch (e) {：这个词的位置
+        const to = p === pair.close ? pair.open : k, from = Math.max(0, to - 200);
+        const word = /(?<![\w$.\u0080-￿])(try|catch)$/.exec(code.slice(from, to).trimEnd()), at = word ? from + word.index : -1;
+        if (word?.[1] === 'try') { over(at); b.guard = returns.length; }
+        else if (word && blank(ended.close, at)) b.guard = ended.guard;
+        else if (p === each.close) b.of = each.of;
+      }
     } else if (c === '}') {
-      const fn = braces.pop();
-      if (fn === undefined) return null;
-      if (fn) inside--;
+      const b = braces.pop();
+      if (!b) return null;
+      if (b.fn) inside--;
       else if (value && !inside && braces.length < value.depth) over(k);
+      if (b.guard >= 0) ended = { close: k, guard: b.guard };
+      if (b.of >= 0) mute(b.of);
     } else if (inside) continue;
     else if (c === ';') { if (value && braces.length === value.depth) over(k); }
+    else if (c === 'finally') { if (blank(ended.close, k)) mute(ended.guard); }
     else if (c !== 'return') loops.push(body + k);
     else if (!/^[^\S\n]*(?:[;}:\n]|$)/.test(code.slice(k + 6, k + 206))) { over(k); value = { at: body + k, end: -1, depth: braces.length }; }
   }
   if (braces.length || parens.length || inside) return null;
+  for (const [a, b] of bare) for (const r of returns) if (r.at > a && r.at < b) r.mute = true;
   return { returns, loops };
 }
 
@@ -847,16 +922,16 @@ export function returnsFrom(src: string, own: OwnReturns, at: number): { value: 
 /**
  * V8 给的这个函数里能停的地方（places：在源码的哪里，是不是标成返回处的），哪些下断点（给出是第几个）。main：停着的地方（at）往后的返回处，原来就下的。
  * extra：at 前面的（循环转回来才到）；还有 V8 把返回处和紧接着的下一句并成一处、没有标成返回处的（if (a) return f(x);g(y)：停下时没有返回值的，是停在后一句上；
- * 2026-12-16 7b 在真实脚本里数：两万多个 return 里有 55 个）。各最多 max 个：return 一个值的先要，近的在前；最后一处（多半是函数结尾）总要
+ * 2026-12-16 7b 在真实脚本里数：两万多个 return 里有 55 个。V8 不停的 return 后面那一句不算：TypeScript 的 __generator 就是这样写的，断点下在那里每圈白停一次）。各最多 max 个：return 一个值的先要，近的在前；最后一处（多半是函数结尾）总要
  */
 export function pickReturns(src: string, own: OwnReturns, at: number, places: { at: number; ret: boolean }[], max: number): { main: number[]; extra: number[] } {
   /** 这一处是哪一句 return 的（由前到后排着的，互不重叠） */
-  const of = (o: number): { at: number; end: number } | undefined => {
+  const of = (o: number): OwnReturns['returns'][number] | undefined => {
     let a = 0, b = own.returns.length;
     while (a < b) { const m = (a + b) >> 1; if (own.returns[m].at < o) a = m + 1; else b = m; }
     return a && o <= own.returns[a - 1].end + 1 ? own.returns[a - 1] : undefined;
   };
-  const value = (o: number): boolean => !!of(o), merged = (o: number): boolean => of(o)?.end === o - 1 && src[o - 1] === ';';
+  const value = (o: number): boolean => { const r = of(o); return !!r && !r.mute; }, merged = (o: number): boolean => value(o) && of(o)!.end === o - 1 && src[o - 1] === ';';
   const cap = (l: number[]): number[] => {
     if (l.length <= max) return l;
     const last = l[l.length - 1], rest = l.slice(0, -1);
