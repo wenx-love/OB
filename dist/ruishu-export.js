@@ -288,11 +288,13 @@ function render() {
   if (!onePage) line("第 2 段", s2.state === "missing" ? "没有：" + s2.why + "（只导出第 1 段，" + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）' : s2.url + "（返回 200，" + s2.scripts.length + " 个脚本" + (s2.dropped.length ? "，" + s2.dropped.length + " 个没导出" : "") + (s2.truncated ? "，超过上限，见 " + ROUND_FILE.readme : "") + "）");
   line(!is412 && s2.state === "missing" ? "看到的请求" : "第 2 段看到的请求", j.observedRequests.length + " 个（只有名字）");
   if (j.clickedRequest) line("点开的请求", j.clickedRequest.method + " " + j.clickedRequest.host + j.clickedRequest.path);
+  const n = round.samples;
+  if (n) line("接口样例", n.count ? n.count + " 条请求体、响应体原文，在 " + ROUND_FILE.secret + " 里" + (n.cut ? "，" + n.cut + " 条没存全" : "") + (n.total > n.count ? "（返回 JSON 的接口共 " + n.total + " 个）" : "") : "没有");
   line("入口", j.entry ?? (is412 ? "（没有，iv8 会跳过入口调用）" : "（没有，保护脚本自己启动）"));
   line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符，" + (c.source === "request" ? "取自这次请求带的 Cookie" : is412 ? "取自 412 的 Set-Cookie" : "取自 Set-Cookie") + (c.accepted === false ? "，被浏览器拒收：已记录，复放时不使用" : "") + "）").join("、") : "（没有）");
   const notes = $("notes");
   notes.textContent = "";
-  for (const n of round.notes) notes.append(el("div", "row " + (n.startsWith("种子取自请求") ? "bad" : "warn"), n));
+  for (const n2 of round.notes) notes.append(el("div", "row " + (n2.startsWith("种子取自请求") ? "bad" : "warn"), n2));
   const table = $("files");
   const body = table.tBodies[0];
   body.textContent = "";

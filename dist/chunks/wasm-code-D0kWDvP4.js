@@ -415,6 +415,52 @@ function riverPage(html, base) {
   const srcs = rmSrcsOf(tags, base);
   return srcs.length ? srcs : null;
 }
+function binaryString(b) {
+  let s = "";
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return s;
+}
+function utf8Text(b) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+  } catch {
+    return null;
+  }
+}
+const TEXT_TYPE = /^(text\/|application\/(json|xml)\b|[^;]*\+(json|xml)\b)/i;
+function multipartParts(body, contentType) {
+  const bin = binaryString(body);
+  const b = /;\s*boundary=(?:"([^"]+)"|([^\s;,]+))/i.exec(contentType);
+  const boundary = b?.[1] ?? b?.[2] ?? /^--([^\r\n]{1,200})\r\n/.exec(bin)?.[1];
+  if (!boundary) return null;
+  const mark = "--" + boundary;
+  let at = bin.startsWith(mark) ? 0 : bin.indexOf("\r\n" + mark) + 2;
+  if (at === 1) return null;
+  const out = [];
+  while (at >= 0 && !bin.startsWith("--", at + mark.length) && out.length < 1e3) {
+    const head = bin.indexOf("\r\n", at + mark.length), blank = head < 0 ? -1 : bin.indexOf("\r\n\r\n", head);
+    if (blank < 0) break;
+    const next = bin.indexOf("\r\n" + mark, blank + 4), end = next < 0 ? bin.length : next;
+    const headers = new TextDecoder().decode(body.subarray(head, blank));
+    const where = /^content-disposition:(.*)$/im.exec(headers)?.[1] ?? "";
+    const n = /;\s*name=(?:"([^"]*)"|([^\s;]+))/i.exec(where), f = /;\s*filename\*?=(?:"([^"]*)"|([^\s;]+))/i.exec(where);
+    const content = body.subarray(blank + 4, end);
+    const isText = !f || (f[1] ?? f[2]) === "blob" && TEXT_TYPE.test(/^content-type:\s*(.*)$/im.exec(headers)?.[1] ?? "");
+    const text = isText ? utf8Text(content) : null;
+    if (n) out.push({ name: (n[1] ?? n[2]).replace(/%(22|0D|0A)/gi, (_m, x) => String.fromCharCode(parseInt(x, 16))), ...text !== null ? { text } : {}, length: content.length, file: !!f });
+    at = next < 0 ? -1 : next + 2;
+  }
+  return out.length ? out : null;
+}
+function textFieldsJson(parts) {
+  const m = /* @__PURE__ */ new Map();
+  for (const p of parts) if (p.text !== void 0) m.set(p.name, [...m.get(p.name) ?? [], p.text]);
+  return "{" + [...m].map(([k, v]) => JSON.stringify(k) + ":" + JSON.stringify(v.length > 1 ? v : v[0])).join(",") + "}";
+}
+function mediaType(v) {
+  const t = String(v ?? "").split(/[;,]/)[0].trim().toLowerCase();
+  return /^[\w!#$&^.+-]{1,100}\/[\w!#$&^.+-]{1,100}$/.test(t) ? t : void 0;
+}
 function paramNamesOf(q) {
   const out = [];
   q.forEach((_v, k) => {
@@ -424,6 +470,8 @@ function paramNamesOf(q) {
 }
 function bodyNamesOf(body, contentType) {
   if (!body) return [];
+  const parts = mediaType(contentType) === "multipart/form-data" ? multipartParts(new TextEncoder().encode(body), contentType) : null;
+  if (parts) return [...new Set(parts.map((p) => p.name))].slice(0, 50);
   const t = body.trim();
   if (t.startsWith("{")) {
     try {
@@ -451,16 +499,113 @@ function observedRequest(r) {
   }
   if (!/^(https?|wss?):$/.test(u.protocol)) return null;
   const ct = r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
-  const bodyNames = bodyNamesOf(r.body, ct);
+  const bodyNames = bodyNamesOf(r.body, ct), contentType = mediaType(ct);
   return {
     method: r.method || "GET",
     type: r.type || "Other",
     host: u.host,
     path: u.pathname.replace(/;[^/]*/g, ""),
+    ...contentType ? { contentType } : {},
     paramNames: paramNamesOf(u.searchParams).slice(0, 50),
     headerNames: r.headers.map((h) => h.name).slice(0, 50),
     ...bodyNames.length ? { bodyNames } : {}
   };
+}
+const SAMPLE_MAX = 10;
+const SAMPLE_BODY_MAX = 16 * 1024;
+const SAMPLE_RESPONSE_MAX = 1024 * 1024;
+const SAMPLES_MAX_BYTES = 4 * 1024 * 1024;
+const enc = new TextEncoder();
+function cutUtf8(s, max) {
+  if (s.length * 3 <= max) return { text: s, cut: false };
+  const { read } = enc.encodeInto(s, new Uint8Array(max));
+  return read < s.length ? { text: s.slice(0, read), cut: true } : { text: s, cut: false };
+}
+const isJsonType = (type) => /[/+](x-)?json$/.test(mediaType(type) ?? "");
+function parses(s) {
+  try {
+    JSON.parse(s.replace(/^\ufeff/, ""));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function bodyOf(x) {
+  if (x.body === void 0) return { bodyTruncated: true };
+  if (!x.body?.length) return {};
+  const bytes = x.body, ct = x.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+  const parts = mediaType(ct) === "multipart/form-data" ? multipartParts(bytes, ct) : null;
+  const text = parts ? textFieldsJson(parts) : utf8Text(bytes);
+  if (text === null) return { bodyTruncated: true };
+  const files = (parts ?? []).filter((p) => p.text === void 0);
+  const empty = files.filter((p) => !p.length).length, missing = x.sentLength === void 0 || x.sentLength < bytes.length ? null : x.sentLength - bytes.length;
+  const length = (n) => n || (missing === null ? void 0 : !missing ? 0 : empty === 1 ? missing : void 0);
+  const c = cutUtf8(text, SAMPLE_BODY_MAX);
+  return {
+    body: c.text,
+    ...c.cut ? { bodyTruncated: true } : {},
+    ...files.length ? { binaryFields: files.map((p) => {
+      const n = length(p.length);
+      return { name: p.name, ...n !== void 0 ? { length: n } : {} };
+    }) } : {}
+  };
+}
+function sampleOf(x) {
+  if (x.type !== "XHR" && x.type !== "Fetch") return null;
+  const o = observedRequest({ method: x.method, type: x.type, url: x.url, headers: x.headers, body: null });
+  if (!o || !x.response.trim() || !(isJsonType(x.responseType) || parses(x.response))) return null;
+  const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType);
+  return {
+    order: x.order,
+    host: o.host,
+    method: o.method,
+    path: o.path,
+    paramNames: o.paramNames,
+    ...o.contentType ? { contentType: o.contentType } : {},
+    ...bodyOf(x),
+    status: x.status,
+    ...type ? { responseContentType: type } : {},
+    response: r.text,
+    ...r.cut ? { responseTruncated: true } : {}
+  };
+}
+function plain(s) {
+  return {
+    method: String(s.method),
+    path: String(s.path),
+    paramNames: (s.paramNames ?? []).map(String),
+    ...s.contentType ? { contentType: String(s.contentType) } : {},
+    ...s.body !== void 0 ? { body: String(s.body) } : {},
+    ...s.bodyTruncated ? { bodyTruncated: true } : {},
+    ...s.binaryFields?.length ? { binaryFields: s.binaryFields } : {},
+    status: Number(s.status),
+    ...s.responseContentType ? { responseContentType: String(s.responseContentType) } : {},
+    response: String(s.response),
+    ...s.responseTruncated ? { responseTruncated: true } : {}
+  };
+}
+const sizeOf = (s) => enc.encode(s.body ?? "").length + enc.encode(s.response).length;
+function pickSamples(list, clicked) {
+  const sorted = [...list].sort((a, b) => a.order - b.order), all = [];
+  const want = clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : void 0;
+  for (const s of sorted) if (s === want || s.path !== want?.path && !all.some((x) => x.path === s.path)) all.push(s);
+  const samples = [];
+  let room = SAMPLE_MAX - (want ? 1 : 0), left = SAMPLES_MAX_BYTES - (want ? sizeOf(want) : 0);
+  let stopped = null;
+  for (const s of all) {
+    const size2 = s === want || stopped ? 0 : sizeOf(s);
+    if (s !== want) {
+      if (stopped) continue;
+      if (!room || size2 > left) {
+        stopped = { front: samples.length, by: room ? "bytes" : "count" };
+        continue;
+      }
+      room--;
+      left -= size2;
+    }
+    samples.push(plain(s));
+  }
+  return { samples, total: all.length, stopped };
 }
 function parseSetCookie(v) {
   const semi = v.indexOf(";");
@@ -1883,23 +2028,27 @@ function uses64(e) {
   return false;
 }
 export {
-  defaultPath as A,
-  setCookieAttrs as B,
+  rmScriptSrcs as A,
+  htmlTags as B,
   CallFinisher as C,
-  isDeletion as D,
+  pickSamples as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  expiryText as G,
-  msTimestampParam as H,
-  valueLifecycle as I,
-  sharedBlock as J,
-  dataHasText as K,
-  neverChanged as L,
-  functionExpr as M,
-  evalExpr as N,
-  exprText as O,
-  functionJs as P,
-  wasmCallGraph as Q,
+  defaultPath as G,
+  setCookieAttrs as H,
+  isDeletion as I,
+  expiryText as J,
+  msTimestampParam as K,
+  valueLifecycle as L,
+  sharedBlock as M,
+  dataHasText as N,
+  neverChanged as O,
+  functionExpr as P,
+  evalExpr as Q,
+  exprText as R,
+  SAMPLE_MAX as S,
+  functionJs as T,
+  wasmCallGraph as U,
   WasmLeftovers as W,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
@@ -1908,23 +2057,23 @@ export {
   wasmParams as e,
   wasmStackTop as f,
   wasmMemory as g,
-  noHash as h,
+  isJsonType as h,
   isWasmFrame as i,
-  resultExpression as j,
-  readerExpression as k,
-  exportedFunctions as l,
-  wasmBytesKey as m,
+  noHash as j,
+  setCookieExpiry as k,
+  resultExpression as l,
+  readerExpression as m,
   noHits as n,
   observedRequest as o,
   parseSetCookie as p,
-  callersOf as q,
+  exportedFunctions as q,
   riverPage as r,
-  setCookieExpiry as s,
-  dispatchExpression as t,
-  rangeCondition as u,
-  msTimestampNear as v,
+  sampleOf as s,
+  wasmBytesKey as t,
+  callersOf as u,
+  dispatchExpression as v,
   wasmBreakpoints as w,
-  reachedImports as x,
-  rmScriptSrcs as y,
-  htmlTags as z
+  rangeCondition as x,
+  msTimestampNear as y,
+  reachedImports as z
 };

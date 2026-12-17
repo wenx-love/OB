@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, o as observedRequest, h as noHash, r as riverPage, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, j as resultExpression, k as readerExpression, C as CallFinisher, l as exportedFunctions, m as wasmBytesKey } from "./chunks/wasm-code-DvG0yA1A.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, h as isJsonType, s as sampleOf, o as observedRequest, j as noHash, r as riverPage, p as parseSetCookie, k as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, l as resultExpression, m as readerExpression, C as CallFinisher, q as exportedFunctions, t as wasmBytesKey } from "./chunks/wasm-code-D0kWDvP4.js";
 import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
@@ -4817,9 +4817,25 @@ const CHALLENGE_SCRIPT_MAX = 3e6;
 const CHALLENGE_HTML_MAX = 512e3;
 const ROUND_HTML_MAX = 8e6;
 const MAX_REQUESTS = 300;
+const MAX_SAMPLE_PATHS = 60;
+const MAX_SAMPLE_CHARS = 16e6;
+const MAX_SAMPLE_TRIES = 5;
+const MAX_SAMPLE_BLOB = 1e6;
 const BODY_WAIT_MS = 15e3;
 const HTML_MIME = /^(text\/html|application\/xhtml\+xml)$/i;
 const utf8Len = (s) => new TextEncoder().encode(s).length;
+const bytesOf = (bin) => Uint8Array.from(bin, (c) => c.charCodeAt(0));
+const headerOf = (h, name) => String(Object.entries(h && typeof h === "object" ? h : {}).find(([k]) => k.toLowerCase() === name)?.[1] ?? "");
+function bodyBytes(req) {
+  const list = Array.isArray(req.postDataEntries) ? req.postDataEntries : [];
+  if (list.length && list.every((e) => typeof e?.bytes === "string")) {
+    try {
+      return bytesOf(list.map((e) => atob(e.bytes)).join(""));
+    } catch {
+    }
+  }
+  return typeof req.postData === "string" ? new TextEncoder().encode(req.postData) : req.hasPostData ? void 0 : null;
+}
 const hostOf = (u) => {
   try {
     return new URL(u).host.toLowerCase();
@@ -4846,6 +4862,8 @@ function createRoundCapture(deps) {
   const loads = /* @__PURE__ */ new Map();
   const frames = /* @__PURE__ */ new Map();
   const subs = /* @__PURE__ */ new Map();
+  const calls = /* @__PURE__ */ new Map();
+  const lengths = /* @__PURE__ */ new Map();
   const extras = /* @__PURE__ */ new Map();
   const reqCookies = /* @__PURE__ */ new Map();
   const uas = /* @__PURE__ */ new Map();
@@ -4924,7 +4942,11 @@ function createRoundCapture(deps) {
       rm: /* @__PURE__ */ new Set(),
       order: 0,
       bytes: 0,
-      seen: /* @__PURE__ */ new Set()
+      seen: /* @__PURE__ */ new Set(),
+      calls: 0,
+      sampled: /* @__PURE__ */ new Map(),
+      samples: 0,
+      sampleChars: 0
     };
     frames.delete(fk);
     if (frameId) frames.set(fk, l);
@@ -5036,9 +5058,14 @@ function createRoundCapture(deps) {
       l.seen.add(s2);
       say(l.tabId, { ...l.from ? { kind: "round-stage2-request", from: l.from.loaderId } : { kind: "round-page-request" }, loaderId: l.loaderId, request: o });
     });
-    const url = String(p.request.url || "");
+    const url = String(p.request.url || ""), k = key(l.tabId, String(p.requestId));
+    if ((p.type === "XHR" || p.type === "Fetch") && (l.first !== false || l.from) && !calls.has(k)) {
+      const o = observedRequest({ method: "", type: "", url, headers: [], body: null });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { order: ++l.calls, method: String(p.request.method || ""), type: p.type, url, headers: [{ name: "content-type", value: headerOf(p.request.headers, "content-type") }], body: bodyBytes(p.request), status: 0, responseType: "" } });
+      trim(calls, 500);
+    }
     if (p.type !== "Script" || !/^https?:/i.test(url)) return;
-    const k = key(l.tabId, String(p.requestId)), known = subs.get(k);
+    const known = subs.get(k);
     if (known) {
       known.url = url;
       return;
@@ -5093,6 +5120,28 @@ function createRoundCapture(deps) {
       }).catch(() => tell({ dropped: "取不到源码（浏览器已经不留这个脚本了）" }));
     });
   }
+  function callFinished(c, requestId, size) {
+    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k);
+    lengths.delete(k);
+    if (size > MAX_SAMPLE_BLOB && !isJsonType(x.responseType) && !/^text\//i.test(x.responseType)) return;
+    route(l, () => {
+      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0 };
+      if (at.order < x.order || at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || !at.tries && l.sampled.size >= MAX_REQUESTS) return;
+      at.tries++;
+      l.sampled.set(c.path, at);
+      void Promise.all([text(l.tabId, requestId), x.body === void 0 ? lateBody(l.tabId, requestId) : x.body]).then(([response, body]) => {
+        const sample = sampleOf({ ...x, body, response, ...sentLength !== void 0 ? { sentLength } : {} });
+        if (!sample || at.order < x.order) return;
+        if (at.order === Infinity) l.samples++;
+        at.order = x.order;
+        l.sampleChars += sample.response.length + (sample.body?.length ?? 0);
+        say(l.tabId, { ...l.from ? { kind: "round-stage2-sample", from: l.from.loaderId } : { kind: "round-page-sample" }, loaderId: l.loaderId, sample });
+      }).catch(() => void 0);
+    });
+  }
+  function lateBody(tabId, requestId) {
+    return deps.send(tabId, "Network.getRequestPostData", { requestId }, BODY_WAIT_MS).then((r) => r?.base64Encoded ? bytesOf(atob(String(r.postData))) : typeof r?.postData === "string" ? new TextEncoder().encode(r.postData) : void 0).catch(() => void 0);
+  }
   return {
     /** Network.requestWillBeSent */
     request(tabId, p) {
@@ -5118,8 +5167,12 @@ function createRoundCapture(deps) {
     /** Network.responseReceived */
     response(tabId, p, status) {
       const k = key(tabId, String(p.requestId));
-      const s = subs.get(k);
+      const s = subs.get(k), c = calls.get(k);
       if (s) s.status = status;
+      if (c) {
+        c.what.status = status;
+        c.what.responseType = headerOf(p.response.headers, "content-type") || String(p.response.mimeType || "");
+      }
       if (p.type !== "Document") return;
       const l = docs.get(k) ?? open(tabId, p, String(p.response.url || ""));
       const mimeType = String(p.response.mimeType || "");
@@ -5133,9 +5186,12 @@ function createRoundCapture(deps) {
     },
     /** Network.requestWillBeSentExtraInfo。2026-12-07 用户（中 2）：浏览器里已经有种子、这次返回不再用 Set-Cookie 重发时，从请求实际带上的 Cookie 补 */
     requestExtra(tabId, p, type) {
-      const k = key(tabId, String(p?.requestId ?? ""));
+      const k = key(tabId, String(p?.requestId ?? "")), h = p?.headers ?? {};
+      if (p?.requestId && /^multipart\//i.test(headerOf(h, "content-type")) && headerOf(h, "content-length")) {
+        lengths.set(k, Number(headerOf(h, "content-length")));
+        trim(lengths, 60);
+      }
       if (!p?.requestId || type && type !== "Document" || done.has(k)) return;
-      const h = p.headers ?? {};
       reqCookies.delete(k);
       reqCookies.set(k, {
         host: String(h.Host ?? h.host ?? h[":authority"] ?? "").trim().toLowerCase() || null,
@@ -5152,8 +5208,8 @@ function createRoundCapture(deps) {
       extras.set(k, { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {}, blocked });
       trim(extras, 60);
     },
-    /** Network.loadingFinished */
-    finished(tabId, requestId) {
+    /** Network.loadingFinished。size：encodedDataLength */
+    finished(tabId, requestId, size = 0) {
       const k = key(tabId, requestId), l = docs.get(k);
       if (l) {
         docFinished(l);
@@ -5164,11 +5220,18 @@ function createRoundCapture(deps) {
         subs.delete(k);
         scriptFinished(s, requestId);
       }
+      const c = calls.get(k);
+      if (c) {
+        calls.delete(k);
+        callFinished(c, requestId, size);
+      }
     },
     /** Network.loadingFailed */
     failed(tabId, requestId, errorText) {
       const k = key(tabId, requestId), l = docs.get(k), why = errorText ? "（" + errorText + "）" : "";
       const s = subs.get(k);
+      calls.delete(k);
+      lengths.delete(k);
       if (s) {
         subs.delete(k);
         route(s.load, () => s.say?.({ dropped: "加载失败" + why }));
@@ -5192,7 +5255,7 @@ function createRoundCapture(deps) {
     /** 断开调试器、关标签页：这个标签页的全部清掉（cf 复核新发现 3） */
     forget(tabId) {
       const p = tabId + "|";
-      for (const m of [docs, loads, frames, subs, extras, reqCookies, uas]) for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
+      for (const m of [docs, loads, frames, subs, calls, lengths, extras, reqCookies, uas]) for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
       for (const k of [...done]) if (k.startsWith(p)) done.delete(k);
     }
   };
@@ -5560,7 +5623,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || ""), ...cached ? { cached: true } : {} } });
     }
   } else if (method === "Network.loadingFinished") {
-    rounds.finished(tabId, String(params?.requestId ?? ""));
+    rounds.finished(tabId, String(params?.requestId ?? ""), Number(params?.encodedDataLength) || 0);
   } else if (method === "Network.loadingFailed") {
     rounds.failed(tabId, String(params?.requestId ?? ""), String(params?.errorText ?? ""));
   } else if (method === "Network.responseReceivedExtraInfo") {

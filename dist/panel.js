@@ -1,5 +1,5 @@
 import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as globalIdiomRefs, a5 as GLOBAL_IDIOM_NAMES, a6 as libExports$1, g as generate, a7 as guessByShape, a8 as publishedNames, a9 as standardVectorMatch, aa as freeGlobalReads, ab as globalValuesExpression, ac as parseGlobalValues, ad as resolvePauseBindings, ae as informative, af as structuralNamesAt, ag as listEvalDecoderCalls, ah as pausedFunctionRange, ai as VM_KIND_TEXT, aj as fnName$3, ak as extractWireFields, A as detectCryptoConstants, al as vmReturnChain, v as detectInterpreters, G as hashCandidates, am as requestLabel, an as matchPauseValues, ao as lineStartOffsets, ap as validateCaptures, aq as planSemanticNames, ar as observedConstantFields, B as findingNote, as as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-D-_Itgmv.js";
-import { q as callersOf, k as readerExpression, t as dispatchExpression, u as rangeCondition, b as wasmFrameUrl, v as msTimestampNear, x as reachedImports, y as rmScriptSrcs, h as noHash, z as htmlTags, A as defaultPath, B as setCookieAttrs, D as isDeletion, p as parseSetCookie, G as expiryText, H as msTimestampParam, I as valueLifecycle, F as FN_SOURCE_MAX, o as observedRequest, J as sharedBlock, K as dataHasText, L as neverChanged, l as exportedFunctions, M as functionExpr, N as evalExpr, O as exprText, P as functionJs, Q as wasmCallGraph } from "./chunks/wasm-code-DvG0yA1A.js";
+import { u as callersOf, m as readerExpression, v as dispatchExpression, x as rangeCondition, b as wasmFrameUrl, y as msTimestampNear, z as reachedImports, A as rmScriptSrcs, j as noHash, B as htmlTags, D as pickSamples, G as defaultPath, H as setCookieAttrs, I as isDeletion, p as parseSetCookie, S as SAMPLE_MAX, J as expiryText, K as msTimestampParam, L as valueLifecycle, F as FN_SOURCE_MAX, o as observedRequest, M as sharedBlock, N as dataHasText, O as neverChanged, q as exportedFunctions, P as functionExpr, Q as evalExpr, R as exprText, T as functionJs, U as wasmCallGraph } from "./chunks/wasm-code-D0kWDvP4.js";
 import { R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE, h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -10542,7 +10542,7 @@ function initManualPanel(ctx) {
     }
     const where = inModule ? "解码函数在模块脚本的顶层，在页面里按模块里的函数找到模块作用域" : "解码函数在脚本顶层";
     setResult("没有断点：" + where + "，正在页面里只读核对（不暂停页面）…");
-    const sampleLines = [];
+    const sampleLines2 = [];
     const blockedRoots = /* @__PURE__ */ new Set();
     const tried = /* @__PURE__ */ new Set();
     let sampled = 0;
@@ -10555,14 +10555,14 @@ function initManualPanel(ctx) {
       const r = await evalChoice(frame, script, c, void 0, planned && typeof planned === "object" && typeof planned.ok === "boolean" ? planned : void 0);
       sampled++;
       if (r.blocked) blockedRoots.add(c.cand.name);
-      else sampleLines.push(r.line);
+      else sampleLines2.push(r.line);
     }
     if (paused) return;
     const perPause = /* @__PURE__ */ new Map();
     const trusted = /* @__PURE__ */ new Map();
     const sb = await sandboxFill(frame, script, waiting, perPause, trusted);
     if (paused) return;
-    const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
+    const okSamples = sampleLines2.filter((l) => l.startsWith("✅")).length;
     const lines = ["没有断点：" + where + "，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
     lines.push(...needsPage);
@@ -25651,12 +25651,28 @@ function cleanRequest(r) {
     type: String(r.type),
     host: String(r.host),
     path: String(r.path).replace(/;[^/]*/g, ""),
+    ...r.contentType ? { contentType: String(r.contentType) } : {},
     paramNames: (r.paramNames ?? []).map(String),
     headerNames: (r.headerNames ?? []).map(String),
     ...r.bodyNames?.length ? { bodyNames: r.bodyNames.map(String) } : {}
   };
 }
-function readmeText(json, files, notes, droppedRequests) {
+function sampleLines(pick2, clean) {
+  const { samples, stopped, total } = pick2;
+  if (!samples.length) return ["没有抓到返回 JSON 的接口请求（XHR、Fetch）。"];
+  const cut2 = samples.filter((s) => s.bodyTruncated || s.responseTruncated).length;
+  const size = (s) => utf8Bytes(s) + " 字节";
+  const L = ["带了 " + samples.length + " 条样例，在 " + ROUND_FILE.secret + " 的 observedSamples 里，" + (cut2 ? "有 " + cut2 + " 条没存全。" : "都没有截断。"), ""];
+  const lines = samples.map((s) => "- " + s.method + " " + s.path + (s.contentType ? "（" + s.contentType + "）" : "") + "：" + (s.body !== void 0 ? "请求体 " + size(s.body) + (s.bodyTruncated ? "（超过 16 KB，截断了）" : "") : s.bodyTruncated ? "请求体没存（不是文字，或者没取到）" : "没有请求体") + (s.binaryFields ? "，文件字段只记了名字和长度" : "") + "，返回 " + s.status + "，响应体 " + size(s.response) + (s.responseTruncated ? "（超过 1 MB，截断了）" : ""));
+  const shown = lines.filter(clean);
+  L.push(...shown);
+  if (shown.length < lines.length) L.push("- 另有 " + (lines.length - shown.length) + " 条的地址里出现了 Cookie 原值里的一段，没有列");
+  if (stopped) {
+    L.push("", "只存了前 " + stopped.front + " 条样例" + (samples.length > stopped.front ? "，和导出时点开的那个请求的" : "") + "（" + (stopped.by === "count" ? "最多 " + SAMPLE_MAX + " 条" : "合起来最多 4 MB") + "，这一段返回 JSON 的接口有 " + total + " 个）。");
+  }
+  return [...L, "", ROUND_FILE.secret + " 里含请求/响应原文与业务数据，别整包分享。"];
+}
+function readmeText(json, files, notes, droppedRequests, samples) {
   const L = [];
   const is412 = json.status.stage1 === 412;
   const s1 = json.stage1;
@@ -25699,10 +25715,11 @@ function readmeText(json, files, notes, droppedRequests) {
   const reqs = json.observedRequests;
   if (!reqs.length) L.push(s2.state === "missing" && is412 ? "没有第 2 段，没有记。" : "（没有）");
   for (const r of reqs.slice(0, 100)) {
-    L.push("- " + r.method + " " + r.host + r.path + "（" + r.type + "）" + (r.paramNames.length ? "，参数：" + r.paramNames.join("、") : "") + (r.bodyNames?.length ? "，正文字段：" + r.bodyNames.join("、") : "") + (r.headerNames.length ? "，请求头：" + r.headerNames.join("、") : ""));
+    L.push("- " + r.method + " " + r.host + r.path + "（" + r.type + "）" + (r.contentType ? "，Content-Type：" + r.contentType : "") + (r.paramNames.length ? "，参数：" + r.paramNames.join("、") : "") + (r.bodyNames?.length ? "，正文字段：" + r.bodyNames.join("、") : "") + (r.headerNames.length ? "，请求头：" + r.headerNames.join("、") : ""));
   }
   if (reqs.length > 100) L.push("- ……共 " + reqs.length + " 个，这里列了前 100 个，全部在 " + ROUND_FILE.meta + " 的 observedRequests 里");
   if (droppedRequests) L.push("- 另有 " + droppedRequests + " 个请求的地址里出现了 Cookie 原值里的一段，没有记");
+  L.push("", "## 接口样例", "", ...samples);
   L.push("", "## 含凭据的文件", "");
   L.push(files.filter((f) => f.secret).map((f) => f.name).join("、") + " 含 Cookie 的原值（凭据），别随目录一起分享。");
   if (notes.length) {
@@ -25811,16 +25828,18 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
       ...s2.via.length ? { via: s2.via } : {}
     },
     observedRequests: observed,
-    reproContract: 3,
+    reproContract: 4,
     ...clean(pair) ? { cookiePair: pair } : {},
     ...added.length ? { addedParams: added } : {},
     ...clean(clicked) ? { clickedRequest: clicked } : {}
   };
   const header = await seedHeaderText(seed.status, meta, list2.map((c) => c.value));
   const roundText = JSON.stringify(json, null, 2) + "\n";
+  const pick2 = pickSamples((s2.missing === null ? stage2?.samples : own2?.samples) ?? [], clicked);
   const secretText = JSON.stringify({
     seedCookies: list2.map((c) => c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false }),
-    ...s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {}
+    ...s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {},
+    ...pick2.samples.length ? { observedSamples: pick2.samples } : {}
   }, null, 2) + "\n";
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
   if (unmasked.length) return { ok: false, why: HEADER1 + " 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
@@ -25868,12 +25887,13 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   }
   files.push(await file(ROUND_FILE.meta, roundText), await file(ROUND_FILE.secret, secretText, true));
   const more = left.length ? ["没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：" + [...new Set(left)].join("、")] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length);
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick2, (s) => !hasAnyFragment(s, guard)));
   if (hasAnyFragment(readme, guard)) return { ok: false, why: ROUND_FILE.readme + " 里出现了 Cookie 原值里的一段（8 个字符以上），不导出" };
   files.push(await file(ROUND_FILE.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join("、") + " 是空的，不导出" };
-  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes } };
+  const samples = { count: pick2.samples.length, cut: pick2.samples.filter((s) => s.bodyTruncated || s.responseTruncated).length, total: pick2.total };
+  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes, samples } };
 }
 const hostOf$1 = (u) => {
   try {
@@ -29313,8 +29333,8 @@ const riverPages = /* @__PURE__ */ new Map();
 const riverOwn = /* @__PURE__ */ new Map();
 function riverOwnOf(loaderId) {
   let own2 = riverOwn.get(loaderId);
-  if (!own2) riverOwn.set(loaderId, own2 = { scripts: [], requests: [] });
-  const size = () => [...riverOwn.values()].reduce((n, o) => n + o.scripts.reduce((m, x) => m + (x.source?.length ?? 0), 0), 0);
+  if (!own2) riverOwn.set(loaderId, own2 = { scripts: [], requests: [], samples: [] });
+  const size = () => [...riverOwn.values()].reduce((n, o) => n + o.scripts.reduce((m, x) => m + (x.source?.length ?? 0), 0) + o.samples.reduce((m, x) => m + x.response.length, 0), 0);
   while (riverOwn.size > 1 && (riverOwn.size > 24 || size() > 6e7)) {
     const old = [...riverOwn.keys()].filter((k) => k !== loaderId);
     riverOwn.delete(old.find((k) => !roundStage2.has(k)) ?? old[0]);
@@ -29322,12 +29342,10 @@ function riverOwnOf(loaderId) {
   return own2;
 }
 function onRoundPage(ev) {
-  if (ev.kind === "round-page-script") {
-    putScript(riverOwnOf(ev.loaderId).scripts, ev);
-    return;
-  }
   const own2 = riverOwnOf(ev.loaderId);
-  if (own2.requests.length < 300) own2.requests.push(ev.request);
+  if (ev.kind === "round-page-script") putScript(own2.scripts, ev);
+  else if (ev.kind === "round-page-sample") own2.samples.push(ev.sample);
+  else if (own2.requests.length < 300) own2.requests.push(ev.request);
 }
 function putScript(list2, ev) {
   const x = { order: ev.order, url: ev.url, ...ev.source !== void 0 ? { source: ev.source } : {}, ...ev.dropped ? { dropped: ev.dropped } : {}, ...ev.pending ? { pending: true } : {} };
@@ -29340,7 +29358,7 @@ const roundStage2 = /* @__PURE__ */ new Map();
 function onRoundStage2(ev) {
   if (ev.kind === "round-stage2-start") {
     roundStage2.delete(ev.from);
-    roundStage2.set(ev.from, { from: ev.from, loaderId: ev.loaderId, url: ev.url, linked: ev.linked, ...ev.why ? { why: ev.why } : {}, initiatorType: ev.initiatorType, requestedAt: ev.requestedAt, scripts: [], requests: [] });
+    roundStage2.set(ev.from, { from: ev.from, loaderId: ev.loaderId, url: ev.url, linked: ev.linked, ...ev.why ? { why: ev.why } : {}, initiatorType: ev.initiatorType, requestedAt: ev.requestedAt, scripts: [], requests: [], samples: [] });
     while (roundStage2.size > 4) roundStage2.delete(roundStage2.keys().next().value);
     return;
   }
@@ -29352,6 +29370,8 @@ function onRoundStage2(ev) {
     putScript(s.scripts, ev);
   } else if (ev.kind === "round-stage2-request") {
     if (s.requests.length < 300) s.requests.push(ev.request);
+  } else if (ev.kind === "round-stage2-sample") {
+    s.samples.push(ev.sample);
   }
 }
 const challengeScripts = /* @__PURE__ */ new Map();
@@ -29388,7 +29408,8 @@ function riverAsStage2(p) {
     requestedAt: p.prev.requestedAt,
     doc: { status: p.status, mimeType: "text/html", html: p.html, url: p.url, ...p.truncated ? { truncated: true } : {}, meta: p.round },
     scripts: [...rm ? [{ order: 0, url: rm, ...js ? { source: js.source, ...js.truncated ? { truncated: true } : {} } : {} }] : [], ...own2.scripts.map(why)],
-    requests: own2.requests
+    requests: own2.requests,
+    samples: own2.samples
   };
 }
 function riverDoc(r) {
@@ -38713,13 +38734,15 @@ function handleDebuggerEvent(msg) {
     case "round-stage2-start":
     case "round-stage2-doc":
     case "round-stage2-script":
-    case "round-stage2-request": {
+    case "round-stage2-request":
+    case "round-stage2-sample": {
       onRoundStage2(ev);
       if (ev.kind === "round-stage2-start" || ev.kind === "round-stage2-doc") scheduleRequests();
       break;
     }
     case "round-page-script":
-    case "round-page-request": {
+    case "round-page-request":
+    case "round-page-sample": {
       onRoundPage(ev);
       break;
     }
