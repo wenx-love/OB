@@ -3600,6 +3600,7 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
       reqSelected = r.requestId;
       reqListEl?.querySelectorAll('.req-row.active').forEach((x) => x.classList.remove('active'));
       made.classList.add('active');
+      openedRead = null;
       renderRequestDetail(r);
     });
     // 2026-12-10 用户：右键「复制为 Python 请求」「复制为 fetch 请求」
@@ -6231,6 +6232,19 @@ async function openedSample(r: NetworkRequestInfo): Promise<RoundSample | null> 
   return response === null ? null : sampleOf({ id: r.requestId, order: 0, method: r.method, type: r.type, url: r.url, headers: r.headers ?? [], body, ...(sent > 0 ? { sentLength: sent } : {}), status: r.status ?? 0, responseType: r.mimeType ?? '', response });
 }
 /**
+ * 点开接口请求、画出「导出这一轮」时就先读，点按钮时用现成的：只记最近点开的那一个。
+ * 2026-12-17 datasearch.nmpa.gov.cn（反调试每秒新建一万多段脚本，浏览器一个来回要一秒多）：点的时候才读，等到 OPENED_WAIT_MS 还没回来，导出的是第 1 页的样例。
+ * 没读到的（响应还没收完）不留着，下一次再读；在列表里再点它一次，重新读
+ */
+let openedRead: { id: string; sample: Promise<RoundSample | null> } | null = null;
+function readOpened(r: NetworkRequestInfo): Promise<RoundSample | null> {
+  if (openedRead?.id === r.requestId) return openedRead.sample;
+  const mine = { id: r.requestId, sample: openedSample(r).catch(() => null) };
+  openedRead = mine;
+  void mine.sample.then((x) => { if (!x && openedRead === mine) openedRead = null; });
+  return mine.sample;
+}
+/**
  * 2026-12-07 用户（cf 审查后的修复）：拼的时候出错写进状态栏（低 9：原来按钮像没反应）；拼不成时已经开着的导出窗口也清掉上一轮（低 6）；
  * 窗口开着就直接把这一轮交过去，不重新加载它（低 5：重新加载会打断正在写的那一轮）。
  * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：rd 是点开的请求 from 所在的那一轮（没抓到是 null）；added：保护脚本给每个请求加的地址参数。
@@ -6248,7 +6262,7 @@ async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRe
       // 点开的那一次后台存下了就用存的（不管是哪次打开里发的）；一条样例都没有的，它也不是返回 JSON 的。别的向浏览器要，不等太久：久了导出窗口会被当成弹窗拦下来
       const had = [...riverOwn.values(), ...roundStage2.values()].flatMap((x) => x.samples ?? []);
       const opened = !clicked || !had.length ? null : had.find((s) => s.id === from.requestId)
-        ?? await Promise.race([openedSample(from).catch(() => null), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]);
+        ?? await Promise.race([readOpened(from), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]);
       r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null, own }, [...roundBundles.values()], navigator.userAgent, stage2,
         { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && { id: from.requestId, loaderId: from.loaderId ?? '', sample: opened } });
     }
@@ -6470,6 +6484,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   // 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段，文件名见 ROUND_FILE
   // 2026-12-14 用户：「再把导出这一轮变成一个按钮放在最后面」（原来是第 1 步里 412 的 HTML 下面一行蓝字）
   // 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：认出是瑞数就有这个按钮。这一页的 HTML 没抓到的（点「连接」之前就打开了），点了说怎么办
+  if (reqCatOf(r) === 'xhr' && r.status) void readOpened(r);
   const btn = document.createElement('button');
   btn.className = 'btn btn-sm';
   btn.dataset.role = 'action';

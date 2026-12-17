@@ -14,6 +14,7 @@
  */
 import * as cdp from './debugger/cdp-client.js';
 import { ScriptCollector } from './debugger/script-collector.js';
+import { isTinyAnonymous, tinyKey, RecentTiny, TinyForward } from './debugger/tiny-scripts.js';
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
 import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
@@ -28,6 +29,22 @@ const panelPorts = new Map<number, chrome.runtime.Port>();
 
 // ── Phase 2: Script Collector（每个 tab 独立收集器）──
 const scriptCollectors = new Map<number, ScriptCollector>();
+
+/** 很短的匿名脚本（每个 tab）：记着最近哪些，怎么转给面板（来得太密的只转最新一份，见 tiny-scripts.ts） */
+const tinyScripts = new Map<number, { recent: RecentTiny; forward: TinyForward<DebuggerPanelMessage> }>();
+function tinyOf(tabId: number): { recent: RecentTiny; forward: TinyForward<DebuggerPanelMessage> } {
+  let t = tinyScripts.get(tabId);
+  if (!t) {
+    t = { recent: new RecentTiny(), forward: new TinyForward((m) => { if (forwardChain.has(tabId)) queueForward(tabId, async () => postPanel(tabId, m)); else postPanel(tabId, m); }) };
+    tinyScripts.set(tabId, t);
+  }
+  return t;
+}
+/** 页面换了、断开了、标签页关了：攒着没转的是旧页面的，不要了 */
+function forgetTiny(tabId: number): void {
+  tinyScripts.get(tabId)?.forward.clear();
+  tinyScripts.delete(tabId);
+}
 
 function getOrCreateCollector(tabId: number): ScriptCollector {
   if (!scriptCollectors.has(tabId)) {
@@ -177,6 +194,7 @@ cdp.setHooks({
   onReset: (tabId, reason) => {
     // 页面刷新/导航：旧 scriptId 全部失效，清理脚本收集器（Phase 2 要求刷新后清理旧脚本状态）
     if (reason.startsWith('page')) scriptCollectors.get(tabId)?.clear();
+    forgetTiny(tabId);
     // 手动模式保存的暂停调用栈随页面重置 / 调试器断开一并失效
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
@@ -192,6 +210,7 @@ cdp.setHooks({
 // 标签页关闭：清理脚本收集器和手动捕获器（不清理会让已关闭的标签页一直占着这些 Map 里的条目）
 chrome.tabs.onRemoved.addListener((tabId) => {
   scriptCollectors.delete(tabId);
+  forgetTiny(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
   vmTracers.get(tabId)?.reset('标签页已关闭');
@@ -242,10 +261,14 @@ cdp.addEventListener((tabId, msg) => {
     const info = msg.event.info;
     // 2026-12-01 jianyu360：反调试每隔一会儿 Function("debugger") 生成一段 3、4 行的匿名脚本，原来只看「一行」放过了它们，
     // 几千段排进分析队列把上限 64 占满，用户选中的脚本反而被拒。按 CDP 给的长度判断，不看行数
-    const tiny = !!script && info.url === '' && (typeof info.length === 'number'
-      ? info.length < 500
-      : info.endLine === info.startLine && info.endColumn - info.startColumn < 500);
-    if (script && !tiny) {
+    const tiny = isTinyAnonymous(info);
+    if (tiny) {
+      const t = tinyOf(tabId), key = tinyKey(info);
+      for (const old of t.recent.add(key, info.scriptId)) collector.forget(old);
+      t.forward.push(key, msg);
+      return;
+    }
+    if (script) {
       // 新脚本，自动获取源码
       cdp.getScriptSource(tabId, script.scriptId)
         .then(source => {
@@ -269,6 +292,7 @@ cdp.addEventListener((tabId, msg) => {
   // 2026-12-04 DeepSeek 复核问题 4b：断点停在没取过源码的小匿名脚本里（上面不取源码的、eval 生成的不到 500 字的脚本），
   // 面板没有它的源码，自动分析直接跳过、右栏为空。先补取源码交给面板，再转发这次暂停；之后的事件排在后面，顺序不变
   if (msg.type === 'debugger-event' && msg.event.kind === 'paused') {
+    tinyScripts.get(tabId)?.forward.flush();
     const top = msg.event.info.callFrames[0];
     const collector = getOrCreateCollector(tabId);
     const s = top ? collector.getScript(top.location.scriptId) : undefined;

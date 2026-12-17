@@ -5,6 +5,7 @@
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
 import { FIRST_STATEMENT_URL, OVER_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
+import { isTinyAnonymous, tinyKey, RecentTiny } from './tiny-scripts.js';
 import { setCookieExpiry } from '../../core/value-history.js';
 import { createRoundCapture } from './round-capture.js';
 import type {
@@ -61,6 +62,16 @@ const scriptMeta = new Map<number, Map<string, ScriptMetaInfo>>();
 /** 子目标（worker、iframe）的脚本：键是 tabId|sid */
 const childMeta = new Map<string, Map<string, ScriptMetaInfo>>();
 const tk = (tabId: number, sid: string): string => tabId + '|' + sid;
+/** 很短的匿名脚本同样内容的只记最近几份：反调试每秒能新建上万段（见 tiny-scripts.ts） */
+const recentTiny = new WeakMap<Map<string, ScriptMetaInfo>, RecentTiny>();
+function noteMeta(metas: Map<string, ScriptMetaInfo>, params: any): void {
+  const id = String(params.scriptId);
+  metas.set(id, { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  if (!isTinyAnonymous(params)) return;
+  let r = recentTiny.get(metas);
+  if (!r) { r = new RecentTiny(); recentTiny.set(metas, r); }
+  for (const old of r.add(tinyKey(params), id)) metas.delete(old);
+}
 function metaOf(tabId: number, sid: string, scriptId: string): ScriptMetaInfo | undefined {
   return sid ? childMeta.get(tk(tabId, sid))?.get(scriptId) : scriptMeta.get(tabId)?.get(scriptId);
 }
@@ -323,7 +334,7 @@ function handleChildEvent(tabId: number, sid: string, method: string, params: an
   if (method === 'Debugger.scriptParsed') {
     let m = childMeta.get(tk(tabId, sid));
     if (!m) { m = new Map(); childMeta.set(tk(tabId, sid), m); }
-    m.set(String(params.scriptId), { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+    noteMeta(m, params);
     guardMutedStorm(tabId, sid, params.hash);
   } else if (method === 'Debugger.paused') {
     const p = params;
@@ -883,7 +894,7 @@ function handlePaused(tabId: number, params: any): void {
 function handleScriptParsed(tabId: number, params: any): void {
   let metas = scriptMeta.get(tabId);
   if (!metas) { metas = new Map(); scriptMeta.set(tabId, metas); }
-  metas.set(String(params.scriptId), { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  noteMeta(metas, params);
   guardMutedStorm(tabId, '', params.hash);
   const info: ScriptParsedInfo = {
     scriptId: params.scriptId,

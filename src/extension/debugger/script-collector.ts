@@ -40,6 +40,11 @@ export class ScriptCollector {
     return script;
   }
 
+  /** 忘掉一个没取过源码的脚本（很短的匿名脚本太多时的旧副本，见 tiny-scripts.ts） */
+  forget(scriptId: string): void {
+    if (this.scripts.get(scriptId)?.source === null) this.scripts.delete(scriptId);
+  }
+
   /**
    * 设置脚本源码（来自 Debugger.getScriptSource）
    */
