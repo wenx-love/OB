@@ -89,7 +89,7 @@ import { sampleOf } from '../../core/round-samples.js';
 import { utf8Text } from '../../core/multipart.js';
 import { ROUND_FILE, ONE_PAGE, PAGE_CAP_COUNT, PAGE_CAP_BYTES, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from '../../core/round-target.js';
 import { noHash } from '../../core/html-tags.js';
-import { riverRoundOf, riverSteps, cookiePairOf, type RiverPage, type RiverRound, type RiverStep } from './river-rounds.js';
+import { riverRoundOf, riverSteps, cookiePairOf, guardValue, type RiverPage, type RiverRound, type RiverStep } from './river-rounds.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
@@ -6192,6 +6192,23 @@ function riverStep(n: number, s: RiverStep): HTMLElement[] {
   return [h, line('干什么', s.what), line('怎么做', s.how)];
 }
 /**
+ * 保护脚本给每个接口请求加的：每个接口请求都带、每个请求都换、值像它加的那种的地址参数和请求头（名字相同的放在一起；值是在哪：地址参数、请求头）。
+ * 它只给发往这一页自己网站（host）的请求加：点开的是页面文档、别的网站的接口时（pro.ouyeel.com、gd.etax.chinatax.gov.cn，实测都没有），看这个网站最近的一个接口请求
+ */
+function riverAdded(r: NetworkRequestInfo, host: string): Map<string, string[]> {
+  const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === 'xhr');
+  const api = xhrs.includes(r) ? r : xhrs[xhrs.length - 1] ?? r;
+  const added = new Map<string, string[]>(), fields = wireFieldsOf(api).filter((f) => guardValue(f.value));
+  // 先看地址参数：请求头的名字不分大小写，两处都有的，名字照地址里的写（导出的 addedParams 要和地址里的对得上）
+  for (const f of [...fields.filter((x) => x.where === 'query'), ...fields.filter((x) => x.where === 'header')]) {
+    const h = fieldHistory(api, f);
+    if (h.reqs < 2 || h.reqs < Math.min(xhrs.length, 3) || valueLifecycle(h.cur, []).kind !== 'per-request') continue;
+    const name = [...added.keys()].find((n) => f.where === 'header' && n.toLowerCase() === f.field.toLowerCase()) ?? f.field;
+    added.set(name, [...(added.get(name) ?? []), WHERE_LABEL[f.where]]);
+  }
+  return added;
+}
+/**
  * 2026-12-07 用户（指令 B，docs/P47-RUISHU-NEXT-INSTRUCTION.md）：「导出这一轮」。挑战页那次返回（HTML、返回头、Set-Cookie）
  * 和它响应体里 r="m" 的外链（同一个 loaderId 加载的）拼成五个文件（ruishu-round.ts），交给导出窗口写到用户选的目录，给 iv8 复放。
  * 不发请求，只导出已经抓到的那一轮；拼不成同一轮的不导出，状态栏写原因。
@@ -6430,19 +6447,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   // ── 第 4 步：第二段保护脚本给每个接口请求现算参数 ──
   kids.push(...step('api'));
   const o4 = kids.length;
-  // 每个接口请求都带、每个请求都换的地址参数和请求头（名字相同的放在一起）。保护脚本只给发往这一页自己网站的请求加：点开的是页面文档、
-  // 别的网站的接口时（pro.ouyeel.com、gd.etax.chinatax.gov.cn，实测都没有），看这个网站最近的一个接口请求
-  const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === 'xhr');
-  const api = xhrs.includes(r) ? r : xhrs[xhrs.length - 1] ?? r;
-  const added = new Map<string, string[]>();
-  for (const g of wireFieldsOf(api).filter((g) => g.where === 'query' || g.where === 'header')) {
-    const f: WireField = g;
-    const h = fieldHistory(api, f);
-    if (h.reqs < 2 || h.reqs < Math.min(xhrs.length, 3) || valueLifecycle(h.cur, []).kind !== 'per-request') continue;
-    const k = g.where === 'header' ? g.field.toLowerCase() : g.field;
-    const name = [...added.keys()].find((n) => n.toLowerCase() === k.toLowerCase()) ?? g.field;
-    added.set(name, [...(added.get(name) ?? []), WHERE_LABEL[g.where]]);
-  }
+  const added = riverAdded(r, host);
   if (added.size) {
     kids.push(provHead('ok', '每个请求都加', [...added].map(([n, w]) => n + '（' + w.join('、') + '）').join('、')));
     // 怎么往下看写在这一步的「怎么做」里
@@ -6480,7 +6485,11 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       + '：python main.py --round <目录>'
     : '导出成一个目录：这一页的 ' + ROUND_FILE.seedHtml + '、' + ROUND_FILE.seedHeader + ' 和它加载的脚本（001_ 是 r="m" 的那个）' + (direct ? '' : '；接着来的 200 的 ' + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + ' 和它加载的脚本')
       + '；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret;
-  btn.addEventListener('click', () => { void exportRound(rd, r, [...added].filter(([, w]) => w.includes(WHERE_LABEL.query)).map(([n]) => n)); });
+  // 这一节画好之后页面又发了请求的，点的时候再看一次：画的时候可能只有一个，还看不出哪个参数是保护脚本加的
+  btn.addEventListener('click', () => {
+    const query = [...added, ...riverAdded(r, host)].filter(([, w]) => w.includes(WHERE_LABEL.query)).map(([n]) => n);
+    void exportRound(rd, r, [...new Set(query)]);
+  });
   const row = document.createElement('div');
   row.className = 'req-prov-line river-export';
   row.appendChild(btn);

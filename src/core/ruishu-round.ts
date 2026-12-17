@@ -54,6 +54,7 @@
  * 2026-12-17 用户（导出件补三样，reproContract 3 → 4），下游按它生成采集脚本，换站不用改代码：
  *   - observedRequests、clickedRequest 多一个 contentType：请求头 Content-Type 的媒体类型，没有就不写；
  *   - round.secret.json 多一项 observedSamples：接口的请求体、响应体原文（挑法、上限见 round-samples.ts；点开的那个接口用点开的那一次的）。值只在这个文件里，没有样例就没有这一项；
+ *     每条里还可以有 query（同一天用户同意加的）：地址里「?」后面的原文，去掉了 addedParams 里的参数。可选的一项，reproContract 还是 4；
  *   - 两样都是可选的：旧的导出没有，读的时候跳过
  */
 import { parseCode } from './parser.js';
@@ -62,7 +63,7 @@ import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie
 import { lastEntryCall } from './challenge-page.js';
 import { htmlTags, rmScriptSrcs, noHash } from './html-tags.js';
 import type { ObservedRequest } from './observed-request.js';
-import { pickSamples, SAMPLE_MAX, type RoundSample, type SamplePick } from './round-samples.js';
+import { pickSamples, notWhole, SAMPLE_MAX, type RoundSample, type SamplePick } from './round-samples.js';
 export { parseSetCookie } from './set-cookie.js';
 export { htmlTags, rmScriptSrcs, decodeAttr, type HtmlTag } from './html-tags.js';
 export type { ObservedRequest } from './observed-request.js';
@@ -649,13 +650,14 @@ function cleanRequest(r: ObservedRequest): ObservedRequest {
 }
 
 /** 说明.md 里接口样例的那几行：只写方法、路径、大小，没有值。clean：能不能写进 说明.md（路径里有 Cookie 原值的一段的不能）；opened：导出时点开的那一次是哪个路径的，elsewhere：是在另一次打开里发的；lost：点开的那个接口一条样例都没有 */
-function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { path: string; elsewhere: boolean } | null, lost: boolean): string[] {
+function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { path: string; elsewhere: boolean } | null, lost: boolean, added: readonly string[]): string[] {
   const { samples, stopped, total } = pick;
   if (!samples.length) return ['没有抓到返回 JSON 的接口请求（XHR、Fetch）。'];
-  const cut = samples.filter((s) => s.bodyTruncated || s.responseTruncated).length;
+  const cut = samples.filter(notWhole).length;
   const size = (s: string): string => utf8Bytes(s) + ' 字节';
   const L = ['带了 ' + samples.length + ' 条样例，在 ' + F.secret + ' 的 observedSamples 里，' + (cut ? '有 ' + cut + ' 条没存全。' : '都没有截断。'), ''];
   const lines = samples.map((s) => '- ' + s.method + ' ' + s.path + (s.contentType ? '（' + s.contentType + '）' : '') + '：'
+    + (s.query !== undefined ? '地址参数 ' + size(s.query) + (s.queryTruncated ? '（超过 16 KB，截断了）' : '') + '，' : '')
     + (s.body !== undefined ? '请求体 ' + size(s.body) + (s.bodyTruncated ? '（超过 16 KB，截断了）' : '') : s.bodyTruncated ? '请求体没存（不是文字，或者没取到）' : '没有请求体')
     + (s.binaryFields ? '，文件字段只记了名字和长度' : '') + '，返回 ' + s.status + '，响应体 ' + size(s.response) + (s.responseTruncated ? '（超过 1 MB，截断了）' : '') + (s.path === opened?.path ? '，是导出时点开的那一次' + (opened.elsewhere ? '（在另一次打开里发的）' : '') : ''));
   const shown = lines.filter(clean);
@@ -666,6 +668,7 @@ function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { 
       + '（' + (stopped.by === 'count' ? '最多 ' + SAMPLE_MAX + ' 条' : '合起来最多 4 MB') + '，这一段返回 JSON 的接口有 ' + total + ' 个）。');
   }
   if (lost) L.push('', '导出时点开的那个请求没有样例：返回的不是 JSON，或者没取到。');
+  if (samples.some((s) => s.query !== undefined)) L.push('', '地址参数在 query 里，是地址里「?」后面的原文' + (added.length ? '，去掉了保护脚本加的 ' + added.join('、') : '') + '。');
   return [...L, '', F.secret + ' 里含请求/响应原文与业务数据，别整包分享。'];
 }
 
@@ -825,7 +828,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   // 面板交来的几样名字：带着 Cookie 原值片段的不写
   const clean = <T>(x: T | null | undefined): x is T => !!x && !hasAnyFragment(JSON.stringify(x), guard);
   const clicked = extras?.clicked && cleanRequest(extras.clicked);
-  const added = (extras?.addedParams ?? []).map(String).filter(clean);
+  const names = (extras?.addedParams ?? []).map(String), added = names.filter(clean);
 
   const json: RoundJson = {
     url: addr(seed.url),
@@ -859,7 +862,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value。
   // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）也只在这里。接口样例取自 observedRequests 的那一段，值也只在这里（2026-12-17）
   const part = s2.missing === null ? { loaderId: stage2?.loaderId, samples: stage2?.samples } : { loaderId: meta.loaderId, samples: own?.samples };
-  const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], clicked, opened?.sample), isOpened = !!opened && pick.clicked === opened.id;
+  const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], clicked, opened?.sample, names), isOpened = !!opened && pick.clicked === opened.id;
   // 不是点开的那一次要说：下游照样例里的值生成（搜的什么、第几页）
   if (opened && pick.clicked !== null && !isOpened) notes.push('点开的那一次请求返回的不是 JSON，或者没取到：接口样例里放的是同一个接口最先的那一次');
   const secretText = JSON.stringify({
@@ -920,11 +923,11 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   }
   files.push(await file(F.meta, roundText), await file(F.secret, secretText, true));
   const more = left.length ? ['没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：' + [...new Set(left)].join('、')] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && clicked ? { path: clicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null));
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && clicked ? { path: clicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null, added));
   if (hasAnyFragment(readme, guard)) return { ok: false, why: F.readme + ' 里出现了 Cookie 原值里的一段（8 个字符以上），不导出' };
   files.push(await file(F.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join('、') + ' 是空的，不导出' };
-  const samples = { count: pick.samples.length, cut: pick.samples.filter((s) => s.bodyTruncated || s.responseTruncated).length, total: pick.total };
+  const samples = { count: pick.samples.length, cut: pick.samples.filter(notWhole).length, total: pick.total };
   return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes, samples } };
 }

@@ -1,6 +1,6 @@
 /**
  * 2026-12-17 用户：「瑞数这里只有华能电子商务才有导出这一轮吗？我要如果有瑞数的都要有导出这一轮」。
- * 「瑞数」一节里和页面元素无关的三块：点开的这个请求属于哪一轮、成对的 Cookie 叫什么、分析流程的几步怎么写。
+ * 「瑞数」一节里和页面元素无关的几块：点开的这个请求属于哪一轮、成对的 Cookie 叫什么、哪些值像保护脚本加的、分析流程的几步怎么写。
  * 瑞数的页面是后台看 HTML 认出来的（round-capture.ts），不看状态码、不看是哪个网站；面板只管存和挑
  */
 import { STAGE2_WINDOW_MS } from '../../core/round-target.js';
@@ -84,6 +84,12 @@ export function cookiePairOf(httpOnly: readonly string[], plain: readonly string
   return pair(httpOnly, (n) => /[A-Z]$/.test(n)) ?? pair(httpOnly, () => true)
     ?? pair(plain, (n) => /^[A-Za-z0-9]{10,}$/.test(n) && /[a-z]/.test(n) && /[A-Z]/.test(n) && /\d/.test(n));
 }
+
+/**
+ * 每个请求都带、每次都换的值，是不是保护脚本加的那种：很长的一串，字母、数字、下划线、点、横线混着（2026-12-17 实测 8 个网站，96 到 312 个字符）。
+ * 网站自己每次都换的不是：时间戳、随机数只有数字（datasearch.nmpa.gov.cn 的搜索接口自己带 timestamp），摘要、UUID 是十六进制
+ */
+export const guardValue = (v: string): boolean => /^[\w.~-]{20,}$/.test(v) && /\d/.test(v) && /[g-z]/i.test(v);
 
 /** 分析流程的一步：标题，「干什么」（这一步防护在做什么），「怎么做」（在插件和 DevTools 里看哪里、点什么） */
 export interface RiverStep { kind: 'open' | 'cookie' | 'again' | 'api'; title: string; what: string; how: string }
