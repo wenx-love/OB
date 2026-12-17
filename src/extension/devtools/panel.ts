@@ -37,7 +37,7 @@ import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, ty
 import type { ViewGain } from '../../core/view-gain.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../core/field-verdict.js';
-import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
+import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, uuidTitle, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
 import { splitSecretFields, classifyFields, FIELD_KINDS, SECRET_GROUPS, groupOf, secretTag, jsonpCallback, jsonpParts } from '../../core/request-secrets.js';
 import { openEnvelope, couldBeEnvelope, base64Tables, envelopeFieldShape } from '../../core/value-envelope.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
@@ -4606,13 +4606,11 @@ async function cookieTwinLines(r: NetworkRequestInfo, f: WireField, alive: () =>
 }
 /** UUID 的结论：加密方式、生成它的函数（点了定位）、依据（怎么生成的、线上的值符合它生成的格式）、它是随机的 */
 function uuidLines(g: UuidGen, s: UuidSource, layout: UuidLayout, at: UuidAt, n: number): HTMLElement[] {
-  const v = g.layout.version;
-  const head = v ? 'UUID（第 ' + v.digit + ' 版' + (g.random ? '，随机生成' : '') + '）' : 'UUID（随机生成；这种写法没有设版本位）';
   const spot = codeSpot(at.sc, at.code, g.start, at.restored);
   const who = g.name || (g.how === 'randomUUID' ? 'crypto.randomUUID()' : '写入位置这里的代码');
   const tr = s.transforms.map((x) => (x === 'upper' ? '转成大写' : x === 'lower' ? '转成小写' : '去掉连字符'));
   return [
-    provHead('ok', '加密方式', head),
+    provHead('ok', '加密方式', uuidTitle(g, s.transforms)),
     provLink('info', '生成它的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump),
     // randomUUID、uuid 库的写法本身已经说了是第 4 版，不再重复
     provEvidence('依据：' + uuidHowText(g) + (g.how === 'randomUUID' || g.how === 'bytes' ? '' : '——' + uuidKindText(g)) + (tr.length ? '；生成之后又' + tr.join('、') : '') + '。'

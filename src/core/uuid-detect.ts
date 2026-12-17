@@ -709,6 +709,20 @@ export function uuidHowText(g: UuidGen): string {
   }
 }
 
+/** 生成函数给的就是标准写法：36 个字符，8-4-4-4-12 带连字符（bytes 的按标准位置转成文字） */
+const standardForm = (l: UuidLayout): boolean => !!l.standard || (l.length === 36 && l.dashes.join() === STANDARD.dashes.join());
+
+/**
+ * 「加密方式」那一行写什么。2026-12-17 用户（birdreport 的 requestid：32 个字符、没有连字符，第 15 个固定是 4）：标题只写「UUID（第 4 版，随机生成）」，没有点明是变体。
+ * 生成函数自己给的格式有第 4 版的版本位和变体位、又不是标准的 36 个字符带连字符的，写成变体；标准的生成以后再去掉连字符的（tr 里有 strip-dashes）不算
+ */
+export function uuidTitle(g: UuidGen, tr: UuidTransform[]): string {
+  const { version, variant } = g.layout, random = g.random ? '，随机生成' : '';
+  if (!version) return 'UUID（随机生成；这种写法没有设版本位）';
+  if (version.digit === '4' && variant !== null && !standardForm(g.layout) && !tr.includes('strip-dashes')) return 'UUID v4 变体（非标准 36 位带横线写法' + random + '）';
+  return 'UUID（第 ' + version.digit + ' 版' + random + '）';
+}
+
 /** 是哪一种 UUID：第 4 版（随机）、没有版本位的…… */
 export function uuidKindText(g: UuidGen): string {
   const l = g.layout;
