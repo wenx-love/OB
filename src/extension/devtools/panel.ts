@@ -47,7 +47,7 @@ import { rsaPublicPem } from '../../core/rsa-key.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
-import type { BigCall, RsaVerdict, RsaCallDecrypt } from '../../core/rsa-check.js';
+import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
@@ -63,8 +63,6 @@ import type { SelectionRequest } from '../../core/selection-eval.js';
 import { verifyPipeline, stepsOf, stepLines, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
 import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, searchBudgetMs, type DigestVariant, type SearchResult } from '../../core/pipeline-search.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
-import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
-import { devBrief } from '../../core/dev-brief.js';
 import { settleByBtoa, settleRuleByBtoa, markSeen } from '../../core/btoa-settle.js';
 import { settleByCode, mayReplaceBtoa, type WrittenExpr } from '../../core/btoa-source.js';
 import { pythonCode, fetchCode, copyHeaders, type CopyRequestIn } from '../../core/request-code.js';
@@ -75,7 +73,7 @@ import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, envelopeText, seenText, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString, type SeenPair, type SeenText } from '../../core/xor-envelope.js';
 import type { EnvelopeWriter } from '../../core/envelope-writer.js';
-import type { XorLead } from '../../core/local-analysis.js';
+import type { RsaOpened, XorLead } from '../../core/local-analysis.js';
 import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
 import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
@@ -3688,7 +3686,7 @@ function provEvidence(text: string, o: { hide?: boolean } = {}): HTMLDivElement 
 }
 /**
  * 2026-12-16 用户（截图圈出「加密方式：不确定」下面的「记录到 80 次加密调用……」和「值是 32 个字符……只凭长度定不了」）：「加密方式不确定的就写不确定就行了，不要下面的这么一大段话」。
- * 为什么定不了、查过什么：不显示，还留在那里（复制开发者简报、保存证据包、核对脚本要用）。下面显示的只有：记录到的加密过程、脚本里改过的摘要常量、
+ * 为什么定不了、查过什么：不显示，还留在那里（核对脚本要用）。下面显示的只有：记录到的加密过程、脚本里改过的摘要常量、
  * 开始记录的那一行，和开始记录之前发的请求的那一句（beforeRecLine）
  */
 function whyUnsure(x: string | HTMLElement): HTMLElement {
@@ -3700,6 +3698,7 @@ function whyUnsure(x: string | HTMLElement): HTMLElement {
 function beforeRecLine(step: string, tip: string): HTMLElement {
   const l = provLine('info', '这次请求是开始记录之前发的：' + step);
   l.title = tip;
+  l.dataset.role = 'before';
   return l;
 }
 /** 点一下就定位（或开始记录）的行：悬停时加下划线 */
@@ -3775,10 +3774,7 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
       box.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
       // 整段请求体：没有字段名可找写入位置，按密文找页面里的加解密函数
-      const shown = f.where === 'raw-body' ? showBodyProvenance(r, f, out) : showFieldProvenance(r, f, out);
-      // 2026-12-10 未知自定义算法第 2 步：解释不了的（加密方式不确定、管线没定下来）在最后给「复制开发者简报」「保存证据包」
-      const mine = provSeq;
-      void shown.then(() => { if (mine === provSeq) addCaseButtons(r, f, out); });
+      void (f.where === 'raw-body' ? showBodyProvenance(r, f, out) : showFieldProvenance(r, f, out));
     });
     return b;
   };
@@ -4739,9 +4735,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const reasons = why.map(whyUnsure);
   if (sw) out.push(...sw.lines, ...reasons);
   else {
-    const head = provHead('warn', '加密方式', '不确定');
-    if (sl) pipelineOfHead.set(head, casePipeOf(sl, sl.verdict, false));
-    out.push(head, ...reasons);
+    out.push(provHead('warn', '加密方式', '不确定'), ...reasons);
   }
   // 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥密文、没有明文时写明核对不了的原因
   const rsaNote = await bodyRsaNote(r, f);
@@ -8318,8 +8312,6 @@ async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, p
   const rl = ruleLines(f, r, { root, verdict: v, samples, scripts: code ? [{ url: code.p.sc.url, hash: scriptHash(code.p.sc.source) }] : [] });
   if (rl.head) pipe[0] = rl.head;
   pipe.push(...rl.lines);
-  const settledByRule = !!rl.head;
-  pipelineOfHead.set(pipe[0], { steps: st.lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule });
   return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
 }
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
@@ -8355,12 +8347,6 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   if (!st && v.unsure.some((u) => /Base64/.test(u))) btoaWanted = f.field;
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
-  const settledByRule = !!rl.head;
-  const f0 = v.fails[0];
-  pipelineOfHead.set(out[0], {
-    steps: lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule,
-    ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
-  });
   return out;
 }
 /**
@@ -8530,7 +8516,6 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
   // 2026-12-15 用户：「能分析出来就不要写不确定」：候选规则（存的时候 3 个以上请求逐字对上，只是有这一页分不出的地方）也照定了的写
   const cand = rule.status === 'candidate';
   const head = provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + st.steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
-  pipelineOfHead.set(head, { steps: st.lines, n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
   // 2026-12-15：这些值都是按规则逐字算出来的（「同一字段有不止一种长度」那句看它，见 showFieldProvenance）
   explained.set(head, new Set(samples.map((s) => s.value)));
   const box = stepsBox(st), lines: HTMLElement[] = [head, box];
@@ -8619,13 +8604,9 @@ async function ruleStepsByCode(shown: RuleShown, r: NetworkRequestInfo, f: WireF
     siteRules = putRule(siteRules, { ...rule, pipeline: plain(rule.pipeline) });
     saveRules();
   }
-  const st = stepLines(root, p.samples, (_, i) => p.clocks[i]), pipe = pipelineOfHead.get(head);
+  const st = stepLines(root, p.samples, (_, i) => p.clocks[i]);
   box.replaceChildren(...Array.from(stepsBox(st).children));
-  if (pipe) pipe.steps = st.lines;
 }
-
-/** 管线那一行 → 它的步骤和验证结果（证据包用） */
-const pipelineOfHead = new WeakMap<HTMLElement, CasePipelineIn>();
 
 // ── 2026-12-14 未知自定义算法第 5 步：超出已知结构的合成（core/pipeline-search.ts） ──
 /** Base64 写法那两句（标准还是 URL 写法、带不带 =）：记到 btoa 就定得下来（btoa-settle.ts） */
@@ -8670,15 +8651,6 @@ async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], 
 }
 /** 换成标过的管线（算法没变，只是多知道了一些），重新核对一遍 */
 const leadWith = (sl: SearchLead, root: IrNode): SearchLead => (root === sl.root ? sl : { ...sl, root, verdict: verifyPipeline(root, sl.samples, { clock: (_, i) => sl.clocks[i] }) });
-/** 证据包、简报里的管线：步骤、核对的结果 */
-function casePipeOf(p: Piped, v: IrVerdict, settled: boolean): CasePipelineIn {
-  const { no, lines } = stepLines(p.root, p.samples, (_, i) => p.clocks[i]);
-  const f0 = v.fails[0];
-  return {
-    steps: lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settled ? [] : v.unsure, confirmed: settled,
-    ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
-  };
-}
 /**
  * 搜到的、全都逐字对上的管线写成加密方式：3 个以上的请求（或者本机规则累积下来 3 个以上）都对上了的直接写结论，
  * 有这一页分不出的地方也一样（2026-12-15 用户：「能分析出来就不要写不确定」，见 analyzed）；
@@ -8698,7 +8670,6 @@ function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, sc
     head = provHead('warn', '加密方式', '不确定', { hint: '让页面多发几个带这个字段的请求，再点这个字段', tip: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口都会再发' });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
-  pipelineOfHead.set(head, casePipeOf(p, v, settled));
   if (!v.unknown && v.exact === v.n) explained.set(head, new Set(samples.map((s) => s.value)));
   const lines: HTMLElement[] = [head, stepsBox(st)];
   const pl = primLine(r);
@@ -8707,81 +8678,6 @@ function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, sc
   return { lines, settled };
 }
 
-/**
- * 2026-12-10 未知自定义算法第 2 步（开发流程文档 A4、C3、M5「失败时自动生成断点、源码片段、未知节点；一键复制给开发 AI」）：
- * 字段的分析写完后，加密方式写了不确定、或管线没定下来的，最后加两个按钮：复制开发者简报、保存证据包（case.json）。
- * 内容取自面板上这一栏的各行（看得见的结论，和不显示的依据：试过的、怎么核对的）、同一接口带这个字段的请求；
- * 脱敏在 evidence-case.ts（密码、Cookie 值、完整令牌、手机号；说明文字里按值再抹一遍）。只在本机，不上传
- */
-function addCaseButtons(r: NetworkRequestInfo, f: WireField, out: HTMLElement): void {
-  if (out.querySelector('[data-role="case"]')) return;
-  const heads = Array.from(out.querySelectorAll<HTMLElement>('[data-role="head"]'));
-  const pipeHead = heads.find((h) => pipelineOfHead.has(h));
-  const pipeline = pipeHead ? pipelineOfHead.get(pipeHead) : undefined;
-  const unexplained = heads.some((h) => /加密方式|管线|写入位置/.test(h.querySelector('.req-prov-label')?.textContent ?? '') && /不确定|认不出/.test(h.textContent ?? '')) || (!!pipeline && !pipeline.confirmed);
-  if (!unexplained) return;
-  const collect = (): CaseLineIn[] => {
-    const lines: CaseLineIn[] = [];
-    const walk = (el: Element): void => {
-      if (!(el instanceof HTMLElement) || el.dataset.role === 'case') return;
-      if (el.tagName === 'PRE') { lines.push({ kind: 'info', text: el.textContent ?? '', code: true }); return; }
-      if (el.classList.contains('req-prov-line') && el.dataset.role !== 'params') {
-        const kind = ['ok', 'warn', 'info'].find((k) => el.classList.contains(k)) ?? 'info';
-        lines.push({ kind, text: el.textContent ?? '', hidden: el.style.display === 'none', head: el.dataset.role === 'head' });
-        if (el.title) lines.push({ kind: 'info', text: el.title, hidden: true });
-        return;
-      }
-      for (const c of Array.from(el.children)) walk(c);
-    };
-    for (const c of Array.from(out.children)) walk(c);
-    return lines;
-  };
-  const build = () => {
-    const label = requestLabel({ method: r.method, url: r.url });
-    // 同一接口的在前；同一站点别的接口带同一个字段的也算（七麦的 analysis 各接口都有，管线就是在它们上面核对的）
-    const host = (u: string): string => { try { return new URL(u).host; } catch { return ''; } };
-    const sameEp = requests.filter((x) => x !== r && requestLabel({ method: x.method, url: x.url }) === label);
-    const same = [r, ...sameEp, ...requests.filter((x) => x !== r && !sameEp.includes(x) && host(x.url) === host(r.url))];
-    const reqs: CaseRequestIn[] = [];
-    const values: string[] = [];
-    for (const x of same) {
-      const g = wireFieldsOf(x).find((g) => g.where === f.where && g.path === f.path);
-      if (!g) continue;
-      reqs.push({ method: x.method, url: x.url, time: x.time, ...(x.headers ? { headers: x.headers } : {}), ...(x.cookies ? { cookies: x.cookies } : {}), ...(x.postData !== undefined ? { body: x.postData } : {}) });
-      values.push(g.value);
-    }
-    return buildEvidenceCase({ field: { where: f.where, path: f.path, name: f.field }, requests: reqs, values, lines: collect(), ...(pipeline ? { pipeline } : {}) });
-  };
-  const row = provLine('info', '');
-  row.dataset.role = 'case';
-  const btn = (text: string, tip: string, on: (b: HTMLButtonElement) => void): HTMLButtonElement => {
-    const b = document.createElement('button');
-    b.className = 'btn btn-sm';
-    b.textContent = text;
-    b.title = tip;
-    b.addEventListener('click', () => on(b));
-    return b;
-  };
-  const tip = '密码、Cookie 值、完整令牌、手机号已遮盖；只在本机，不上传';
-  row.append(
-    btn('复制开发者简报', '把这个字段的样本、已确认的、试过的、写入栈、还缺什么、建议断点写成一段文字，贴给开发 AI 或人接着分析。' + tip, (b) => {
-      const text = devBrief(build());
-      void navigator.clipboard.writeText(text).then(() => { b.textContent = '已复制'; setStatus('✅ 已复制开发者简报（' + text.length.toLocaleString() + ' 个字符）'); }, (e) => setStatus('复制失败：' + (e instanceof Error ? e.message : String(e))));
-    }),
-    btn('保存证据包', '把样本请求、面板上的结论和依据存成 case.json。' + tip, () => {
-      const c = build();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' }));
-      a.download = c.caseId + '.case.json';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-    }),
-  );
-  row.style.display = 'flex';
-  row.style.gap = '6px';
-  out.appendChild(row);
-}
 /** 脚本里用同一个密钥藏起来的串：字段名、分隔符排在前面，最多列 6 个 */
 function hiddenList(found: HiddenString[], field: string, sep: string | null): string {
   const rank = (t: string): number => (t === field ? 0 : t === sep ? 1 : 2);
@@ -9472,7 +9368,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   else if (found.length === 0) lines.push(provHead('warn', '写入位置', '没找到'), provEvidence(searched + '没找到写「' + f.field + '」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的'
     + (f.where === 'query' || f.where === 'header' || f.where === 'cookie' ? '。开始记录加密调用、再刷新页面让它发一次这个请求：会停在浏览器自带的 ' + (f.where === 'query' ? 'XMLHttpRequest.open、fetch' : f.where === 'header' ? 'setRequestHeader' : 'document.cookie 的写入') + ' 上，看是哪段代码加的' : '')));
   else {
-    lines.push(provHead('info', '写入位置', '', { hint: '点一行在还原后代码里定位', tip: searched + '找' }));
+    lines.push(provHead('info', '写入位置', '', { tip: searched + '找' }));
     if (f.where === 'header' && !found.some((x) => x.w.toHeader)) {
       lines.push(provLine('warn', '没找到明确写进请求头的代码（x.headers[…]、headers: { … }、setRequestHeader…）：下面只是同名属性的写入，可能和这个请求头无关'));
     } else if (f.where === 'header' && found.length === 1) {
@@ -9544,9 +9440,15 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (!verdictPending) return;
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm, found);
   if (seq !== provSeq || !verdict) return;
+  // 2026-12-16 用户（写在截图的值旁边）：「如果不变而且分析不出来是什么加密就变成绿色」：三次都没变过、加密方式没定下来的，值是绿色的。
+  // 2026-12-17 用户（app-guestid，5 个请求都是这个值，圈出「加密方式：不确定」）：「不变的话就不用说加密方式不确定」：
+  // 这一行、和下面怎么做才能确定的几行（开始记录、再发一次）都不显示
+  const unsure = verdict.filter((x) => x.dataset.role === 'head' && x.classList.contains('warn') && /^加密方式/.test(x.textContent ?? ''));
+  if (unsure.length && steadyField(r, f)) {
+    valueBox.classList.add('steady');
+    for (const x of verdict) if ((unsure.includes(x) && /不确定/.test(x.textContent ?? '')) || x.dataset.role === 'action' || x.dataset.role === 'before') x.style.display = 'none';
+  }
   verdictPending.replaceWith(...verdict);
-  // 2026-12-16 用户（写在截图的值旁边）：「如果不变而且分析不出来是什么加密就变成绿色」：三次都没变过、加密方式没定下来的，值是绿色的
-  if (verdict.some((x) => x.dataset.role === 'head' && x.classList.contains('warn') && /^加密方式/.test(x.textContent ?? '')) && steadyField(r, f)) valueBox.classList.add('steady');
   // 2026-12-14 第 5 步：搜到的管线把那句提醒里的每一个值（同一个请求里的第二个、别的站点同名接口的也算）都逐字算出来了：
   // 长度不同是输入长短不同，不是有几条写入路径（独立复核 #6：只看「全都对上」会把没搜到的值也算进去）
   const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
@@ -10342,7 +10244,11 @@ async function decryptCallerAt(c: CallRecordRow, layers: CallRecordRow[], alive:
   }
   return next;
 }
-/** 解密位置的几行：标题、依据、调用栈。name：「解密位置」「data 解密位置」；title：调用栈那一行叫什么。null：用户已经点了别的 */
+/**
+ * 解密位置的几行：依据、调用栈。name：「解密位置」「data 解密位置」；title：调用栈那一行叫什么。null：用户已经点了别的。
+ * 2026-12-17 用户（截图圈出「data 解密位置：…」「密钥解密位置：…」两行）：「不需要写，我自己会点击绿色的栈」。调用栈里标绿的那一行就是位置，上面不再写一遍；
+ * 没有调用栈可标的才写
+ */
 async function decryptPlaceLines(d: DecryptCall, r: NetworkRequestInfo, name: string, title: string, alive: () => boolean): Promise<HTMLElement[] | null> {
   const { c, arg, via, how } = d, native = how === 'subtle';
   const index = native ? 0 : await decryptCallerAt(c, d.layers, alive);
@@ -10351,7 +10257,7 @@ async function decryptPlaceLines(d: DecryptCall, r: NetworkRequestInfo, name: st
   if (!st) return null;
   const from = !!st.place && (native || index > 0);
   const held = how === 'plain' ? '它返回的就是这段明文' : (via ? '它里面的 ' + via.label + ' 收到的' : arg.local ? '它里面的' : arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + (how === 'key' ? ' 就是解这段密文的密钥' : ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : ''));
-  return [from ? placeHead('解密', st.place!, name) : provHead('ok', name, c.label),
+  return [...(st.place ? [] : [provHead('ok', name, c.label)]),
     provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，' + held), ...st.rows];
 }
 /**
@@ -10367,7 +10273,7 @@ async function keyPlaceLines(key: RecordedKeyHit, r: NetworkRequestInfo, isKey: 
   const st = await callStackRows(c, [], alive, false, '解密', 'resp', 0, { index, name: word[0], title: word[1], self: word[2], here: index ? word[3] : word[2] });
   if (!st) return null;
   const from = !!st.place && index > 0;
-  return { index, lines: [from ? placeHead('解密', st.place!, word[0]) : provHead('ok', word[0], c.label),
+  return { index, lines: [...(st.place ? [] : [provHead('ok', word[0], c.label)]),
     provEvidence('依据：发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，' + (made ? '它的返回值' : '传给它的值') + '就是解这段密文的密钥'), ...st.rows] };
 }
 /**
@@ -10489,6 +10395,18 @@ async function recordedKeyDecrypt(value: string, r: NetworkRequestInfo, alive: (
     ?? cands.find((x) => (x.src.text !== undefined && x.src.text === k.text) || (x.src.bytes !== undefined && Array.from(x.src.bytes as number[], (b) => b.toString(16).padStart(2, '0')).join('') === hex));
   return hit ? { hit: h, row: hit.row, role: hit.role } : null;
 }
+/** 2026-12-17 用户：「RSA 这里怎么没有像上面那个 AES 加密一样，有密钥、iv、填充这样的表格」。和 AES 的框一样，一个参数一行 */
+function rsaKeyBox(rsa: RsaOpened, texts: [string, string][]): HTMLDivElement {
+  const k = rsa.key, what = k?.kind === 'public' ? '公钥' : '私钥', rows: (string | ParamRow)[] = [], pad = rsa.padding, size = (rsa.bits + 7) >> 3;
+  const own = k?.text ? texts[k.text.index] : undefined;
+  if (k && own) rows.push({ k: what, v: own[0].replace(/\\r/g, '').replace(/\\n/g, '\n').trim(), m: rsa.bits + ' 位 · ' + k.text!.format + (k.text!.armored ? '' : '，只有 Base64 正文') + ' · ' + own[1], pre: true });
+  else if (k?.pem) rows.push({ k: what, v: k.pem, m: rsa.bits + ' 位 · PEM（' + (k.kind === 'public' ? 'SPKI' : 'PKCS#8') + '），由页面解密时用的' + (rsa.crt ? '两个素数和指数' : '模和指数') + '写成', pre: true });
+  else if (k) rows.push({ k: '模 n', v: k.n, m: rsa.bits + ' 位，十六进制' }, ...(k.exp ? [{ k: '私钥指数 d', v: k.exp, m: '十六进制' }] : []));
+  rows.push('IV：不用（RSA 没有 IV）');
+  rows.push('填充：' + (pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5（密钥前面补 00 02、' + pad.random + ' 个随机字节和一个 00，凑满 ' + size + ' 个字节）' : pad.kind === 'oaep' ? 'OAEP（' + pad.hash + '，标签为空）'
+    : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（密钥前面补 00 01、一串 FF 和一个 00，凑满 ' + size + ' 个字节）' : '没有填充'));
+  return paramBox(rows);
+}
 /**
  * 返回内容里另一个加密的部分（jianyu360 的 secretKey）解开就是上面那把密钥：发这次请求之后记录到的模幂调用（私钥运算）在本地重算核对。
  * 对上了：写明是 RSA、多少位、什么填充、依据。对不上：只写记录到的事实（哪次调用拿它算出了密钥），算法写不确定
@@ -10498,17 +10416,27 @@ async function keyLayerLines(e: { path: string; value: string }, key: RecordedKe
   const keyText = key.hit.key.source.text;
   const pows = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret?.big && c.ret.h);
   const bigCalls: BigCall[] = pows.slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h! })), ret: c.ret!.h! }));
-  const rsa = bigCalls.length ? await localTry<RsaCallDecrypt | null>({ job: 'rsa-decrypt-calls', value: e.value, calls: bigCalls, maxMs: 2000 }, 'resp', '返回数据解密：重算记录到的模幂出错') : null;
+  // 页面把私钥当文字传过的（rsaDecrypt(密文, 私钥)、setPrivateKey(私钥)）：照那段文字写
+  const texts = new Map<string, string>(), isPem = /^(?:-----BEGIN |[\s"']*MI[A-Za-z0-9+/\s\\]+={0,2})/;
+  const held = bigCalls.length ? cryptoCalls.filter((c) => c.time <= r.time + 120_000).flatMap((c) => c.args.filter((a) => a.s !== undefined && a.s.length >= 200 && a.s.length <= 20_000 && a.s !== e.value && isPem.test(a.s)).map((a) => ({ c, a }))) : [];
+  // 同一段文字好几层都拿着：写真正收到它的那个函数（它自己的参数）；只在外面几层的变量里看到的，写是哪个函数里的
+  for (const { c, a } of held.sort((x, y) => x.a.frame - y.a.frame)) {
+    if (texts.size >= 40 || texts.has(a.s!)) continue;
+    const fr = c.frames[a.frame];
+    texts.set(a.s!, '记录到的变量 ' + a.name + (a.frame === 0 && !a.local ? '（传给' + labelInText(c.label) + '的）' : '（' + (a.frame && fr ? '函数 ' + (fr.functionName || '(匿名函数)') + '（' + shortUrl(fr.url) + '）' : c.label) + ' 里的）'));
+  }
+  const rsa = bigCalls.length ? await localTry<RsaOpened | null>({ job: 'rsa-decrypt-calls', value: e.value, calls: bigCalls, maxMs: 2000, texts: [...texts.keys()] }, 'resp', '返回数据解密：重算记录到的模幂出错') : null;
   if (!alive()) return null;
   const facts = encodingFacts(e.value);
   if (rsa && (rsa.hex === keyHex || (keyText !== undefined && rsa.text === keyText))) {
     const pad = rsa.padding;
-    const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（用公钥解开的）' : '没有填充';
+    const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' : '没有填充';
     const shape = pad.kind === 'pkcs1-enc' ? '00 02 + ' + pad.random + ' 个非零的随机字节 + 00 + ' + rsa.hex.length / 2 + ' 个字节' : pad.kind === 'oaep' ? 'OAEP 的块（用 MGF1 解开掩码，标签的摘要对得上），里面是 ' + rsa.hex.length / 2 + ' 个字节' : '';
     const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c): c is CallRecordRow => !!c);
     const label = used[0]?.label ?? '模幂函数';
     return [
-      provHead('ok', '加密方式（' + e.path + '）', 'RSA（' + rsa.bits + ' 位），' + padText + '：用私钥解开，就是上面那把密钥'),
+      provHead('ok', '加密方式（' + e.path + '）', 'RSA（' + rsa.bits + ' 位），' + padText + '：用' + (rsa.key?.kind === 'public' ? '公' : '私') + '钥解开，就是上面那把密钥'),
+      rsaKeyBox(rsa, [...texts]),
       provEvidence('依据：把 ' + e.path + '（' + facts + '）当成一个整数，用发这次请求之后记录到的 ' + rsa.ids.length + ' 次模幂调用（' + label + '）的指数和模在本地重算，结果和页面那' + (rsa.crt ? '两' : '一') + '次算出来的一样'
         + (rsa.crt ? '；这两次的模是两个素数，相乘正好 ' + rsa.bits + ' 位——私钥按中国剩余定理分成两半算，合起来' : '；算出来') + '是 ' + (shape || '明文') + '，这 ' + rsa.hex.length / 2 + ' 个字节就是上面的密钥'),
     ];
@@ -11640,6 +11568,7 @@ function watchChunks(pre: HTMLPreElement): void {
         if (f.chunks[ci] === el) fillChunk(pre, f, ci);
       }
       el.classList.toggle('cv-off', !e.isIntersecting);
+      if (e.isIntersecting && !wordChunks.has(el)) addWordMarks(el);
     }
   }, { root: pre, rootMargin: '2000px 0px 2000px 0px' });
   for (const c of pre.getElementsByClassName('code-chunk')) io.observe(c);
@@ -11773,7 +11702,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
 }
 
-// ── 双击选中高亮同名标识符 ──
+// ── 选中一个词时标出同名的地方 ──
 
 // 选中一个词时，两栏里同一个词的其他出现处标成灰底（选中的那一处本身是黄色选区）。
 // 用 CSS Custom Highlight，不改 DOM：以前把每处都包进 span，会拆掉选区所在的文本节点，也要在近万行里改 DOM
@@ -11783,9 +11712,12 @@ const WORD_HL = 'ob-word';
  * 不在上色结束时整栏重标（qcc 两栏各 10.6 万行，整栏重标一次要 0.4～0.6 秒）
  */
 let wordShown: string | null = null;
+/** 大文件里已经标过这个词的块。屏幕外的块（cv-off）先不标，靠近可见区时再标：单个字母在一栏里可能有几万处 */
+let wordChunks = new WeakSet<Element>();
 
 function clearSelHighlights(): void {
   wordShown = null;
+  wordChunks = new WeakSet();
   (globalThis as any).CSS?.highlights?.delete(WORD_HL);
 }
 
@@ -11809,21 +11741,33 @@ function highlightWordInPre(pres: HTMLPreElement[], word: string): void {
   if (!reg || !HighlightCtor) return;
   wordShown = word;
   const ranges: AbstractRange[] = [];
-  for (const pre of pres) wordRangesIn(pre, word, ranges);
+  for (const pre of pres) {
+    const chunks = pre.getElementsByClassName('code-chunk');
+    if (!chunks.length) { wordRangesIn(pre, word, ranges); continue; }
+    for (const c of chunks) if (!c.classList.contains('cv-off')) { wordChunks.add(c); wordRangesIn(c, word, ranges); }
+  }
   // 一处都没有也登记上：之后填上的块里有的话补进来
   const h = new HighlightCtor();
   for (const r of ranges) h.add(r);
   reg.set(WORD_HL, h);
 }
 
-/** 代码栏的一块刚填上、或换了文字（上色）：双击选中的词还标着时，这一块里的也标上 */
+/** 代码栏的一块刚填上、换了文字（上色）、或靠近了可见区：选中的词还标着时，这一块里的也标上 */
 function addWordMarks(el: Element): void {
   if (!wordShown) return;
   const h = (globalThis as any).CSS?.highlights?.get(WORD_HL);
   if (!h) return;
+  // 还在屏幕外的：等靠近可见区时再标（换了文字的，原来标的已经作废）
+  if (el.classList.contains('cv-off')) { wordChunks.delete(el); return; }
+  wordChunks.add(el);
   const ranges: AbstractRange[] = [];
   wordRangesIn(el, wordShown, ranges);
   for (const r of ranges) h.add(r);
+}
+
+/** 选中的是不是一个词。单个字符只认能当变量名的（2026-12-17 用户：选中 u，另一个 u 没有阴影）；标点、数字、单个汉字不标 */
+function markableWord(word: string): boolean {
+  return word.length > 0 && word.length <= 60 && !/\s/.test(word) && (word.length > 1 || /[A-Za-z_$]/.test(word));
 }
 
 // 监听选择变化
@@ -11835,7 +11779,7 @@ document.addEventListener('selectionchange', () => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
     const word = sel.toString().trim();
-    if (!word || word.length < 2 || word.length > 60 || /\s/.test(word)) return;
+    if (!markableWord(word)) return;
     // 在搜索框等输入框里选字不触发代码高亮（否则每次输入都要遍历两栏全部代码）
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;

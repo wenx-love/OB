@@ -3,11 +3,11 @@
  *   - 页面编译的每个 WASM 模块：大小、SHA-256、工具链、段、导入（模块要页面给什么）、导出（名字像签名的标出来）与参数、返回值类型；
  *     只读字节，不实例化、不执行；
  *   - 「下载 .wasm」：离线执行导出函数用（Skill 第二层：用固定输入调用导出函数得到结果）；
- *   - 「导出测试用例」：在「虚拟机」页勾选「WASM 导出函数的调用」记录到的调用（参数、返回值、按地址读到的内存），
+ *   - 「记录调用」：打开调用记录，记下导出函数的参数、返回值、按地址读到的内存；记到了才有「导出测试用例」，
  *     连同模块的 SHA-256 写成 JSON。Skill：导出函数在固定输入上复现出页面的结果之前，都只是假设。
  *
  * 2026-12-06 用户：「WASM 的界面美化一下，有些废话就不用显示了」，标签上「这里要显示 1，就像请求那一栏旁边写了数字表示几个请求」。
- *   - 标签上写模块个数（字节相同的算一个），页里不再有「WASM (1)」和那一行说明（怎么记录调用写在「导出测试用例」的提示里）；
+ *   - 标签上写模块个数（字节相同的算一个），页里不再有「WASM (1)」和那一行说明（怎么记录调用写在「记录调用」的提示里）；
  *   - 不显示段的大小；SHA-256 和编译器（producers 段）放在模块名字的提示里；字节相同的模块只列一次，写实例化了几次；
  *   - 函数、内存、导入合成一行；导出只列页面会调用的函数（像签名、加解密的标出），内存、函数表、全局变量和编译器加的运行时函数
  *     （stackSave、_initialize……）收在「另外 N 个」里，点开再看；导入少的直接列出，多的收起来
@@ -25,7 +25,7 @@ export interface WasmCall {
 }
 
 export interface WasmPanelCtx {
-  /** 「虚拟机」页记录到的这个模块的导出函数调用 */
+  /** 记录到的这个模块的导出函数调用 */
   calls(moduleScriptId: string): WasmCall[];
   showVmPane(): void;
   log(level: 'info' | 'warn' | 'error', message: string): void;
@@ -118,14 +118,17 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
         tools.appendChild(dl);
       }
       const n = ctx.calls(m.scriptId).length;
-      const tc = el('button', 'vm-btn small', '导出测试用例（' + n + ' 次调用）');
-      tc.disabled = !m.info;
-      tc.title = n ? '记录到的调用（参数、返回值、按地址读到的内存）连同模块的 SHA-256 写成 JSON' : '还没有记录到调用：到「虚拟机」页勾选「WASM 导出函数的调用」，开始记录后在页面上操作';
-      tc.addEventListener('click', () => {
-        if (!ctx.calls(m.scriptId).length) { ctx.showVmPane(); ctx.log('info', 'WASM：先在「虚拟机」页勾选「WASM 导出函数的调用」并开始记录'); return; }
-        download(fileBase(m) + '-cases.json', testCases(m), 'application/json');
-      });
-      tools.appendChild(tc);
+      const rec = el('button', 'vm-btn small', '记录调用');
+      rec.disabled = !m.info;
+      rec.title = '打开调用记录：勾选「WASM 导出函数的调用」，点「开始记录」，再在页面上操作';
+      rec.addEventListener('click', () => ctx.showVmPane());
+      tools.appendChild(rec);
+      if (n) {
+        const tc = el('button', 'vm-btn small', '导出测试用例（' + n + ' 次调用）');
+        tc.title = '记录到的调用（参数、返回值、按地址读到的内存）连同模块的 SHA-256 写成 JSON';
+        tc.addEventListener('click', () => download(fileBase(m) + '-cases.json', testCases(m), 'application/json'));
+        tools.appendChild(tc);
+      }
       head.appendChild(tools);
       box.appendChild(head);
       if (m.error) box.appendChild(el('div', 'req-prov-line warn', m.error));

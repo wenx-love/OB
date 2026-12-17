@@ -1,5 +1,5 @@
 /**
- * 2026-12-04 路线第 6 项：底部「虚拟机」页。
+ * 2026-12-04 路线第 6 项：底部「虚拟机」页。2026-12-17 用户：页签不再显示，由「WASM」页的「记录调用」打开。
  *   - 选中脚本里认出的 JSVMP 解释器（还原视图给出），点「定位」在右栏看取指那一行与各分支的类别；
  *   - 「开始记录」：在原生函数（字符串与编码、时间与随机数、加密、请求与存储）上设函数调用断点，记下调用方、参数、结果；
  *     可选在解释器的取指语句上按指令地址范围逐条记录（pc、操作码、栈顶）。停止、到上限、页面刷新、面板关闭时断点全部撤掉；
@@ -53,7 +53,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
 
   // ── 顶栏 ──
   const bar = el('div', 'pane-bar');
-  const title = el('span', 'pane-title', '虚拟机');
+  const title = el('span', 'pane-title', '调用记录');
   const btnStart = el('button', 'vm-btn', '开始记录');
   const btnStop = el('button', 'vm-btn', '停止');
   btnStop.disabled = true;

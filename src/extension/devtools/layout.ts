@@ -60,7 +60,8 @@ const DOCK_MIN_W = 280; // 面板停在右边时的最小宽度
 const EDITORS_MIN_W = 240; // 面板停在右边时，代码区至少留这么宽
 
 const MODES: LayoutMode[] = ['auto', 'row', 'col', 'tabs', 'source'];
-const DOCK_PANES: DockPane[] = ['runtime', 'decoder', 'report', 'manual', 'requests', 'vm', 'wasm'];
+/** 有页签的。上次停在没有页签的 decoder、vm 时，打开面板回到 runtime */
+const DOCK_PANES: DockPane[] = ['runtime', 'report', 'manual', 'requests', 'wasm'];
 const MODE_LABEL: Record<LayoutMode, string> = { auto: '自动', row: '左右', col: '上下', tabs: '单栏', source: '源码' };
 const LAYOUT_LABEL: Record<ResolvedLayout, string> = { row: '左右', col: '上下', tabs: '单栏', source: '源码' };
 

@@ -9,6 +9,11 @@
  *   - delete、typeof 的操作数：delete (0, o.k) 什么也不删；typeof (0, 没声明的名字) 会抛错；
  *   - x 是 eval，或者外面有 with 语句（名字可能取自 with 的对象）；
  *   - 单独成句的字符串：(0, "use strict"); 写成 "use strict"; 会变成严格模式的指令。
+ *
+ * 被调用的位置还有一种能去掉的（2026-12-17 用户，七麦）：(0, i.cv)(x) → i.cv(x)。两种写法只差函数里的 this，
+ * 所以要找得到 i.cv 是哪个函数（../callee-definition.ts），而且它整个函数里没有 this、直接 eval、with。找不到定义的照旧保留。
+ * 可选调用、标签模板、eval、with 里面的不在此列。
+ *
  * 换上的 x 还是原来的节点，保留自己的位置：两栏对照、跳到原文照旧。括号由生成代码时按需要补（(0, a?.b).c → (a?.b).c）。
  */
 import * as t from '@babel/types';
@@ -16,6 +21,8 @@ import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
 import type { SourceRange } from './control-flow-recovery.js';
+import { Definitions, ignoresThis } from '../callee-definition.js';
+import { strip, subs } from '../run-order.js';
 
 export interface ValueSequenceRecord {
   /** 被换掉的 (0, x) 在输入源码中的区间（不含外面的括号） */
@@ -62,6 +69,16 @@ export function shortText(n: t.Node): string {
   return text.length > 400 ? text.slice(0, 400) + '…' : text;
 }
 
+/** x 不再被 (0, …) 包着：位置、注释照旧 */
+function unwrapped(n: t.SequenceExpression): ValueSequenceRecord {
+  const x = n.expressions[1], value = shortText(x);
+  // x 是前面几步生成的、没有自己的位置：用这一处的，两栏还对得上
+  if (typeof x.start !== 'number' && typeof n.start === 'number') { x.start = n.start; x.end = n.end; x.loc = n.loc; }
+  t.inheritLeadingComments(x, n.expressions[0]);
+  t.inheritTrailingComments(x, n.expressions[0]);
+  return { range: { start: n.start ?? null, end: n.end ?? null }, original: '0,' + value, replaced: value, node: x };
+}
+
 export function unwrapValueSequences(ast: File): ValueSequenceRecord[] {
   const out: ValueSequenceRecord[] = [];
   if (!hasCandidate(ast)) return out;
@@ -77,15 +94,37 @@ export function unwrapValueSequences(ast: File): ValueSequenceRecord[] {
         const x = n.expressions[1];
         if (t.isIdentifier(bare(x), { name: 'eval' }) || insideWith(path)) return;
         if (t.isExpressionStatement(top.parent) && t.isStringLiteral(bare(x))) return;
-        const value = shortText(x);
-        out.push({ range: { start: n.start ?? null, end: n.end ?? null }, original: '0,' + value, replaced: value, node: x });
-        // x 是前面几步生成的、没有自己的位置：用这一处的，两栏还对得上
-        if (typeof x.start !== 'number' && typeof n.start === 'number') { x.start = n.start; x.end = n.end; x.loc = n.loc; }
-        t.inheritLeadingComments(x, n.expressions[0]);
-        t.inheritTrailingComments(x, n.expressions[0]);
+        out.push(unwrapped(n));
         path.replaceWith(x);
       },
     },
   });
+  return out;
+}
+
+/** (0, i.cv)(x) → i.cv(x)：证明了被调用的函数不看 this 的才去掉。放在别的化简都做完以后，只做一次 */
+export function unwrapSafeCallees(ast: File): ValueSequenceRecord[] {
+  const out: ValueSequenceRecord[] = [];
+  const target = (n: t.Node | null | undefined): t.Expression | null => {
+    const c = n && bare(n);
+    return isZeroPair(c) && (t.isMemberExpression(bare(c.expressions[1])) || t.isIdentifier(bare(c.expressions[1]))) ? bare(c.expressions[1]) as t.Expression : null;
+  };
+  let any = false;
+  t.traverseFast(ast.program, (n) => { if (!any && t.isCallExpression(n) && target(n.callee)) any = true; });
+  if (!any) return out;
+  (traverse as any).cache?.clear?.();
+  const todo: NodePath[] = [], defs = new Definitions(), known = new Map<t.Node, boolean>();
+  traverse(ast, {
+    CallExpression(p) {
+      const x = target(p.node.callee);
+      if (!x || t.isIdentifier(x, { name: 'eval' }) || insideWith(p)) return;
+      const callee = strip(p.get('callee') as NodePath), fn = defs.resolve(subs(callee, 'expressions')[1]);
+      if (!fn) return;
+      let safe = known.get(fn.node);
+      if (safe === undefined) { safe = ignoresThis(fn.node); known.set(fn.node, safe); }
+      if (safe) todo.push(callee);
+    },
+  });
+  for (const p of todo) { const n = p.node as t.SequenceExpression; out.push(unwrapped(n)); p.replaceWith(n.expressions[1]); }
   return out;
 }

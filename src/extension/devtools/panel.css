@@ -578,9 +578,10 @@ body {
 .code-content::-webkit-scrollbar-thumb:hover {
   background: #a8a8a8;
 }
+/* 2026-12-17 用户：「滚动条的宽度细一点」（原来 12px） */
 ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {

@@ -268,9 +268,11 @@ export interface RsaCallDecrypt {
   /** 去掉填充后的内容：读得通的是文本，否则十六进制 */
   text: string | null;
   hex: string;
+  /** 那几次模幂用的模和指数：一次的是 [n, d]，两次的是 [p, dp]、[q, dq] */
+  used: { m: bigint; e: bigint }[];
 }
 
-function modInverse(a: bigint, m: bigint): bigint | null {
+export function modInverse(a: bigint, m: bigint): bigint | null {
   let [r0, r1] = [((a % m) + m) % m, m];
   let [s0, s1] = [1n, 0n];
   while (r1 !== 0n) {
@@ -293,7 +295,7 @@ export function decryptByModPow(value: string, calls: BigCall[], maxMs = 1500): 
   const late = (): boolean => Date.now() - began > maxMs;
   for (const { x: c, output } of ints) {
     const cBits = c.toString(2).length;
-    const parts: { id: number; p: bigint; m: bigint }[] = [];
+    const parts: { id: number; p: bigint; e: bigint; m: bigint }[] = [];
     for (const call of calls) {
       const out = big(call.ret);
       if (out === null) continue;
@@ -313,9 +315,9 @@ export function decryptByModPow(value: string, calls: BigCall[], maxMs = 1500): 
             const k = (nBits + 7) >> 3;
             const sp = splitPadding(out, k);
             if (sp.padding.kind === 'unknown') continue;
-            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body) };
+            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body), used: [{ m: n, e }] };
           }
-          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, m: out });
+          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, e, m: out });
           break;
         }
       }
@@ -333,7 +335,7 @@ export function decryptByModPow(value: string, calls: BigCall[], maxMs = 1500): 
       const m = b.m + h * b.p;
       const sp = splitPadding(m, (nBits + 7) >> 3);
       if (sp.padding.kind === 'unknown') continue;
-      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body) };
+      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body), used: [{ m: a.p, e: a.e }, { m: b.p, e: b.e }] };
     }
   }
   return null;

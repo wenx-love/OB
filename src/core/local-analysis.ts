@@ -25,7 +25,7 @@ import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWr
 import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
-import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
+import { rsaDecryptWithKeys, rsaKeySpots, usedRsaKey, type RsaKeyDecrypt, type RsaKeySpot, type UsedRsaKey } from './rsa-key.js';
 import { rsaModuli } from './body-facts.js';
 import { detectInterpreters, vmReturnChain, type VmInterpreter, type VmChainStep } from './jsvmp.js';
 import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
@@ -55,7 +55,7 @@ export type LocalJob =
   /** 记录到的模幂调用里，哪一次的返回值就是这个值（本地用大整数重算核对），底数按填充拆开 */
   | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number; texts?: string[] }
   /** 这个值是 RSA 密文：用记录到的模幂调用（私钥运算，可以是 CRT 的两次）在本地重算解开 */
-  | { job: 'rsa-decrypt-calls'; value: string; calls: BigCall[]; maxMs?: number }
+  | { job: 'rsa-decrypt-calls'; value: string; calls: BigCall[]; maxMs?: number; /** 记录到的、可能就是那把密钥的文字 */ texts?: string[] }
   /** 算出密钥的那次调用（at）之后，代码里把密钥交给了哪几处调用（holds：那一层里拿着密文的变量） */
   | { job: 'key-uses'; code: string; at: number; holds: string[] }
   /** 模写在代码的哪个字面量里 */
@@ -193,9 +193,16 @@ export interface DigestResult {
 }
 /** globals：调用栈上的函数在发请求之前调用、给出的脚本里没有定义的全局函数名（面板去找定义它们的脚本） */
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[]; globals?: string[] }
+/** rsa-decrypt-calls 的结果：解开了的，连同页面用的那把密钥 */
+export type RsaOpened = Omit<RsaCallDecrypt, 'used'> & { key: UsedRsaKey | null };
+const rsaOpened = (r: RsaCallDecrypt | null, texts: string[]): RsaOpened | null => {
+  if (!r) return null;
+  const { used, ...rest } = r;
+  return { ...rest, key: usedRsaKey(used, texts) };
+};
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
+export type LocalResult = KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaOpened | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -319,7 +326,7 @@ function runJob(j: LocalJob): LocalResult {
     case 'rsa-match':
       return matchModPow(j.value, j.calls, j.maxMs, j.texts);
     case 'rsa-decrypt-calls':
-      return decryptByModPow(j.value, j.calls, j.maxMs);
+      return rsaOpened(decryptByModPow(j.value, j.calls, j.maxMs), j.texts ?? []);
     case 'rsa-key-spot':
       return modulusSpot(j.code, j.n);
     case 'key-uses':

@@ -7,6 +7,7 @@
  *   1. 运行时证据：在不可变原文上按唯一调用位置应用已验证的替换（applyVerifiedReplacements，
  *      只取属于本脚本的候选；身份、版本、区间、AST 定位、字面量检查都沿用原实现）。
  *   2. 可证明的静态变换：在派生源码上反复运行，直到不再变化：
+ *        - 纯函数解码（pure-decoder.ts）：字符串表写死、没有旋转和缓存的解码函数，证明是纯的以后按代码算出来；
  *        - 只含字面量的二元表达式折叠、对字面量取反（不读任何标识符，undefined、NaN 也不读）；
  *        - ![] / !![]、十六进制等进制数字、obj["a"] → obj.a；
  *        - 字面量条件的分支：if(true){…} 保留为原块（作用域不变），被删除的分支里只要有
@@ -14,7 +15,8 @@
  *        - 只读数组表：作为实参传给立即调用函数的数组字面量，证明只被按下标读取后，读取换成那一项（array-tables.ts）；
  *        - 只读对象映射：证明对象建立前没有代码能看到它、之后只被读取后，字面量属性读取换成字面量，
  *          包装函数调用按求值顺序内联（O.gt(O.call(parseInt, x), 0) → parseInt(x) > 0）；
- *        - (0, x) 当普通值用时换成 x（value-sequence.ts）；被调用、标签模板、delete、typeof、eval、with 里的保留；
+ *        - (0, x) 当普通值用时换成 x（value-sequence.ts）；标签模板、delete、typeof、eval、with 里的保留，
+ *          被调用的位置要证明那个函数不看 this（callee-definition.ts）；
  *        - 固定调度表：经绑定、控制流与声明检查后按执行顺序移动 case 体，保留原文区间。
  *   3. 位置：每条变化记录节点在派生源码中的起止，换算回原文；original 是原文中对应的那段文本，
  *      line（从 1）/column（从 0）是它在原文中的起点。exact 为 false 表示节点起点落在
@@ -40,7 +42,8 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
 import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
-import { unwrapValueSequences, shortText } from './transforms/value-sequence.js';
+import { inlinePureDecoders, newPureDecodeState } from './transforms/pure-decoders.js';
+import { unwrapValueSequences, unwrapSafeCallees, shortText, type ValueSequenceRecord } from './transforms/value-sequence.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
@@ -61,6 +64,7 @@ import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
   | 'verified-call'
+  | 'pure-decoder'
   | 'fold-literals'
   | 'boolean-literal'
   | 'hex-number'
@@ -201,7 +205,7 @@ export interface CryptoVectorResult {
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
-  { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数' },
+  { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数（本视图只换断点核对过的，和证明了是纯函数的：pure-decoder）' },
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
   { rule: 'object-mapping', reason: 'CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）' },
   { rule: 'dead-decoder-removal', reason: 'CLI 按名字删解码函数，未观测的调用仍需要它；本视图只在解码调用全部换成值、字符串数组与解码函数别处已没有引用时删（dead-decoder）' },
@@ -295,9 +299,21 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   let dispatchRejections: DispatchUnflattenRejection[] = [];
   let objectRejections: ObjectRejection[] = [];
   const provenObjects = new Map<string, { object: string; start: number | null; assumptions: string[] }>();
+  // 2026-12-17 用户（七麦 4072.*.js）：Jt = n(8, 21) → "cv"，i[Jt] → i.cv
+  const pureDecoders = newPureDecodeState();
+  const decodedSpans: number[] = [];
+  const unwrap = (a: ValueSequenceRecord): void => {
+    const raw: RawChange = { rule: 'value-sequence', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
+    raws.push(raw);
+    unwrapped.push({ raw, node: a.node });
+  };
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
+    for (const a of inlinePureDecoders(ast, pureDecoders)) {
+      raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+      if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
+    }
     // 2026-12-06 同花顺 chameleon：只读数组表的读取换成读出的项（t[140] → "open"，t[32] → window）。
     // 放在 staticMembers 之前：window["currentScript"] 同一轮就写成 window.currentScript
     for (const a of inlineArrayConstants(ast)) {
@@ -324,11 +340,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       provenObjects.set(p.object + '@' + start, { object: p.object, start, assumptions: p.assumptions });
     }
     // 放在成员还原之后：看到的是解码后的属性名（(0, i[Jt]) → (0, i.open) → i.open）
-    for (const a of unwrapValueSequences(ast)) {
-      const raw: RawChange = { rule: 'value-sequence', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
-      raws.push(raw);
-      unwrapped.push({ raw, node: a.node });
-    }
+    for (const a of unwrapValueSequences(ast)) unwrap(a);
     radixNumbers(ast, raws);
     plainStrings(ast);
     constantBranches(ast, raws);
@@ -382,7 +394,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-11-30 用户：「跟之前 key 的值和 iv 的值一样，就直接替换，如果太长就省略号」。长值也直接写成字面量，不再单独声明 const；
   // 右栏显示时太长的字符串用省略号收起（点一下展开，复制仍是完整的值，见 highlight.ts 的 tk-long）
   // 2026-12-01：代入的值沿用被换掉的节点在派生源码里的位置（生成代码的位置映射里能对回原文），并记下被换掉的整段（只有起点的映射不知道它多长）
-  const locSpans: number[] = [];
+  const locSpans: number[] = decodedSpans;
   const keepLoc = <T extends t.Node>(n: T, from: t.Node): T => {
     if (typeof from.start === 'number' && typeof from.end === 'number' && n.start == null) { n.start = from.start; n.end = from.end; n.loc = from.loc; locSpans.push(from.start, from.end); }
     return n;
@@ -555,6 +567,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-12-06 同花顺 chameleon：定值、页面全局变量换成值并折叠以后才出现的 obj["名字"]（Wn[o + In] → Wn["allow"]，
   // In 是断点时读到的定值）：静态化简那几轮已经过去了，这里再写成 obj.名字。没有代入过值就不用再走一遍
   if (locSpans.length) staticMembers(ast, raws);
+  for (const a of unwrapSafeCallees(ast)) unwrap(a);
   // (0, i[Jt])：Jt 的值是断点时读到、刚刚才代入的，报告里写 i.open 而不是 i[Jt]
   if (locSpans.length) for (const u of unwrapped) u.raw.replaced = shortText(u.node);
 

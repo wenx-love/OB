@@ -16,7 +16,7 @@
  * 里面又不是文本的，strong 为 false：要和记录到的返回值对上才能下结论
  */
 import { hexBytes, hexOf, base64Bytes, base64Of, utf8Text, type Bytes } from './algo-kit.js';
-import { modPow, splitPadding, type RsaPadding } from './rsa-check.js';
+import { modInverse, modPow, splitPadding, type RsaPadding } from './rsa-check.js';
 
 export interface RsaKey {
   kind: 'private' | 'public';
@@ -145,10 +145,83 @@ const RSA_ALG_ID = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 
 export function rsaPublicPem(n: bigint, e: bigint): string {
   const pkcs1 = derOf(0x30, [...derInt(n), ...derInt(e)]);
   const spki = derOf(0x30, [...RSA_ALG_ID, ...derOf(0x03, [0x00, ...pkcs1])]);
-  const b64 = base64Of(new Uint8Array(spki));
+  return pemOf('PUBLIC KEY', spki);
+}
+function pemOf(name: string, der: number[]): string {
+  const b64 = base64Of(new Uint8Array(der));
   const lines: string[] = [];
   for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
-  return '-----BEGIN PUBLIC KEY-----\n' + lines.join('\n') + '\n-----END PUBLIC KEY-----';
+  return '-----BEGIN ' + name + '-----\n' + lines.join('\n') + '\n-----END ' + name + '-----';
+}
+
+/** 一把私钥的几个数 */
+interface PrivateParts { n: bigint; e: bigint; d: bigint; p: bigint; q: bigint }
+const gcd = (a: bigint, b: bigint): bigint => { while (b) [a, b] = [b, a % b]; return a; };
+
+/**
+ * 2026-12-17 用户（剑鱼标讯的 secretKey）：「RSA 这里怎么没有像上面那个 AES 加密一样，有密钥、iv、填充这样的表格」。
+ * 从页面解密时真正用到的模和指数（rsa-check 的 decryptByModPow 核对过的）算出整把私钥：
+ *   两次模幂（p、dp 和 q、dq）：e = dp 对 p−1 的逆，也必须等于 dq 对 q−1 的逆；
+ *   一次模幂（n、d）：公钥指数试常见的几个，a^(e·d) ≡ a (mod n) 才算，再由 e·d−1 把 n 分解成 p、q。
+ * 算不出整把的返回 null（指数不常见、用公钥解开的）
+ */
+export function privatePartsOf(used: { m: bigint; e: bigint }[]): PrivateParts | null {
+  if (used.length === 2) {
+    const [{ m: p, e: dp }, { m: q, e: dq }] = used, e = modInverse(dp, p - 1n);
+    if (e === null || e < 3n || e !== modInverse(dq, q - 1n)) return null;
+    const d = modInverse(e, ((p - 1n) * (q - 1n)) / gcd(p - 1n, q - 1n));
+    return d === null ? null : { n: p * q, e, d, p, q };
+  }
+  if (used.length !== 1) return null;
+  const { m: n, e: d } = used[0];
+  // 指数很短的是公钥
+  if (d < 1n << 64n) return null;
+  const e = [65537n, 3n, 17n, 5n, 257n].find((x) => [2n, 3n].every((a) => modPow(a, x * d, n) === a));
+  if (e === undefined) return null;
+  let t = e * d - 1n, s = 0;
+  while (t % 2n === 0n) { t /= 2n; s++; }
+  for (const a of [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n]) {
+    for (let x = modPow(a, t, n), i = 0; i < s && x !== 1n && x !== n - 1n; i++) {
+      const y = (x * x) % n;
+      if (y === 1n) { const p = gcd(x - 1n, n), q = n / p; return { n, e, d, p: p > q ? p : q, q: p > q ? q : p }; }
+      x = y;
+    }
+  }
+  return null;
+}
+
+/** 私钥写成 PKCS#8（-----BEGIN PRIVATE KEY-----）：和 OpenSSL、node:crypto 导出的写法一样，JSEncrypt.setPrivateKey、crypto.createPrivateKey 都认 */
+export function rsaPrivatePem(k: PrivateParts): string | null {
+  const qInv = modInverse(k.q, k.p);
+  if (qInv === null) return null;
+  const pkcs1 = derOf(0x30, [0n, k.n, k.e, k.d, k.p, k.q, k.d % (k.p - 1n), k.d % (k.q - 1n), qInv].flatMap(derInt));
+  return pemOf('PRIVATE KEY', derOf(0x30, [...derInt(0n), ...RSA_ALG_ID, ...derOf(0x04, pkcs1)]));
+}
+
+/** 页面解这段密文用的密钥，写给人看的几行要用的 */
+export interface UsedRsaKey {
+  kind: RsaKey['kind'];
+  /** 由那几个数写成的 PEM；算不出整把的是 null */
+  pem: string | null;
+  /** texts 里哪一段就是这把密钥（页面把它当文字传过的）：第几段、怎么写的 */
+  text?: { index: number; format: RsaKey['format']; armored: boolean };
+  /** 模、指数（十六进制）：算不出整把私钥时照写。分两次算、又合不成整把的没有指数 */
+  n: string;
+  exp?: string;
+}
+/** used：核对过的模和指数；texts：记录到的、可能就是密钥的文字 */
+export function usedRsaKey(used: { m: bigint; e: bigint }[], texts: string[]): UsedRsaKey | null {
+  if (!used.length) return null;
+  const n = used.reduce((a, x) => a * x.m, 1n), short = used.length === 1 && used[0].e < 1n << 64n;
+  const parts = short ? null : privatePartsOf(used);
+  const out: UsedRsaKey = { kind: short ? 'public' : 'private', pem: short ? rsaPublicPem(n, used[0].e) : parts ? rsaPrivatePem(parts) : null, n: n.toString(16) };
+  const exp = parts?.d ?? (used.length === 1 ? used[0].e : undefined);
+  if (exp !== undefined) out.exp = exp.toString(16);
+  for (const [index, t] of texts.entries()) {
+    const k = parseRsaKey(t);
+    if (k && k.n === n && k.kind === out.kind) { out.text = { index, format: k.format, armored: k.armored }; break; }
+  }
+  return out;
 }
 
 /** 一段文字里的 RSA 密钥（私钥、公钥都认）；认不出返回 null */
