@@ -9556,7 +9556,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CoigvRyA.js",
+          "/assets/decoder-analysis.worker-D-fv6_Yh.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -26415,7 +26415,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CoigvRyA.js",
+        "/assets/decoder-analysis.worker-D-fv6_Yh.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -27832,7 +27832,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CoigvRyA.js",
+          "/assets/decoder-analysis.worker-D-fv6_Yh.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -35581,7 +35581,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CoigvRyA.js",
+        "/assets/decoder-analysis.worker-D-fv6_Yh.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {

@@ -2147,7 +2147,7 @@ function valueNode(v, scope) {
   if (v < 0 || Object.is(v, -0)) return libExports.unaryExpression("-", libExports.numericLiteral(-v));
   return libExports.numericLiteral(v);
 }
-function hasCandidate(ast) {
+function hasCandidate$1(ast) {
   let found = false;
   libExports.traverseFast(ast.program, (n) => {
     if (found || !libExports.isCallExpression(n) || !(libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee))) return;
@@ -2156,7 +2156,7 @@ function hasCandidate(ast) {
   return found;
 }
 function inlineArrayConstants(ast) {
-  if (!hasCandidate(ast)) return [];
+  if (!hasCandidate$1(ast)) return [];
   traverse$3.cache?.clear?.();
   let program = null;
   traverse$3(ast, { Program(p) {
@@ -2506,6 +2506,65 @@ function inlineDecodedLocals(ast, isDecoded) {
       out.push({ name: id.name, range: range2, declStart: typeof id.start === "number" ? id.start : null, replaced: generate(lit, { compact: true }).code });
     }
   }
+  return out;
+}
+const isZeroPair = (n) => libExports.isSequenceExpression(n) && n.expressions.length === 2 && libExports.isNumericLiteral(n.expressions[0], { value: 0 });
+function needsValue(parent, key) {
+  if (libExports.isCallExpression(parent) || libExports.isOptionalCallExpression(parent)) return key === "callee";
+  if (libExports.isTaggedTemplateExpression(parent)) return key === "tag";
+  return libExports.isUnaryExpression(parent) && (parent.operator === "delete" || parent.operator === "typeof");
+}
+function hasCandidate(ast) {
+  let found = false;
+  libExports.traverseFast(ast.program, (n) => {
+    if (found) return;
+    for (const key of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const child = n[key];
+      if (Array.isArray(child) ? child.some(isZeroPair) : isZeroPair(child) && !needsValue(n, key)) {
+        found = true;
+        return;
+      }
+    }
+  });
+  return found;
+}
+function insideWith(path) {
+  return !!path.findParent((p) => !!p.parentPath?.isWithStatement() && p.key === "body");
+}
+const bare = (n) => libExports.isParenthesizedExpression(n) ? bare(n.expression) : n;
+function shortText(n) {
+  if (typeof n.start === "number" && typeof n.end === "number" && n.end - n.start > 5e3) return "（很长的一段代码，原样保留）";
+  const text = generate(n, { compact: true, comments: false }).code;
+  return text.length > 400 ? text.slice(0, 400) + "…" : text;
+}
+function unwrapValueSequences(ast) {
+  const out = [];
+  if (!hasCandidate(ast)) return out;
+  traverse$3(ast, {
+    SequenceExpression: {
+      // 从里往外：(0, (0, x)) 两层都去掉
+      exit(path) {
+        const n = path.node;
+        if (!isZeroPair(n)) return;
+        let top = path;
+        while (top.parentPath?.isParenthesizedExpression()) top = top.parentPath;
+        if (!top.parent || needsValue(top.parent, top.key)) return;
+        const x = n.expressions[1];
+        if (libExports.isIdentifier(bare(x), { name: "eval" }) || insideWith(path)) return;
+        if (libExports.isExpressionStatement(top.parent) && libExports.isStringLiteral(bare(x))) return;
+        const value = shortText(x);
+        out.push({ range: { start: n.start ?? null, end: n.end ?? null }, original: "0," + value, replaced: value, node: x });
+        if (typeof x.start !== "number" && typeof n.start === "number") {
+          x.start = n.start;
+          x.end = n.end;
+          x.loc = n.loc;
+        }
+        libExports.inheritLeadingComments(x, n.expressions[0]);
+        libExports.inheritTrailingComments(x, n.expressions[0]);
+        path.replaceWith(x);
+      }
+    }
+  });
   return out;
 }
 const PURE_GLOBALS = /* @__PURE__ */ new Set([
@@ -3546,6 +3605,7 @@ async function buildRestoredView(script, dry, opts = {}) {
   splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ":" + (dStarts[i] + a.replaced.length)));
   const isVerifiedLiteral = (n) => typeof n.start === "number" && typeof n.end === "number" && verifiedSpans.has(n.start + ":" + n.end);
   const raws = [];
+  const unwrapped = [];
   let dispatchRejections = [];
   let objectRejections = [];
   const provenObjects = /* @__PURE__ */ new Map();
@@ -3571,6 +3631,11 @@ async function buildRestoredView(script, dry, opts = {}) {
       if (!objects.applied.some((a) => a.object === p.object)) continue;
       const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
       provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
+    }
+    for (const a of unwrapValueSequences(ast)) {
+      const raw = { rule: "value-sequence", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
+      raws.push(raw);
+      unwrapped.push({ raw, node: a.node });
     }
     radixNumbers(ast, raws);
     plainStrings(ast);
@@ -3787,6 +3852,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });
   }
   if (locSpans.length) staticMembers(ast, raws);
+  if (locSpans.length) for (const u of unwrapped) u.raw.replaced = shortText(u.node);
   const fixedBindings = [];
   traverse$3(ast, {
     Scope(q) {
