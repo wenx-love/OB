@@ -14,6 +14,7 @@
  *        - 只读数组表：作为实参传给立即调用函数的数组字面量，证明只被按下标读取后，读取换成那一项（array-tables.ts）；
  *        - 只读对象映射：证明对象建立前没有代码能看到它、之后只被读取后，字面量属性读取换成字面量，
  *          包装函数调用按求值顺序内联（O.gt(O.call(parseInt, x), 0) → parseInt(x) > 0）；
+ *        - (0, x) 当普通值用时换成 x（value-sequence.ts）；被调用、标签模板、delete、typeof、eval、with 里的保留；
  *        - 固定调度表：经绑定、控制流与声明检查后按执行顺序移动 case 体，保留原文区间。
  *   3. 位置：每条变化记录节点在派生源码中的起止，换算回原文；original 是原文中对应的那段文本，
  *      line（从 1）/column（从 0）是它在原文中的起点。exact 为 false 表示节点起点落在
@@ -39,6 +40,7 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
 import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
+import { unwrapValueSequences, shortText } from './transforms/value-sequence.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
@@ -63,6 +65,7 @@ export type RestoredViewRule =
   | 'boolean-literal'
   | 'hex-number'
   | 'static-member'
+  | 'value-sequence'
   | 'constant-branch'
   | 'fixed-dispatch'
   | 'object-constant'
@@ -287,6 +290,8 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ':' + (dStarts[i] + a.replaced.length)));
   const isVerifiedLiteral = (n: t.Node): boolean => typeof n.start === 'number' && typeof n.end === 'number' && verifiedSpans.has(n.start + ':' + n.end);
   const raws: RawChange[] = [];
+  /** 去掉了 (0, …) 的：换上去的节点，代入断点读到的值以后再写进报告 */
+  const unwrapped: { raw: RawChange; node: t.Expression }[] = [];
   let dispatchRejections: DispatchUnflattenRejection[] = [];
   let objectRejections: ObjectRejection[] = [];
   const provenObjects = new Map<string, { object: string; start: number | null; assumptions: string[] }>();
@@ -317,6 +322,12 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       if (!objects.applied.some((a) => a.object === p.object)) continue;
       const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
       provenObjects.set(p.object + '@' + start, { object: p.object, start, assumptions: p.assumptions });
+    }
+    // 放在成员还原之后：看到的是解码后的属性名（(0, i[Jt]) → (0, i.open) → i.open）
+    for (const a of unwrapValueSequences(ast)) {
+      const raw: RawChange = { rule: 'value-sequence', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
+      raws.push(raw);
+      unwrapped.push({ raw, node: a.node });
     }
     radixNumbers(ast, raws);
     plainStrings(ast);
@@ -544,6 +555,8 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-12-06 同花顺 chameleon：定值、页面全局变量换成值并折叠以后才出现的 obj["名字"]（Wn[o + In] → Wn["allow"]，
   // In 是断点时读到的定值）：静态化简那几轮已经过去了，这里再写成 obj.名字。没有代入过值就不用再走一遍
   if (locSpans.length) staticMembers(ast, raws);
+  // (0, i[Jt])：Jt 的值是断点时读到、刚刚才代入的，报告里写 i.open 而不是 i[Jt]
+  if (locSpans.length) for (const u of unwrapped) u.raw.replaced = shortText(u.node);
 
   // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）
   const fixedBindings: RestoredView['fixedBindings'] = [];
