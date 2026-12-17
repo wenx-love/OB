@@ -18,7 +18,7 @@
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
-import { traverse } from './transforms/_common.js';
+import { traverseWhere } from './quick-walk.js';
 import { hexBytes, hexOf, base64Bytes, utf8Text, sha1, sha256, type Bytes } from './algo-kit.js';
 
 // ── 脚本里的模幂函数 ──
@@ -61,7 +61,11 @@ export function modPowEntries(ast: File): ModPowEntry[] {
     if (d.isFunctionDeclaration()) add(d.node, '函数 ' + value.node.name + '（对外叫 ' + name + '）');
     else if (d.isVariableDeclarator()) { const init = d.get('init'); if (!Array.isArray(init) && init.isFunction()) add(init.node, '函数 ' + value.node.name + '（对外叫 ' + name + '）'); }
   };
-  traverse(ast, {
+  const like = (name: string | null): boolean => !!name && MODPOW_NAME.test(name);
+  const wanted = (n: any): boolean => n.type === 'FunctionDeclaration' || n.type === 'VariableDeclarator' ? t.isIdentifier(n.id) && like(n.id.name)
+    : n.type === 'AssignmentExpression' ? like(t.isMemberExpression(n.left) ? keyName(n.left.property, n.left.computed) : t.isIdentifier(n.left) ? n.left.name : null)
+    : (n.type === 'ObjectProperty' || n.type === 'ObjectMethod' || n.type === 'ClassMethod') && like(keyName(n.key, n.computed));
+  traverseWhere(ast, wanted, {
     FunctionDeclaration(p: NodePath<t.FunctionDeclaration>) { if (p.node.id && MODPOW_NAME.test(p.node.id.name)) add(p.node, '函数 ' + p.node.id.name); },
     VariableDeclarator(p: NodePath<t.VariableDeclarator>) { if (t.isIdentifier(p.node.id)) { const init = p.get('init'); if (!Array.isArray(init) && init.node) published(p.node.id.name, init as NodePath<t.Node>); } },
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {

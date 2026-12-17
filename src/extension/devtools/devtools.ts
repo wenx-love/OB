@@ -23,7 +23,10 @@ interface RecState {
 
 if (new URLSearchParams(location.search).get('pane') === 'rec') recPane();
 else {
-  chrome.devtools.panels.create('OB-Recover', 'icon16.png', 'panel.html');
+  chrome.devtools.panels.create('OB-Recover', 'icon16.png', 'panel.html', (panel) => {
+    // 点到这个面板就自动连接（panel.ts 的 autoConnect）。第一次点到时面板还没加载好，它加载好自己连
+    panel.onShown.addListener((w) => { (w as any).__obShown?.(); });
+  });
   chrome.devtools.panels.sources?.createSidebarPane?.('OB-Recover 记录', (pane) => { pane.setPage('devtools.html?pane=rec'); });
 }
 

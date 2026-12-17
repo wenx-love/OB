@@ -6,6 +6,7 @@ import { recover, parseCode } from '../../core/pipeline.js';
 import { generateCodeWithLineOrigins } from '../../core/generator.js';
 import { applyVerifiedReplacements } from '../../core/verified-replacer.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
+import { chunkStates } from '../devtools/highlight.js';
 import type { DryRunResult } from '../../core/replacement-dryrun.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
 import formatWorkerUrl from './format.worker.ts?worker&url';
@@ -125,11 +126,11 @@ window.addEventListener('message', async (event) => {
       // 同时给出每一行对应的原文偏移：断点命中后左栏据此跳到断点所在行
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: '    ' });
       // posMap：[格式化后偏移, 原文偏移, …]，两栏互相定位时把左栏的选区准确对回原文（2026-12-01）
-      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions, hl: chunkStates(formatted.code) } });
     } else if (method === 'restore-view') {
       // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
       const view = await buildRestoredViewFromParams(params);
-      port.postMessage({ result: view });
+      port.postMessage({ result: { ...view, hl: chunkStates(view.code) } });
     } else if (method === 'sandbox-decode') {
       // T 行：在一次性的隔离 iframe 里运行切出的解码代码（planSandboxProgram / buildSandboxEval 生成，循环已插计数上限），
       // 返回每个表达式的值（字符串、数字，其余为 null）。与被调试的页面完全隔离。

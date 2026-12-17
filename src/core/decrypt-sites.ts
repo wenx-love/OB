@@ -15,6 +15,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { traverseWhere, walk, walkUp } from './quick-walk.js';
 import type { SecretSource, DeclaredCall } from './cipher-search.js';
 import { utf8Bytes, hexBytes, base64Bytes, type CipherMode, type CipherName } from './algo-kit.js';
 
@@ -191,7 +192,12 @@ export function decryptSites(ast: File, kind: 'decrypt' | 'encrypt' = 'decrypt')
   const CALL = kind === 'encrypt' ? ENCRYPT_CALL : DECRYPT_CALL;
   const jsonFn = kind === 'encrypt' ? 'stringify' : 'parse';
   const module = ast.program.sourceType === 'module';
-  traverse(ast, {
+  const named = (n: any): boolean => {
+    if (n.type !== 'CallExpression') return false;
+    const c = n.callee, name = t.isMemberExpression(c) ? (!c.computed && t.isIdentifier(c.property) ? c.property.name : t.isStringLiteral(c.property) ? c.property.value : null) : t.isIdentifier(c) ? c.name : null;
+    return !!name && CALL.test(name);
+  };
+  traverseWhere(ast, named, {
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
       let name: string | null = null, cipher: string | null = null;
@@ -306,16 +312,12 @@ export function withText(sites: DecryptSite[], code: string): DecryptSite[] {
 /** 名字对得上 re 的调用（f(…)、x.f(…)）在原文里的位置 */
 export function callOffsets(ast: File, re: RegExp, max = 200): number[] {
   const out: number[] = [];
-  // 只看节点本身，不看作用域：noScope，Babel 不用先把整个脚本的作用域建一遍（大脚本上这一步比遍历本身还慢）
-  traverse(ast, {
-    noScope: true,
-    CallExpression(p: NodePath<t.CallExpression>) {
-      if (out.length >= max) { p.stop(); return; }
-      const c = p.node.callee;
+  walk(ast, (n: t.Node) => {
+      if (n.type !== 'CallExpression' || out.length >= max) return;
+      const c = n.callee;
       const name = t.isIdentifier(c) ? c.name : t.isMemberExpression(c) ? (!c.computed && t.isIdentifier(c.property) ? c.property.name : t.isStringLiteral(c.property) ? c.property.value : null) : null;
-      if (name && re.test(name) && p.node.start != null) out.push(p.node.start);
-    },
-  } as any);
+      if (name && re.test(name) && n.start != null) out.push(n.start);
+  });
   return out;
 }
 
@@ -324,7 +326,7 @@ export function moduleRanges(ast: File, offsets: number[]): { start: number; end
   const out: { start: number; end: number }[] = [];
   const left = new Set(offsets);
   if (!left.size) return out;
-  traverse(ast, {
+  traverseWhere(ast, (n) => t.isFunction(n) && n.end! - n.start! <= 200_000 && offsets.some((o) => o >= n.start! && o < n.end!), {
     Function(p: NodePath<t.Function>) {
       const s = p.node.start!, e = p.node.end!;
       if (e - s > 200_000) return;
@@ -356,7 +358,7 @@ export function nearRanges(ast: File, sites: DecryptSite[]): { start: number; en
   const want = new Set(sites.filter((s) => s.fn).map((s) => s.fn!.start));
   const names = new Set(sites.flatMap((s) => s.reads.map((r) => r.name)));
   for (const s of sites) if (!s.fn) out.push({ start: Math.max(0, s.start - 5000), end: s.end + 5000 });
-  traverse(ast, {
+  traverseWhere(ast, (n) => t.isFunction(n) && want.has(n.start!), {
     Function(p: NodePath<t.Function>) {
       if (!want.has(p.node.start!)) return;
       let best: t.Node = p.node;
@@ -394,20 +396,20 @@ export function secretLiterals(ast: File, near: { start: number; end: number }[]
     seen.set(text, s);
     out.push(s);
   };
-  traverse(ast, {
-    StringLiteral(p: NodePath<t.StringLiteral>) { if (p.node.start != null) add(p.node.value, p.node.start); },
-    TemplateLiteral(p: NodePath<t.TemplateLiteral>) {
-      if (p.node.expressions.length === 0 && p.node.quasis.length === 1 && p.node.start != null) add(p.node.quasis[0].value.cooked ?? '', p.node.start);
-    },
-    ArrayExpression(p: NodePath<t.ArrayExpression>) {
-      const els = p.node.elements;
-      if (![8, 12, 16, 24, 32].includes(els.length) || p.node.start == null) return;
+  walk(ast, (n: t.Node) => {
+    if (n.start == null) return;
+    if (n.type === 'StringLiteral') add(n.value, n.start);
+    else if (n.type === 'TemplateLiteral') {
+      if (n.expressions.length === 0 && n.quasis.length === 1) add(n.quasis[0].value.cooked ?? '', n.start);
+    } else if (n.type === 'ArrayExpression') {
+      const els = n.elements;
+      if (![8, 12, 16, 24, 32].includes(els.length)) return;
       const bytes: number[] = [];
       for (const e of els) { if (!t.isNumericLiteral(e) || !Number.isInteger(e.value) || e.value < 0 || e.value > 255) return; bytes.push(e.value); }
       if (new Set(bytes).size < 4) return;
-      out.push({ from: '字面量（' + bytes.length + ' 个字节的数组）', bytes, at: p.node.start, script, ...(isNear(p.node.start) ? { near: true } : {}) });
-    },
-  } as any);
+      out.push({ from: '字面量（' + bytes.length + ' 个字节的数组）', bytes, at: n.start, script, ...(isNear(n.start) ? { near: true } : {}) });
+    }
+  });
   return out;
 }
 
@@ -435,18 +437,16 @@ export function numberLiterals(ast: File, near: { start: number; end: number }[]
     if (v === null || !Number.isSafeInteger(v) || Math.abs(v) < 1000 || Math.abs(v) >= 1e16) return;
     found.push({ text: String(Math.abs(v)), at });
   };
-  // 只看节点和上一层节点的类型，不看作用域：noScope
-  traverse(ast, {
-    noScope: true,
-    NumericLiteral(p: NodePath<t.NumericLiteral>) { if (p.node.start != null && isNear(p.node.start)) keep(p.node.value, p.node.start); },
-    BinaryExpression(p: NodePath<t.BinaryExpression>) {
-      if (p.node.start == null || !isNear(p.node.start)) return;
+  walkUp(ast, (n, up) => {
+    if (n.start == null) return;
+    if (n.type === 'NumericLiteral') { if (isNear(n.start)) keep((n as t.NumericLiteral).value, n.start); }
+    else if (n.type === 'BinaryExpression') {
+      if (!isNear(n.start)) return;
       // 外面那层也算得出来的：这一层只是一部分（A + B + C 里的 A + B），不收
-      const up = p.parentPath;
-      if (up && (up.isBinaryExpression() || up.isUnaryExpression() || up.isParenthesizedExpression()) && fold(up.node) !== null) return;
-      keep(fold(p.node), p.node.start);
-    },
-  } as any);
+      if (up && (t.isBinaryExpression(up) || t.isUnaryExpression(up) || t.isParenthesizedExpression(up)) && fold(up) !== null) return;
+      keep(fold(n), n.start);
+    }
+  });
   const dist = (at: number): number => Math.min(Infinity, ...offsets.map((o) => Math.abs(o - at)));
   const out: string[] = [];
   for (const x of found.sort((a, b) => dist(a.at) - dist(b.at))) { if (!out.includes(x.text)) out.push(x.text); if (out.length >= max) break; }

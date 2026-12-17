@@ -13,7 +13,7 @@
  * 规则 B 在全站只命中 3 个，正好是签名模块里的两个异或函数和一个 FNV 散列。
  */
 import type { File } from '@babel/types';
-import { traverse } from './transforms/_common.js';
+import { traverseLight } from './quick-walk.js';
 import { fnName } from './crypto-detect.js';
 
 export interface ShapeCandidate {
@@ -142,7 +142,7 @@ export function shapeCandidates(ast: File, max = SHAPE_PER_SCRIPT): ShapeCandida
   const out: (ShapeCandidate & { size: number })[] = [];
   const stack: Tally[] = [];
   const top = (): Tally | undefined => stack[stack.length - 1];
-  traverse(ast as any, {
+  traverseLight(ast, {
     Function: {
       enter(p: any) {
         const f = p.node;

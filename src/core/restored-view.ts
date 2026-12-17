@@ -33,6 +33,7 @@ import { computeScriptHash } from './hash-utils.js';
 import { parseCode } from './parser.js';
 import { generateCodeWithLineOrigins } from './generator.js';
 import { traverse, generate, t } from './transforms/_common.js';
+import { freshScopes, trackScopes, walk, traverseWhere } from './quick-walk.js';
 import {
   unflattenFixedDispatchers,
   type DispatchUnflattenRecord,
@@ -45,6 +46,7 @@ import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded
 import { inlinePureDecoders, newPureDecodeState } from './transforms/pure-decoders.js';
 import { unwrapValueSequences, unwrapSafeCallees, shortText, type ValueSequenceRecord } from './transforms/value-sequence.js';
 import type { File } from '@babel/types';
+import type { NodePath, TraverseOptions } from '@babel/traverse';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
 import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
@@ -289,6 +291,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 2. 可证明的静态变换（在派生源码的 AST 上；节点的 start/end 是派生源码偏移）
   const ast = parseCode(derived);
+  const scopes = trackScopes(ast);
   // 运行时替换写进派生源码的字面量（区间正好是一处替换）：初值是它的局部变量，读取处也能换成值（decoded-locals.ts）
   const verifiedSpans = new Set<string>();
   splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ':' + (dStarts[i] + a.replaced.length)));
@@ -307,6 +310,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     raws.push(raw);
     unwrapped.push({ raw, node: a.node });
   };
+  // 每一步改了树都记进 raws 或 changes：记的条数变了，作用域要重新建（quick-walk.ts 的 trackScopes）
+  // 只把字面量换成字面量、o["k"] 写成 o.k 的（sameNames），变量的声明和引用一处没动，不用重新建
+  let noted = raws.length + changes.length;
+  const stepDone = (sameNames = false): void => { const n = raws.length + changes.length; if (n !== noted) { noted = n; if (!sameNames) scopes.changed(); } };
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
@@ -314,11 +321,13 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
       if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
     }
+    stepDone();
     // 2026-12-06 同花顺 chameleon：只读数组表的读取换成读出的项（t[140] → "open"，t[32] → window）。
     // 放在 staticMembers 之前：window["currentScript"] 同一轮就写成 window.currentScript
     for (const a of inlineArrayConstants(ast)) {
       raws.push({ rule: 'array-constant', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
     }
+    stepDone();
     // 2026-12-06 同花顺 chameleon（d2 转来）：初值是运行时替换出的值、此后从不重新赋值的局部变量（var o = "all"），
     // 一定在赋值之后执行的读取换成这个值。放在 foldLiterals 之前：Wn[o + "ow"] 同一轮就折成 Wn.allow
     if (verifiedSpans.size) {
@@ -326,8 +335,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         raws.push({ rule: 'decoded-local', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.name, replaced: a.replaced });
       }
     }
+    stepDone();
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
+    stepDone(true);
     // 只读对象：放在 staticMembers 之后（O["k"] 已是 O.k）、调度展开之前（O.k.split 变成字面量 split 后同一轮即可展开）
     const objects = inlineReadOnlyObjects(ast);
     for (const a of objects.applied) {
@@ -341,9 +352,12 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     // 放在成员还原之后：看到的是解码后的属性名（(0, i[Jt]) → (0, i.open) → i.open）
     for (const a of unwrapValueSequences(ast)) unwrap(a);
+    stepDone();
     radixNumbers(ast, raws);
+    stepDone(true);
     plainStrings(ast);
     constantBranches(ast, raws);
+    stepDone();
     const dispatches = unflattenFixedDispatchers(ast);
     for (const record of dispatches.applied) {
       const { loop, line, column } = originalLoop(record.loop);
@@ -364,18 +378,22 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     // A later pass can prove a previously rejected loop; report only the final pass.
     dispatchRejections = dispatches.rejected;
+    stepDone();
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   removeUnusedAliases(ast, raws);
+  stepDone();
   // 2026-12-02（DeepSeek 复核 weiling）：解码调用全部换成值以后，只剩互相引用的字符串数组、解码函数与旋转代码一起删（dead-decoder.ts）
   for (const d of removeDeadDecoders(ast)) {
     for (const x of d.removed) raws.push({ rule: 'dead-decoder', start: x.start, end: x.end, inexact: false, derivedText: d.names.join('、'), replaced: x.text + (d.global ? '（在脚本顶层：页面上别的脚本若按名字调用它，以原文为准）' : '') });
   }
+  stepDone();
   guardDirectivePrologues(ast);
 
   // 3. eval("…") 字符串里的代码：在 eval 后面加注释显示，能证明的解码调用换成已验证的值（eval 本身不动）
-  const orig = getScriptAst(script).ast;
+  // 源码里没有 eval( 的（也没有用 \u 写的 e、v、a、l）不用再解析一遍原文
+  const orig = /\beval\b\s*(?:\(|\/[/*])|\\u(?:\{0*(?:65|76|61|6c)\}|00(?:65|76|61|6c))/i.test(source) ? getScriptAst(script).ast : null;
   if (orig) {
     const notes = annotateEvalStrings(orig as any, own.candidates, opts.evalEvidence ?? []);
     attachEvalAnnotations(ast as any, notes);
@@ -421,6 +439,12 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const names = [...(it.name ? [it.name] : []), ...it.facts.flatMap((x) => [...x.matchAll(/(?:字段|请求头|参数) ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]))];
     if (names.length) evidenceNamesAt.set(it.declStart, names);
   }
+  /** 声明在原文这些位置上的变量名：只进声明它们的那几个作用域 */
+  const declaredAt = (has: (offset: number) => boolean) => (n: any): boolean => {
+    if (n.type !== 'Identifier' || typeof n.start !== 'number') return false;
+    const o = mapStart(n.start);
+    return o.exact && has(o.offset);
+  };
   /** 刚换成值的位置：替换完之后从这里往外折叠常量（substitute-fold.ts） */
   const replacedLiterals: any[] = [];
   const foldReplaced = () => {
@@ -443,7 +467,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const want = new Map<number, { value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }>();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
     if (want.size) {
-      traverse(ast as any, {
+      traverseWhere(ast, declaredAt((o) => want.has(o)), {
         Scope(q: any) {
           for (const b of Object.values(q.scope.bindings) as any[]) {
             const st = b.identifier.start;
@@ -522,7 +546,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const appliedG = new Map<string, number>();
     if (want.size) {
       const cache = new WeakMap<t.Node, boolean>();
-      traverse(ast as any, {
+      traverseWhere(ast, (n) => n.type === 'Identifier' && want.has(n.name), {
         Identifier(p: any) {
           const g = want.get(p.node.name);
           if (!g || typeof p.node.start !== 'number' || !readsFreeGlobal(p, cache)) return;
@@ -567,13 +591,16 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-12-06 同花顺 chameleon：定值、页面全局变量换成值并折叠以后才出现的 obj["名字"]（Wn[o + In] → Wn["allow"]，
   // In 是断点时读到的定值）：静态化简那几轮已经过去了，这里再写成 obj.名字。没有代入过值就不用再走一遍
   if (locSpans.length) staticMembers(ast, raws);
+  if (opts.fixedValues?.length || opts.fixedGlobals?.length) scopes.changed();
+  stepDone();
   for (const a of unwrapSafeCallees(ast)) unwrap(a);
+  stepDone();
   // (0, i[Jt])：Jt 的值是断点时读到、刚刚才代入的，报告里写 i.open 而不是 i[Jt]
   if (locSpans.length) for (const u of unwrapped) u.raw.replaced = shortText(u.node);
 
   // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）
   const fixedBindings: RestoredView['fixedBindings'] = [];
-  traverse(ast as any, {
+  traverseWhere(ast, hasOwnScope, {
     Scope(q: any) {
       for (const b of Object.values(q.scope.bindings) as any[]) {
         const st = b.identifier.start;
@@ -591,16 +618,14 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 3b. Phase 6：分支条件的还原写法（在语义改名之前取，名字还是原名）
   const conditionTexts: Record<string, string> = {};
-  traverse(ast as any, {
-    'IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase'(q: any) {
-      const n = q.node;
+  walk(ast, (n: any) => {
+      if (n.type !== 'IfStatement' && n.type !== 'ConditionalExpression' && n.type !== 'LogicalExpression' && n.type !== 'SwitchStatement' && n.type !== 'SwitchCase') return;
       const part = t.isIfStatement(n) || t.isConditionalExpression(n) ? n.test : t.isLogicalExpression(n) ? n.left : t.isSwitchStatement(n) ? n.discriminant : n.test;
       if (!part || n.start == null || n.end == null) return;
       const s0 = mapStart(n.start);
       if (!s0.exact) return;
       conditionTexts[n.type + ':' + s0.offset + ':' + mapEnd(n.end)] = generate(part as any, { compact: true }).code;
-    },
-  } as any);
+  });
 
   // 3c. 2026-12-04 路线第 6 项：JSVMP 解释器。在改名之前认（运行时写法用页面里的原名），说明在改名之后按显示名写
   let vmRaw: ReturnType<typeof detectInterpreters> = [];
@@ -635,6 +660,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const keysByDecl = new Map<number, Set<string>>();
     for (const f of opts.observedFields ?? []) { let k = keysByDecl.get(f.declStart); if (!k) { k = new Set(); keysByDecl.set(f.declStart, k); } k.add(f.field); }
     const observedKeys = keysByDecl.size ? (ds: number) => { const o = mapStart(ds); return o.exact ? keysByDecl.get(o.offset) : undefined; } : undefined;
+    if (semanticRecords.some((r) => r.renamedTo)) scopes.changed();
     for (const r of applyReadableNames(ast as any, { observedKeys })) {
       const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
       if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
@@ -728,7 +754,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const applied: { declStart: number; name: string; field: string; value: string; kind: ObservedField['kind']; count: number; pauses: number }[] = [];
     const skipped: { declStart: number; name: string; field: string; reason: string }[] = [];
     const notes = new Map<any, string[]>();
-    traverse(ast as any, {
+    traverseWhere(ast, declaredAt((o) => byDecl.has(o)), {
       Scope(q: any) {
         for (const b of Object.values(q.scope.bindings) as any[]) {
           const st = b.identifier.start;
@@ -817,11 +843,17 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   // 2026-12-02 路线第 3 项：加密算法的魔数（Skill：crypto-patterns.md「Modified standard algorithms」）——标准的、改过的、只找到一部分的，都在那一行末尾说明
-  const nodeAt = new Map<number, t.Node>();
-  t.traverseFast(ast as any, (n: any) => { if (typeof n.start === 'number' && (t.isNumericLiteral(n) || t.isUnaryExpression(n) || t.isArrayExpression(n) || t.isStringLiteral(n) || t.isIdentifier(n) || t.isMemberExpression(n)) && !nodeAt.has(n.start)) nodeAt.set(n.start, n); });
+  let anchors: Map<number, t.Node> | null = null;
+  const nodeAt = (at: number): t.Node | undefined => {
+    if (!anchors) {
+      const m = anchors = new Map<number, t.Node>();
+      walk(ast, (n: any) => { if (typeof n.start === 'number' && (t.isNumericLiteral(n) || t.isUnaryExpression(n) || t.isArrayExpression(n) || t.isStringLiteral(n) || t.isIdentifier(n) || t.isMemberExpression(n)) && !m.has(n.start)) m.set(n.start, n); });
+    }
+    return anchors.get(at);
+  };
   for (const f of detectCryptoConstants(ast as any)) {
     const text = findingNote(f);
-    const node = nodeAt.get(f.anchor);
+    const node = nodeAt(f.anchor);
     if (node) addLineNote(node, lineNotes, text);
     const o = mapStart(f.anchor);
     const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
@@ -876,7 +908,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     if (c.fn && !fn) continue;
     hashCands.push({ label: c.label, algo: c.algo, at: o.offset, fn, expression: c.expression });
     const v = (opts.cryptoVectors ?? []).find((x) => x.at === o.offset && x.label === c.label);
-    const node = nodeAt.get(c.at);
+    const node = nodeAt(c.at);
     if (!v || !node) continue;
     const call = c.label + '("abc")';
     const text = v.result === 'standard' ? '页面里核对：' + call + ' 与标准 ' + c.algo + ' 相同（' + STANDARD_VECTORS[c.algo].slice(0, 12) + '…），可以用标准库'
@@ -975,6 +1007,8 @@ function toLineCol(starts: number[], offset: number): { line: number; column: nu
   return { line: lo + 1, column: offset - starts[lo] };
 }
 
+/** 可能有自己的作用域的节点（Babel 的 Scope：Scopable，和作形参、catch 参数的解构） */
+const hasOwnScope = (n: any): boolean => t.isScopable(n) || t.isPattern(n);
 const compactCode = (node: t.Node) => generate(node as any, { compact: true }).code;
 
 /** 在替换前记下节点（或最近有位置的祖先）的派生源码区间 */
@@ -990,12 +1024,13 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
   // 2026-11-30 nhsa（3.4 MB，几千条别名声明）：原来每条声明都把所在函数整个扫一遍找 eval / with（最外层的 webpack 函数几乎是整个应用，近似平方级），
   // 链式别名还要整份重新遍历、重建作用域，最多 10 轮，这一步就要 8 秒。现在只遍历一次：顺带按函数栈标出含 eval / with 的函数；
   // 链式别名用工作队列：删掉 var X = Y 之后把 Y 的绑定引用数减一，减到 0 且 Y 也是可删的别名就接着删。删除条件不变
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
   const dynamicFns = new Set<t.Node>();
   const fnStack: t.Node[] = [];
   const markDynamic = (): void => { for (const f of fnStack) dynamicFns.add(f); };
   const candidates: any[] = [];
-  traverse(ast as any, {
+  const alias = (n: any): boolean => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && (n.init == null || n.init.type === 'Identifier');
+  traverseWhere(ast, (n) => alias(n) || n.type === 'WithStatement' || isDirectEvalCall(n), {
     Function: {
       enter(path: any) { fnStack.push(path.node); },
       exit() { fnStack.pop(); },
@@ -1092,7 +1127,11 @@ function literalNode(value: unknown): t.Expression | null {
 
 /** 二元表达式折叠；! 作用于字面量、空数组、空对象时化为布尔值 */
 function foldLiterals(ast: File, out: RawChange[]): void {
-  traverse(ast, {
+  const empty = (n: t.Node): boolean => (n.type === 'ArrayExpression' && n.elements.length === 0) || (n.type === 'ObjectExpression' && n.properties.length === 0);
+  const foldable = (n: any): boolean => n.type === 'BinaryExpression' ? literalOnly(n)
+    : n.type === 'UnaryExpression' && n.operator === '!' && (empty(n.argument) || literalOnly(n.argument) || (n.argument.type === 'UnaryExpression' && empty(n.argument.argument)));
+  const visitor: TraverseOptions = {
+    noScope: true,
     BinaryExpression(path) {
       const v = evalLiteral(path);
       if (!v.ok) return;
@@ -1115,7 +1154,8 @@ function foldLiterals(ast: File, out: RawChange[]): void {
       path.replaceWith(next);
       path.skip();
     },
-  });
+  };
+  traverseWhere(ast, foldable, visitor);
 }
 
 const VALID_IDENT = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
@@ -1135,13 +1175,13 @@ function headerKeysAsStrings(ast: File): void {
     t.isIdentifier(o, { name: 'headers' })
     || (t.isMemberExpression(o) && ((!o.computed && t.isIdentifier(o.property, { name: 'headers' })) || (o.computed && t.isStringLiteral(o.property, { value: 'headers' }))));
   const callees = new Set<t.Node>();
-  t.traverseFast(ast.program, (n: any) => { if (n.type === 'CallExpression' || n.type === 'NewExpression' || n.type === 'OptionalCallExpression') callees.add(n.callee); });
+  walk(ast.program, (n: any) => { if (n.type === 'CallExpression' || n.type === 'NewExpression' || n.type === 'OptionalCallExpression') callees.add(n.callee); });
   const asString = (id: t.Identifier): t.StringLiteral => {
     const s = t.stringLiteral(id.name);
     s.start = id.start; s.end = id.end; s.loc = id.loc;
     return s;
   };
-  t.traverseFast(ast.program, (n: any) => {
+  walk(ast.program, (n: any) => {
     if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && !n.computed && t.isIdentifier(n.property) && !callees.has(n) && isHeaders(n.object)) {
       n.property = asString(n.property);
       n.computed = true;
@@ -1157,10 +1197,12 @@ function headerKeysAsStrings(ast: File): void {
 
 /** obj["a"] → obj.a（对合法标识符完全等价） */
 function staticMembers(ast: File, out: RawChange[]): void {
-  traverse(ast, {
-    MemberExpression(path) {
+  const plain = (n: t.MemberExpression): boolean => n.computed && t.isStringLiteral(n.property) && VALID_IDENT.test(n.property.value) && !RESERVED.has(n.property.value);
+  traverseWhere(ast, (n) => n.type === 'MemberExpression' && plain(n), {
+    noScope: true,
+    MemberExpression(path: NodePath<t.MemberExpression>) {
       const prop = path.node.property;
-      if (!path.node.computed || !t.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
+      if (!plain(path.node) || !t.isStringLiteral(prop)) return;
       const next = t.memberExpression(path.node.object, t.identifier(prop.value), false);
       record(path, 'static-member', compactCode(next), out);
       path.node.computed = false;
@@ -1175,7 +1217,7 @@ function staticMembers(ast: File, out: RawChange[]): void {
  * 与 0x 数字改十进制同理；值里有控制字符、不可见字符时保留原写法。只改写法不改值，不进转换报告（几千个数组元素会淹没报告）
  */
 function plainStrings(ast: File): void {
-  t.traverseFast(ast.program, (n: any) => {
+  walk(ast.program, (n: any) => {
     if (n.type !== 'StringLiteral') return;
     const raw = n.extra?.raw;
     if (!raw || !/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\})/.test(raw)) return;
@@ -1185,10 +1227,11 @@ function plainStrings(ast: File): void {
 }
 
 function radixNumbers(ast: File, out: RawChange[]): void {
-  traverse(ast, {
-    NumericLiteral(path) {
-      const raw = (path.node as any).extra?.raw;
-      if (!raw || !/^0[xXoObB]/.test(raw)) return;
+  const radix = (n: any): boolean => { const raw = n.extra?.raw; return !!raw && /^0[xXoObB]/.test(raw); };
+  traverseWhere(ast, (n) => n.type === 'NumericLiteral' && radix(n), {
+    noScope: true,
+    NumericLiteral(path: NodePath<t.NumericLiteral>) {
+      if (!radix(path.node)) return;
       record(path, 'hex-number', String(path.node.value), out);
       delete (path.node as any).extra;
     },
@@ -1208,7 +1251,7 @@ function guardDirectivePrologues(ast: File): void {
     }
   };
   guard(ast.program.body);
-  t.traverseFast(ast.program, (n) => {
+  walk(ast.program, (n) => {
     if (t.isFunction(n) && t.isBlockStatement(n.body)) guard(n.body.body);
   });
 }
@@ -1247,8 +1290,11 @@ function needsValueWrap(path: any, kept: t.Expression, withPresent: boolean): bo
 
 function constantBranches(ast: File, out: RawChange[]): void {
   let withPresent = false;
-  t.traverseFast(ast.program, (n) => { if (t.isWithStatement(n)) withPresent = true; });
-  traverse(ast, {
+  const fixedTest = (n: any): boolean => {
+    if (n.type === 'WithStatement') withPresent = true;
+    return (n.type === 'IfStatement' || n.type === 'ConditionalExpression' || n.type === 'WhileStatement') && literalOnly(n.test);
+  };
+  const visitor: TraverseOptions = {
     IfStatement(path) {
       const truth = literalTruth(path.get('test'));
       if (truth === undefined) return;
@@ -1275,7 +1321,8 @@ function constantBranches(ast: File, out: RawChange[]): void {
       record(path, 'constant-branch', '（删除）', out);
       path.remove();
     },
-  });
+  };
+  traverseWhere(ast, fixedTest, visitor);
 }
 
 /**

@@ -15,6 +15,7 @@ import type { NodePath, Binding } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
 import { constantArgument, decoderReady, pureDecoderOf } from '../pure-decoder.js';
 import { RunOrder, singleWrite, sub, subs } from '../run-order.js';
+import { freshScopes, someNode, traverseWhere, walk } from '../quick-walk.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
 export interface PureDecodeRecord {
@@ -42,22 +43,64 @@ function argumentOf(p: NodePath): { v: string | number | boolean; effect?: t.Ass
   return constantArgument(p);
 }
 
-/** 有没有实参都写死的普通调用（不建路径扫一遍） */
-function hasCandidate(ast: File): boolean {
-  let found = false;
-  const fixed = (a: t.Node): boolean => t.isLiteral(a) || t.isUnaryExpression(a) || t.isBinaryExpression(a) || t.isAssignmentExpression(a) || t.isParenthesizedExpression(a);
-  t.traverseFast(ast.program, (n) => { if (!found && t.isCallExpression(n) && t.isIdentifier(n.callee) && n.arguments.length && n.arguments.every(fixed)) found = true; });
-  return found;
+const fixed = (a: t.Node): boolean => t.isLiteral(a) || t.isUnaryExpression(a) || t.isBinaryExpression(a) || t.isAssignmentExpression(a) || t.isParenthesizedExpression(a);
+/** 实参都写死的普通调用：被调用的名字 */
+const fixedCall = (n: any): string | null => (n.type === 'CallExpression' && t.isIdentifier(n.callee) && n.arguments.length && n.arguments.every(fixed) ? n.callee.name : null);
+const bare = (n: t.Node | null | undefined): t.Node | null | undefined => (t.isParenthesizedExpression(n) ? bare(n.expression) : n);
+const READS_TEXT = new Set(['fromCharCode', 'charAt', 'charCodeAt', 'codePointAt']);
+/**
+ * 可能是纯的解码函数（或者造它的函数）：查过表（X[i]、fromCharCode、charAt），没有一看就不纯的写法（../pure-decoder.ts 的 provenPure）。
+ * webpack 的 n(123) 到处都是，n 是模块函数的形参、或者那个带缓存的 require：不为它们建作用域
+ */
+function mayDecode(fn: t.Node | null | undefined): boolean {
+  const n = bare(fn);
+  if (!t.isFunction(n) || n.async || n.generator) return false;
+  let reads = false;
+  const impure = someNode(n, (x) => {
+    switch (x.type) {
+      case 'ThisExpression': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'NewExpression': case 'TaggedTemplateExpression': case 'ClassExpression': case 'ClassDeclaration':
+      case 'WithStatement': case 'TryStatement': case 'ThrowStatement': case 'ForInStatement': case 'Import': case 'MetaProperty': case 'DebuggerStatement': case 'ObjectMethod': return true;
+      case 'UnaryExpression': return x.operator === 'delete';
+      case 'MemberExpression': if (x.computed || READS_TEXT.has(x.property.name)) reads = true; return false;
+      default: return false;
+    }
+  });
+  return !impure && reads;
 }
+/** 一个名字的值：解码函数，或者「造函数的函数」立即调用的结果 */
+const mayBeDecoder = (value: t.Node | null | undefined): boolean => { const v = bare(value); return mayDecode(t.isCallExpression(v) ? v.callee : v); };
+
+/** 实参都写死的调用里，哪些名字有可能是解码函数（不看作用域，同名的都算；不建路径） */
+function candidateNames(ast: File): Set<string> {
+  const called = new Set<string>(), out = new Set<string>();
+  walk(ast.program, (n) => { const name = fixedCall(n); if (name) called.add(name); });
+  if (!called.size) return out;
+  const add = (id: t.Node | null | undefined, value: () => boolean): void => { if (t.isIdentifier(id) && called.has(id.name) && !out.has(id.name) && value()) out.add(id.name); };
+  walk(ast.program, (n) => {
+    if (n.type === 'FunctionDeclaration') add(n.id, () => mayDecode(n));
+    else if (n.type === 'VariableDeclarator') add(n.id, () => mayBeDecoder(n.init));
+    else if (n.type === 'AssignmentExpression') add(n.left, () => mayBeDecoder(n.right));
+    else if (n.type === 'CallExpression') {
+      // 只调用一次的函数的形参：值是对应的实参（f.call(this, …) 差一个）
+      const c = bare(n.callee), f = t.isFunction(c) ? c : t.isMemberExpression(c) ? bare(c.object) : null;
+      if (t.isFunction(f)) f.params.forEach((p, i) => add(p, () => mayBeDecoder(n.arguments[f === c ? i : i + 1])));
+    }
+  });
+  return out;
+}
+/** 有没有实参都写死的普通调用 */
+const hasCandidate = (ast: File): boolean => someNode(ast.program, (n) => fixedCall(n) !== null);
 
 const isCallee = (p: NodePath): boolean => (t.isCallExpression(p.parent) || t.isOptionalCallExpression(p.parent) || t.isNewExpression(p.parent)) && p.parent.callee === p.node
   || (t.isTaggedTemplateExpression(p.parent) && p.parent.tag === p.node);
 
 function decodeCalls(ast: File, scopes: Set<t.Node>, out: PureDecodeRecord[]): void {
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
+  const names = candidateNames(ast);
+  if (!names.size) return;
   const calls = new Map<Binding, NodePath<t.CallExpression>[]>();
-  traverse(ast, {
-    CallExpression(p) {
+  traverseWhere(ast, (n) => n.type === 'CallExpression' && t.isIdentifier(n.callee) && names.has(n.callee.name), {
+    CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
       if (!t.isIdentifier(c) || !p.node.arguments.length || isCallee(p)) return;
       const b = p.scope.getBinding(c.name);

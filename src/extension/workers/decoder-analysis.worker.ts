@@ -45,6 +45,7 @@ import { getScriptAst, validateCaptures, type ValidationScript } from '../../cor
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import { dryKeysByScript } from '../../core/view-key.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
+import { chunkStates } from '../devtools/highlight.js';
 import { runLocalJob, type LocalJob } from '../../core/local-analysis.js';
 import { parseCode } from '../../core/parser.js';
 import { freeGlobalReads } from '../../core/page-globals.js';
@@ -85,7 +86,7 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
     }
     if (req.op === 'restore-view') {
       buildRestoredViewFromParams(req.params).then(
-        (view) => { (self as any).postMessage({ id, ok: true, result: view } as AnalysisResponse); },
+        (view) => { (self as any).postMessage({ id, ok: true, result: { ...view, hl: chunkStates(view.code) } } as AnalysisResponse); },
         (err: any) => { (self as any).postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) } as AnalysisResponse); },
       );
       return;

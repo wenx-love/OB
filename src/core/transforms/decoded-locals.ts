@@ -20,7 +20,8 @@
 import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
-import { traverse, generate } from './_common.js';
+import { generate } from './_common.js';
+import { freshScopes, traverseWhere } from '../quick-walk.js';
 import { evalMayWrite } from '../api-roles.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
@@ -81,14 +82,11 @@ const isValueLiteral = (n: t.Node | null | undefined): n is t.StringLiteral | t.
  * 原地修改语法树；每次都重新建立作用域信息
  */
 export function inlineDecodedLocals(ast: File, isDecoded: (n: t.Node) => boolean): DecodedLocalRecord[] {
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
   const out: DecodedLocalRecord[] = [];
   const decls: NodePath<t.VariableDeclarator>[] = [];
-  traverse(ast, {
-    VariableDeclarator(p: NodePath<t.VariableDeclarator>) {
-      if (t.isIdentifier(p.node.id) && isValueLiteral(p.node.init) && isDecoded(p.node.init)) decls.push(p);
-    },
-  } as any);
+  const decoded = (n: any): boolean => n.type === 'VariableDeclarator' && t.isIdentifier(n.id) && isValueLiteral(n.init) && isDecoded(n.init);
+  traverseWhere(ast, decoded, { VariableDeclarator(p: NodePath<t.VariableDeclarator>) { if (decoded(p.node)) decls.push(p); } });
   for (const p of decls) {
     const id = p.node.id as t.Identifier;
     const init = p.node.init as t.StringLiteral | t.NumericLiteral | t.BooleanLiteral;

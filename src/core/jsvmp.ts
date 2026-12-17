@@ -16,6 +16,7 @@
 import * as t from '@babel/types';
 import type { NodePath, Scope, Binding } from '@babel/traverse';
 import { traverse, generate } from './transforms/_common.js';
+import { someNode, traverseWhere, walk as walkNodes } from './quick-walk.js';
 
 // 2026-12-07 用户（只修会误导结论的标签）：operand = 读操作数。双流解释器（瑞数 RS6）经同层取值函数读操作数的分支
 // 原来归成「调用（_$gZ）」，取值调用不是分支真正做的事，见 classify
@@ -1072,13 +1073,15 @@ function looksLikeFlatteningOrder(read: ProgramRead, at: NodePath): boolean {
   return false;
 }
 
+const countedLoop = (n: any): boolean => n.type === 'WhileStatement' || n.type === 'ForStatement' || n.type === 'DoWhileStatement';
+
 /**
  * 不建路径的快速预查（几 MB 的脚本完整遍历要一秒左右，还原视图每次生成都要跑）：有没有可能是解释器的循环——
  * 循环体里直接有 10 个 case 以上的 switch、两层以上对同一个变量比较数字的 if、或者调用「10 个以上函数组成的数组 / 对象字面量」里的成员
  */
 function mightHaveInterpreter(ast: t.File): boolean {
   const tables = new Set<string>();
-  t.traverseFast(ast as any, (n: any) => {
+  walkNodes(ast, (n: any) => {
     if (!t.isVariableDeclarator(n) || !t.isIdentifier(n.id)) return;
     const init = n.init;
     const fns = t.isArrayExpression(init) ? init.elements.filter((e) => t.isFunction(e) || t.isIdentifier(e)).length
@@ -1111,25 +1114,24 @@ function mightHaveInterpreter(ast: t.File): boolean {
     walk(s);
     return hit;
   };
-  let found = false;
-  t.traverseFast(ast as any, (n: any) => {
-    if (found || !t.isLoop(n) || t.isForInStatement(n) || t.isForOfStatement(n)) return;
+  return someNode(ast, (n: any) => {
+    if (!countedLoop(n)) return false;
     for (const s of tops(n.body, [])) {
       // 字符串 case 是控制流平坦化，不算
       // 生成器状态机的 switch (ctx.prev = ctx.next) 也不算：取指不会是赋值
-      if (t.isSwitchStatement(s) && s.cases.length >= 10 && !t.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => t.isNumericLiteral(c.test) || t.isUnaryExpression(c.test)).length * 2 > s.cases.length) { found = true; return; }
-      if (t.isIfStatement(s)) { const v = cmpVar(s); if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) { found = true; return; } }
-      if (tables.size && callsTable(s)) { found = true; return; }
+      if (t.isSwitchStatement(s) && s.cases.length >= 10 && !t.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => t.isNumericLiteral(c.test) || t.isUnaryExpression(c.test)).length * 2 > s.cases.length) return true;
+      if (t.isIfStatement(s)) { const v = cmpVar(s); if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) return true; }
+      if (tables.size && callsTable(s)) return true;
     }
+    return false;
   });
-  return found;
 }
 
 export function detectInterpreters(ast: t.File): VmInterpreter[] {
   const out: VmInterpreter[] = [];
   if (!mightHaveInterpreter(ast)) return out;
   const seenFetch = new Set<t.Node>();
-  traverse(ast as any, {
+  traverseWhere(ast, countedLoop, {
     Loop(lp: NodePath<t.Loop>) {
       if (lp.isForInStatement() || lp.isForOfStatement()) return;
       const loop = lp.node;

@@ -14,7 +14,8 @@ import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
-import { arrayTableReads, itemMayYield, type TableValue } from '../array-tables.js';
+import { arrayTableReads, itemMayYield, reflectiveIn, type TableValue } from '../array-tables.js';
+import { freshScopes, someNode } from '../quick-walk.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
 export interface ArrayConstantRecord {
@@ -56,12 +57,8 @@ function valueNode(v: TableValue, scope: NodePath['scope']): t.Expression | null
  * 把对象里的方法展开成立即调用、把 n[o] 变成 n[5]（2026-12-06 7c 审查 da4f8a6）
  */
 function hasCandidate(ast: File): boolean {
-  let found = false;
-  t.traverseFast(ast.program, (n) => {
-    if (found || !t.isCallExpression(n) || !(t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee))) return;
-    found = n.arguments.some((a) => t.isArrayExpression(a) && a.elements.some(itemMayYield));
-  });
-  return found;
+  return someNode(ast.program, (n) => n.type === 'CallExpression' && (t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee))
+    && (n as t.CallExpression).arguments.some((a) => t.isArrayExpression(a) && a.elements.some(itemMayYield)));
 }
 
 /**
@@ -69,8 +66,8 @@ function hasCandidate(ast: File): boolean {
  * 清遍历缓存会让同一轮后面的变换重新建作用域（大脚本要几百毫秒）：这一轮没有这种写法时不清、不证明
  */
 export function inlineArrayConstants(ast: File): ArrayConstantRecord[] {
-  if (!hasCandidate(ast)) return [];
-  (traverse as any).cache?.clear?.();
+  if (!hasCandidate(ast) || reflectiveIn(ast.program)) return [];
+  freshScopes(ast);
   let program: NodePath<t.Program> | null = null;
   traverse(ast, { Program(p) { program = p; p.stop(); } });
   if (!program) return [];

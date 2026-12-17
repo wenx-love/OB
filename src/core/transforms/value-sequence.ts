@@ -23,6 +23,7 @@ import { traverse, generate } from './_common.js';
 import type { SourceRange } from './control-flow-recovery.js';
 import { Definitions, ignoresThis } from '../callee-definition.js';
 import { strip, subs } from '../run-order.js';
+import { freshScopes, someNode } from '../quick-walk.js';
 
 export interface ValueSequenceRecord {
   /** 被换掉的 (0, x) 在输入源码中的区间（不含外面的括号） */
@@ -45,15 +46,13 @@ function needsValue(parent: t.Node, key: unknown): boolean {
 
 /** 有没有可以去掉的：先不建路径扫一遍。打包过的脚本里 (0, r.x)(…) 有几千处，几乎都是调用，不必每一轮都完整遍历 */
 function hasCandidate(ast: File): boolean {
-  let found = false;
-  t.traverseFast(ast.program, (n) => {
-    if (found) return;
-    for (const key of t.VISITOR_KEYS[n.type] ?? []) {
-      const child = (n as any)[key];
-      if (Array.isArray(child) ? child.some(isZeroPair) : isZeroPair(child) && !needsValue(n, key)) { found = true; return; }
+  return someNode(ast.program, (n) => {
+    for (const key of t.VISITOR_KEYS[n.type]) {
+      const child = n[key];
+      if (Array.isArray(child) ? child.some(isZeroPair) : isZeroPair(child) && !needsValue(n, key)) return true;
     }
+    return false;
   });
-  return found;
 }
 
 function insideWith(path: NodePath): boolean {
@@ -109,10 +108,8 @@ export function unwrapSafeCallees(ast: File): ValueSequenceRecord[] {
     const c = n && bare(n);
     return isZeroPair(c) && (t.isMemberExpression(bare(c.expressions[1])) || t.isIdentifier(bare(c.expressions[1]))) ? bare(c.expressions[1]) as t.Expression : null;
   };
-  let any = false;
-  t.traverseFast(ast.program, (n) => { if (!any && t.isCallExpression(n) && target(n.callee)) any = true; });
-  if (!any) return out;
-  (traverse as any).cache?.clear?.();
+  if (!someNode(ast.program, (n) => n.type === 'CallExpression' && !!target(n.callee))) return out;
+  freshScopes(ast);
   const todo: NodePath[] = [], defs = new Definitions(), known = new Map<t.Node, boolean>();
   traverse(ast, {
     CallExpression(p) {

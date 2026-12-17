@@ -40,6 +40,7 @@ import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import { traverse, generate, rec, type TransformRecord } from './_common.js';
+import { freshScopes, traverseWhere } from '../quick-walk.js';
 
 /** 节点在输入源码中的偏移区间；节点由前一步生成、没有位置时为 null */
 export interface SourceRange {
@@ -423,13 +424,22 @@ function apply(plan: Plan): DispatchUnflattenRecord {
   return record;
 }
 
+/** 只把「switch (A[I±±])」当作调度循环；其它循环不报告 */
+function dispatchOf(loop: t.WhileStatement | t.ForStatement): { sw: t.SwitchStatement; disc: t.MemberExpression } | null {
+  if (!t.isBlockStatement(loop.body)) return null;
+  const sw = loop.body.body.find((s): s is t.SwitchStatement => t.isSwitchStatement(s));
+  const disc = sw?.discriminant;
+  if (!sw || !t.isMemberExpression(disc) || !disc.computed || !t.isIdentifier(disc.object) || !t.isUpdateExpression(disc.property)) return null;
+  return { sw, disc };
+}
+
 /**
  * 展开 AST 里所有能证明等价的固定调度 while/switch（原地修改）。
  * 内层先于外层处理；已展开的语句保留原节点（含原文 start / end）。
  */
 export function unflattenFixedDispatchers(ast: File): DispatchUnflattenResult {
   // 之前的变换（例如只读对象替换）可能改动过 AST：丢掉缓存的路径与作用域，按当前 AST 重新建立绑定信息
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
   const applied: DispatchUnflattenRecord[] = [];
   const rejected: DispatchUnflattenRejection[] = [];
   const seen = new WeakSet<t.Node>();
@@ -437,20 +447,16 @@ export function unflattenFixedDispatchers(ast: File): DispatchUnflattenResult {
     const loop = path.node;
     if (seen.has(loop)) return;
     seen.add(loop);
-    if (!t.isBlockStatement(loop.body)) return;
-    const sw = loop.body.body.find((s): s is t.SwitchStatement => t.isSwitchStatement(s));
-    if (!sw) return;
-    const disc = sw.discriminant;
-    // 只把「switch (A[I±±])」当作调度循环；其它循环不报告
-    if (!t.isMemberExpression(disc) || !disc.computed || !t.isIdentifier(disc.object) || !t.isUpdateExpression(disc.property)) return;
+    const d = dispatchOf(loop);
+    if (!d) return;
     try {
-      applied.push(apply(analyse(path, sw, disc)));
+      applied.push(apply(analyse(path, d.sw, d.disc)));
     } catch (e) {
       if (!(e instanceof Reject)) throw e;
       rejected.push({ loop: range(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
     }
   };
-  traverse(ast, {
+  traverseWhere(ast, (n) => (n.type === 'WhileStatement' || n.type === 'ForStatement') && dispatchOf(n) !== null, {
     WhileStatement: { exit: onLoop as any },
     ForStatement: { exit: onLoop as any },
   });

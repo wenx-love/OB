@@ -19,6 +19,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { traverseWhere, walk } from './quick-walk.js';
 
 export type WriterKind = 'object-key' | 'assign' | 'append' | 'header' | 'query-string' | 'cookie';
 
@@ -205,6 +206,16 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     const via = constString(p, a);
     return via ? { key: via.value, via } : { key: null };
   };
+  /** 声明时给的字面量就是这个字段名（不分大小写）的变量名：键、名字写成变量的，只有这些名字才可能对得上（constString 再按作用域核对） */
+  const carriers = new Set<string>();
+  walk(ast, (n) => {
+    if (n.type !== 'VariableDeclarator' || n.id.type !== 'Identifier' || !n.init) return;
+    const v = n.init.type === 'StringLiteral' ? n.init.value : n.init.type === 'TemplateLiteral' && n.init.expressions.length === 0 ? n.init.quasis[0]?.value.cooked : null;
+    if (typeof v === 'string' && v.toLowerCase() === field.toLowerCase()) carriers.add(n.id.name);
+  });
+  const mayBe = (k: string | null, n: t.Node | null | undefined): boolean => (k !== null ? k.toLowerCase() === field.toLowerCase() : t.isIdentifier(n) && carriers.has(n.name));
+  const keyMay = (k: t.Node, computed: boolean): boolean => mayBe(keyOf(k, computed), computed ? k : null);
+  const argMay = (a: t.Node | undefined): boolean => mayBe(t.isStringLiteral(a) ? a.value : null, a);
   const add = (kind: WriterKind, node: t.Node, p: NodePath, via?: Via): void => {
     if (node.start == null || node.end == null || seen.has(node.start)) return;
     seen.add(node.start);
@@ -253,7 +264,9 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     };
     // document.cookie.split(…) / .indexOf(…)：在 Cookie 字符串上调方法，读
     const onCookieString = (n: t.Node): boolean => t.isMemberExpression(n) && t.isMemberExpression(n.object) && keyOf(n.object.property, n.object.computed) === 'cookie';
-    traverse(ast, {
+    const wanted = (n: any): boolean => (n.type === 'AssignmentExpression' ? t.isMemberExpression(n.left) && keyOf(n.left.property, n.left.computed) === 'cookie' && hasName(n.right)
+      : n.type === 'CallExpression' && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee));
+    traverseWhere(ast, wanted, {
       AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
         const l = p.node.left;
         if (t.isMemberExpression(l) && keyOf(l.property, l.computed) === 'cookie' && hasName(p.node.right)) add('cookie', p.node, p);
@@ -278,7 +291,18 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     const b = p.scope.getBinding(v.name);
     return !!b && (b.path.isFunctionDeclaration() || b.path.isClassDeclaration());
   };
-  traverse(ast, {
+  /** 下面的访问函数会起作用的节点（只看节点自己）：别的子树不用进 */
+  const wanted = (n: any): boolean => {
+    switch (n.type) {
+      case 'ObjectProperty': return keyMay(n.key, n.computed);
+      case 'AssignmentExpression': return t.isMemberExpression(n.left) && keyMay(n.left.property, n.left.computed);
+      case 'CallExpression': { const m = t.isMemberExpression(n.callee) ? keyOf(n.callee.property, n.callee.computed) : null; return (m === 'append' || m === 'set' || m === 'setRequestHeader') && argMay(n.arguments[0]); }
+      case 'StringLiteral': return inQuery.test(n.value);
+      case 'TemplateLiteral': return n.quasis.some((q: t.TemplateElement) => inQuery.test(q.value.cooked ?? q.value.raw));
+    }
+    return false;
+  };
+  traverseWhere(ast, wanted, {
     ObjectProperty(p: NodePath<t.ObjectProperty>) {
       // 解构（const { sign } = x）是读，不是写
       if (p.parentPath.isObjectPattern()) return;
@@ -418,7 +442,7 @@ function functionsOf(ast: File): FnInfo[] {
   let fns = fnIndex.get(ast);
   if (!fns) {
     const list: FnInfo[] = [];
-    traverse(ast, { Function(p: NodePath<t.Function>) { if (p.node.start != null && p.node.end != null) list.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p }); } } as any);
+    traverseWhere(ast, t.isFunction, { Function(p: NodePath<t.Function>) { if (p.node.start != null && p.node.end != null) list.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p }); } } as any);
     fnIndex.set(ast, fns = list);
   }
   return fns;

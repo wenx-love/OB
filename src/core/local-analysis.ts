@@ -19,7 +19,7 @@ import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './cry
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, formulaInput, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type ExportValues, type PageFunctionRef } from './function-export.js';
-import { shapeCandidates } from './shape-candidates.js';
+import { shapeCandidates, type ShapeCandidate } from './shape-candidates.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, valueFlow, ownNames, type ValueFlow, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { argFields, type ArgAsk } from './arg-fields.js';
@@ -86,6 +86,8 @@ export type LocalJob =
   | { job: 'crypto-entries'; code: string }
   /** 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（shape-candidates.ts） */
   | { job: 'shape-candidates'; code: string }
+  /** 开始记录要的全部（2026-12-17）：认出的加密函数、名字像的那些各自调用的函数、按写法挑出的函数，只解析一遍 */
+  | { job: 'record-scan'; code: string; entries: boolean; shapes: boolean }
   /** 记录到的加密调用里，哪一次算出了 value（返回值就是它，或拿参数在本地重算出了它）；findings：改过常量的摘要一并试 */
   | { job: 'match-calls'; value: string; calls: RecordedCall[]; findings: CryptoFinding[][]; maxMs: number; slice: boolean }
   /** 这些位置各自对应的函数和它调用的函数（从写字段的函数往里追） */
@@ -157,6 +159,8 @@ export interface VmInterpreterSpot { fnName: string | null; fn: { start: number;
 /** vm-return-chain：起点函数到解释器所在函数的每一步，和那个解释器（依据原样给，字段结论里不写算法） */
 export interface VmReturnChainSpot { steps: VmChainStep[]; spot: VmInterpreterSpot & { evidence: string[] } }
 
+/** record-scan 的结果。inner：entries 里 kind 是 named 的，依次各自调用的函数；没要的、脚本解析不了的是空的 */
+export interface RecordScan { entries: CryptoEntry[]; inner: (TraceFn | null)[]; shapes: ShapeCandidate[] }
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
 export interface CryptoResult {
@@ -202,7 +206,7 @@ const rsaOpened = (r: RsaCallDecrypt | null, texts: string[]): RsaOpened | null 
 };
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaOpened | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
+export type LocalResult = RecordScan | KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaOpened | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -248,6 +252,13 @@ function astOf(code: string): ReturnType<typeof parseCode> {
 /** 只用这一次的：留着的直接用，没有的解析了不留 */
 function astOnce(code: string): ReturnType<typeof parseCode> {
   return asts.get(astKey(code))?.ast ?? parseCode(code);
+}
+function allEntries(ast: any): CryptoEntry[] {
+  return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: 'helper' as const }))].sort((a, b) => a.start - b.start);
+}
+function recordScan(ast: any, wantEntries: boolean, wantShapes: boolean): RecordScan {
+  const entries = wantEntries ? allEntries(ast) : [], named = entries.filter((e) => e.kind === 'named');
+  return { entries, inner: named.length ? traceFns(ast, named.map((e) => ({ offset: e.bodyStart, mode: 'body' as const }))) : [], shapes: wantShapes ? shapeCandidates(ast) : [] };
 }
 /**
  * 2026-12-15：面板对每个脚本先做 'salts' 再做 'num-literals'，两个活的写入位置和摘要调用的写法一样，「附近」也一样。
@@ -387,9 +398,11 @@ function runJob(j: LocalJob): LocalResult {
     case 'export-plan':
       return planFunctionExport(j.code, j.at);
     case 'crypto-entries':
-      { const ast = astOnce(j.code) as any; return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: 'helper' as const }))].sort((a, b) => a.start - b.start); }
+      return allEntries(astOnce(j.code) as any);
     case 'shape-candidates':
       return shapeCandidates(astOnce(j.code) as any);
+    case 'record-scan':
+      return recordScan(astOnce(j.code) as any, j.entries, j.shapes);
     case 'match-calls':
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case 'trace-fns':

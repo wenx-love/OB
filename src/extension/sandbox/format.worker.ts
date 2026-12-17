@@ -11,6 +11,7 @@
  */
 import { parseCode } from '../../core/parser.js';
 import { generateCodeWithLineOrigins } from '../../core/generator.js';
+import { chunkStates } from '../devtools/highlight.js';
 
 self.onmessage = (ev: MessageEvent) => {
   const port: MessagePort | undefined = ev.data?.port;
@@ -21,7 +22,7 @@ self.onmessage = (ev: MessageEvent) => {
     try {
       const f = generateCodeWithLineOrigins(parseCode(code), code, { indent: '    ' });
       // posMap 的缓冲区直接转过去，不复制（4.7 MB 的脚本有 340 万个位置）
-      port.postMessage({ id, ok: true, result: { code: f.code, lineOrigins: f.lineOrigins, posMap: f.positions } }, [f.positions.buffer]);
+      port.postMessage({ id, ok: true, result: { code: f.code, lineOrigins: f.lineOrigins, posMap: f.positions, hl: chunkStates(f.code) } }, [f.positions.buffer]);
     } catch (err: any) {
       // 解析不了：沙箱页里也一样，面板改用简单格式化
       port.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });

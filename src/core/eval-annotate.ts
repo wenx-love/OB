@@ -21,6 +21,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import { traverse, generate } from './transforms/_common.js';
 import { parseCode } from './parser.js';
+import { someNode, traverseWhere } from './quick-walk.js';
 import { findCallPathsAt } from './ast-locate.js';
 import type { ReplacementCandidate } from './replacement-dryrun.js';
 import { applyPrivateCache } from './private-cache.js';
@@ -90,8 +91,9 @@ function outerNameOf(q: NodePath<t.CallExpression>): string {
 }
 
 /** 全局的直接 eval（eval 没被本地绑定遮蔽、实参是单个字符串字面量）：对每一个调用 visit(eval 路径, 字符串内容, 字符串的 AST) */
+const evalOfString = (n: any): boolean => n.type === 'CallExpression' && t.isIdentifier(n.callee, { name: 'eval' }) && n.arguments.length === 1 && t.isStringLiteral(n.arguments[0]);
 function eachEval(ast: t.File, visit: (p: NodePath<t.CallExpression>, code: string, inner: t.File) => void): void {
-  traverse(ast, {
+  traverseWhere(ast, evalOfString, {
     CallExpression(p: NodePath<t.CallExpression>) {
       const n = p.node;
       if (!t.isIdentifier(n.callee, { name: 'eval' }) || p.scope.getBinding('eval')) return;
@@ -235,6 +237,7 @@ const END = '*' + '/';
  * ast 是原文（与 candidates 的位置同一口径）的 AST。返回每个可还原的 eval 的注释。
  */
 export function annotateEvalStrings(ast: t.File, candidates: ReplacementCandidate[], extra: EvalArgEvidence[] = []): EvalAnnotation[] {
+  if (!someNode(ast, evalOfString)) return [];
   // ① 已验证替换：被调用者的最终绑定 + 实参 → 值；同一个键出现不同的值就不用（冲突）
   // 绑定的身份用声明它的语法树节点：还原视图中途会清空遍历缓存，之后再遍历拿到的 Binding 是新对象，节点不变
   const ids = new Map<t.Node, number>();

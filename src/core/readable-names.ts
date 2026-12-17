@@ -30,6 +30,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { freshScopes, someNode } from './quick-walk.js';
 import { evalStringInfo, isDirectEvalCall } from './eval-scope.js';
 
 export interface ReadableRename {
@@ -530,7 +531,8 @@ export function applyReadableNames(ast: File, opts: { observedKeys?: (derivedSta
 }
 
 function applyReadableNamesNow(ast: File): ReadableRename[] {
-  (traverse as any).cache?.clear?.();
+  if (!someNode(ast, (n) => n.type === 'Identifier' && OBF.test(n.name))) return [];
+  freshScopes(ast);
   // 含直接 eval / with 的函数（含外层）：里面的名字可能被按字符串引用，不改
   const dynamicFns = new Set<t.Node>();
   /** 函数（含嵌套）里字面量 eval 字符串用到的名字：这些名字不改，也不能当新名字（2026-12-01，见 eval-scope.ts） */

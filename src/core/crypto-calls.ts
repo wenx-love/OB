@@ -24,6 +24,7 @@ import * as t from '@babel/types';
 import type { Binding, NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { boundInside, LightPath, lightPathsTo, NeedScope, traverseLight, traverseWhere, walk } from './quick-walk.js';
 import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
 import { type Bytes, utf8Bytes, utf16leBytes, hexOf, hexBytes, base64Of, base64Bytes, DIGESTS, type DigestName } from './algo-kit.js';
 import { isBinaryString } from './binary-payload.js';
@@ -87,9 +88,9 @@ export function cryptoEntries(ast: File): CryptoEntry[] {
   };
   const named: { f: t.Function; e: Pick<CryptoEntry, 'label' | 'kind' | 'what'> }[] = [];
   // 压缩后的函数自己叫 A、k，对外的名字（{ encrypt: A }、x.decrypt = k、export { k as decrypt }）才看得出它是做什么的
-  const pub = publishedNames(ast);
   const whatOf = (n: string): CryptoEntry['what'] | null => (HMAC_NAME.test(n) ? 'hmac' : DIGEST_NAME.test(n) ? 'digest' : CIPHER_NAME.test(n) ? 'cipher' : DECIPHER_NAME.test(n) ? 'decipher' : SIGN_NAME.test(n) ? 'sign' : null);
-  traverse(ast, {
+  const pub = publishedNames(ast, (n) => whatOf(n) !== null);
+  traverseLight(ast, {
     Function(p: NodePath<t.Function>) {
       const f = p.node;
       if (f.start != null) fnAt.set(f.start, f);
@@ -620,6 +621,11 @@ function calleesOf(fp: NodePath<t.Function>, focus: { start: number; end: number
       if (home && home.node !== f) {
         const root = /^[A-Za-z_$][\w$]*/.exec(text)?.[0] ?? '';
         if (root === 'this' && !home.isArrowFunctionExpression()) return;
+        if ((cp as unknown) instanceof LightPath) {
+          if (root !== 'this' && boundInside(cp as unknown as LightPath, root, f)) return;
+          cands.push({ text, pos: cp.node.start });
+          return;
+        }
         const b = root === 'this' ? undefined : cp.scope.getBinding(root);
         const owner = b ? (b.scope.getFunctionParent()?.block ?? b.scope.block) : null;
         if (owner && owner !== f && owner.start != null && f.start != null && f.end != null && owner.start > f.start && owner.start < f.end) return;
@@ -655,27 +661,46 @@ function calleesOf(fp: NodePath<t.Function>, focus: { start: number; end: number
  *   loc：这个位置是 V8 给的函数位置（[[FunctionLocation]]：参数表开始的地方），要的是参数表从这里开始的函数。
  * 不在函数里的给 null
  */
+/**
+ * 一份脚本里的函数，按原文的先后。一次请求的核对里同一个脚本要找几十次（2026-12-17 网易云：记录以后点一个字段找 72 次，每次把整个脚本走一遍，
+ * 一共 14.6 秒），语法树留着就只收一次。语法树是解析出来没改过的
+ */
+const fnsBy = new WeakMap<File, t.Function[]>();
+function functionsOf(ast: File): t.Function[] {
+  let fns = fnsBy.get(ast);
+  if (!fns) {
+    const list: t.Function[] = [];
+    walk(ast, (f: t.Node) => { if (t.isFunction(f) && f.start != null && f.end != null && f.body.start != null) list.push(f); });
+    fnsBy.set(ast, fns = list);
+  }
+  return fns;
+}
 export function traceFns(ast: File, at: { offset: number; end?: number; mode: 'write' | 'body' | 'loc' }[]): (TraceFn | null)[] {
-  const picks: (NodePath<t.Function> | null)[] = at.map(() => null);
-  traverse(ast, {
-    Function(p: NodePath<t.Function>) {
-      const f = p.node;
-      if (f.start == null || f.end == null || f.body.start == null) return;
-      at.forEach((a, i) => {
-        const ok = a.mode === 'loc' ? a.offset >= f.start! && a.offset <= f.body.start! : a.offset >= f.start! && a.offset < f.end!;
-        if (!ok) return;
-        const cur = picks[i];
-        if (!cur || cur.node.end! - cur.node.start! > f.end! - f.start!) picks[i] = p;
-      });
-    },
-  } as any);
-  return picks.map((p, i) => {
-    if (!p) return null;
-    const f = p.node;
+  const fns = functionsOf(ast);
+  const picks = at.map((a): t.Function | null => {
+    let cur: t.Function | null = null;
+    for (const f of fns) {
+      const ok = a.mode === 'loc' ? a.offset >= f.start! && a.offset <= f.body.start! : a.offset >= f.start! && a.offset < f.end!;
+      if (ok && (!cur || cur.end! - cur.start! > f.end! - f.start!)) cur = f;
+    }
+    return cur;
+  });
+  const wanted = new Set<t.Node>(picks.filter((f): f is t.Function => !!f));
+  let paths = (wanted.size ? lightPathsTo(ast, wanted) : new Map()) as Map<t.Node, NodePath<t.Function>>;
+  const of = (i: number): TraceFn | null => {
+    const f = picks[i], p = f && paths.get(f);
+    if (!f || !p) return null;
     const a = at[i];
     const c = calleesOf(p, a.mode === 'write' ? { start: a.offset, end: Math.max(a.end ?? 0, a.offset + 1) } : null);
     return { start: f.start!, end: f.end!, bodyStart: f.body.start!, name: fnName(p), callees: c.list, more: c.more };
-  });
+  };
+  try { return picks.map((_, i) => of(i)); } catch (e) {
+    // 里面有立即执行的函数，要看名字是哪一层声明的：换成带作用域的路径
+    if (!(e instanceof NeedScope)) throw e;
+    paths = new Map();
+    traverseWhere(ast, (n) => wanted.has(n), { Function(p: NodePath<t.Function>) { if (wanted.has(p.node)) paths.set(p.node, p); } });
+    return picks.map((_, i) => of(i));
+  }
 }
 
 /**

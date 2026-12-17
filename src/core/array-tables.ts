@@ -33,6 +33,7 @@
  */
 import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
+import { skipDull, someNode, walk } from './quick-walk.js';
 
 export type TableValue = string | number | boolean | null | undefined;
 export type TableElement = { kind: 'literal'; value: TableValue } | { kind: 'global'; name: string };
@@ -292,23 +293,20 @@ const REFLECTIVE = new Set(['arguments', 'caller']);
  * { caller } 这样的键（解构会读它），或者 with 语句（with (f) { caller }）就算有。运行时才拼出来、解码出来的属性名看不出来
  */
 function scanReflective(program: t.Node): boolean {
-  let hit = false;
-  t.traverseFast(program, (n) => {
-    if (hit) return;
+  return someNode(program, (n) => {
     let name: string | null | undefined = null;
     if (t.isStringLiteral(n)) name = n.value;
     else if (t.isTemplateLiteral(n) && n.expressions.length === 0 && n.quasis.length === 1) name = n.quasis[0].value.cooked;
     else if ((t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) && !n.computed && t.isIdentifier(n.property)) name = n.property.name;
     else if (t.isObjectProperty(n) && !n.computed && t.isIdentifier(n.key)) name = n.key.name;
-    else if (t.isWithStatement(n)) hit = true;
-    if (typeof name === 'string' && REFLECTIVE.has(name)) hit = true;
+    else if (t.isWithStatement(n)) return true;
+    return typeof name === 'string' && REFLECTIVE.has(name);
   });
-  return hit;
 }
 
 const reflectiveCache = new WeakMap<t.Node, boolean>();
 /** 结论只看原文里有没有这些写法：还原视图把表的读取换成读出的项，不会多出原来没有的字符串 */
-function reflectiveIn(program: t.Node): boolean {
+export function reflectiveIn(program: t.Node): boolean {
   let hit = reflectiveCache.get(program);
   if (hit === undefined) { hit = scanReflective(program); reflectiveCache.set(program, hit); }
   return hit;
@@ -320,16 +318,17 @@ function build(program: NodePath<t.Program>): Built {
   if (reflectiveIn(program.node)) return { reads: out, tables: [] };
   // 先不建路径扫一遍：没有「实参里有数组字面量的立即调用」就不用遍历（大多数脚本）
   const calls = new Set<t.Node>();
-  t.traverseFast(program.node, (n) => {
+  walk(program.node, (n) => {
     if (t.isCallExpression(n) && (t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => t.isArrayExpression(a))) calls.add(n);
   });
   if (calls.size === 0) return { reads: out, tables: [] };
   const tables: ProvenTable[] = [];
   program.traverse({
-    CallExpression(p) {
+    CallExpression(p: NodePath<t.CallExpression>) {
       if (calls.has(p.node)) proveCall(p, tables);
     },
-  });
+    shouldSkip: skipDull(program.node, (n) => calls.has(n)),
+  } as any);
   // 下标：整数字面量，或者本身是表里读出整数的一项（e[t[5]]）。后一种要等那一项先认出来，按轮重复
   const pending: { tb: ProvenTable; r: NodePath<t.MemberExpression> }[] = [];
   for (const tb of tables) for (const r of tb.reads) pending.push({ tb, r });

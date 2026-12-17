@@ -54,6 +54,7 @@ import type { File } from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
 import { parseCode } from '../parser.js';
+import { freshScopes, traverseWhere, walk } from '../quick-walk.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
 export type ObjectInlineKind = 'object-constant' | 'object-proxy-call' | 'object-assembly';
@@ -577,6 +578,9 @@ function inertValue(n: t.Node): boolean {
   return false;
 }
 
+/** var X = {…} */
+const objectInit = (n: any): boolean => n.type === 'VariableDeclarator' && t.isIdentifier(n.id) && t.isObjectExpression(n.init);
+
 /** W["k"] = v / W.k = v 的键（W 必须是 name 这个标识符），不是这种写法返回 null */
 function assemblyKey(a: t.Node, name: string): string | null {
   if (!t.isAssignmentExpression(a, { operator: '=' }) || !t.isMemberExpression(a.left) || !t.isIdentifier(a.left.object, { name })) return null;
@@ -592,8 +596,20 @@ export function foldObjectAssembly(ast: File): ObjectInlineRecord[] {
   // 先只收集（遍历过程中改语句列表会让 Babel 跳过或重复访问节点），遍历结束后再逐个改写
   interface Plan { name: string; decl: t.VariableDeclaration; dp: t.VariableDeclarator; block: t.BlockStatement; assembled: t.Statement[]; props: t.ObjectProperty[]; keys: string[]; alias: t.VariableDeclarator | null }
   const plans: Plan[] = [];
-  traverse(ast, {
-    VariableDeclarator(dp) {
+  // 后面紧接着往它里面赋值的空对象
+  const empties = new Set<t.Node>();
+  walk(ast, (n) => {
+    if (n.type !== 'BlockStatement') return;
+    const l = (n as t.BlockStatement).body;
+    for (let i = 0; i + 1 < l.length; i++) {
+      const d = l[i], next = l[i + 1];
+      if (!t.isVariableDeclaration(d) || !t.isExpressionStatement(next)) continue;
+      const x = d.declarations[d.declarations.length - 1], to = t.isSequenceExpression(next.expression) ? next.expression.expressions : [next.expression];
+      if (objectInit(x) && (x.init as t.ObjectExpression).properties.length === 0 && to.every((a) => assemblyKey(a, (x.id as t.Identifier).name) !== null)) empties.add(x);
+    }
+  });
+  traverseWhere(ast, (n) => empties.has(n), {
+    VariableDeclarator(dp: NodePath<t.VariableDeclarator>) {
       const id = dp.node.id;
       const init = dp.node.init;
       if (!t.isIdentifier(id) || !t.isObjectExpression(init) || init.properties.length > 0) return;
@@ -667,15 +683,19 @@ export function foldObjectAssembly(ast: File): ObjectInlineRecord[] {
 }
 
 export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
   const applied: ObjectInlineRecord[] = [...foldObjectAssembly(ast)];
   if (applied.length) (traverse as any).cache?.clear?.();
   const rejected: ObjectRejection[] = [];
   const proven: ReadOnlyObjectResult['proven'] = [];
   const candidates: NodePath<t.VariableDeclarator>[] = [];
-  traverse(ast, {
-    VariableDeclarator(p) {
-      if (t.isIdentifier(p.node.id) && t.isObjectExpression(p.node.init)) candidates.push(p);
+  // 哪些名字的哪些属性被读到（不看作用域）：一个属性都没人读的对象没有可换的，不为它建作用域
+  const used = new Set<string>();
+  walk(ast, (n) => { if (n.type === 'MemberExpression' && t.isIdentifier(n.object)) { const k = staticKey(n); if (k !== null) used.add(n.object.name + '.' + k); } });
+  const inUse = (n: any): boolean => objectInit(n) && n.init.properties.some((p: t.Node) => t.isObjectProperty(p) && !p.computed && (t.isIdentifier(p.key) ? used.has(n.id.name + '.' + p.key.name) : t.isStringLiteral(p.key) && used.has(n.id.name + '.' + p.key.value)));
+  traverseWhere(ast, inUse, {
+    VariableDeclarator(p: NodePath<t.VariableDeclarator>) {
+      if (inUse(p.node)) candidates.push(p);
     },
   });
 

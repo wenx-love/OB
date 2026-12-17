@@ -24,7 +24,7 @@ import { buildCallReader } from '../../core/vm-trace.js';
 import { getScriptAst } from '../../core/capture-validation.js';
 import { FN_SOURCE_MAX } from '../debugger/capture-types.js';
 import { lineStartOffsets } from '../../core/generator.js';
-import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
+import { highlightLines, highlightLinesFrom, unpackState, CODE_CHUNK_ROWS, HIGHLIGHT_MAX_LINES, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
 import { FileHistory, mountHistory, scriptResource, sourceText } from './file-history.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
@@ -50,8 +50,7 @@ import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
-import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
-import type { ShapeCandidate } from '../../core/shape-candidates.js';
+import type { RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import { subtleMatch, type SubtleHit } from '../../core/subtle-match.js';
 import { longText, sameLong, type LongText } from '../../core/long-text.js';
 import type { KeyUses } from '../../core/key-uses.js';
@@ -73,7 +72,7 @@ import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, envelopeText, seenText, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString, type SeenPair, type SeenText } from '../../core/xor-envelope.js';
 import type { EnvelopeWriter } from '../../core/envelope-writer.js';
-import type { RsaOpened, XorLead } from '../../core/local-analysis.js';
+import type { RecordScan, RsaOpened, XorLead } from '../../core/local-analysis.js';
 import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
 import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
@@ -89,7 +88,7 @@ import { ROUND_FILE, ONE_PAGE, PAGE_CAP_COUNT, PAGE_CAP_BYTES, STAGE2_CAP_COUNT,
 import { noHash } from '../../core/html-tags.js';
 import { riverRoundOf, riverSteps, cookiePairOf, guardValue, type RiverPage, type RiverRound, type RiverStep } from './river-rounds.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
-import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
+import { panelBudget, PANEL_WORKER_LIMIT, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
 import { plainFieldWrite, escapedFieldWrite, definesGlobalIn } from '../../core/escaped-names.js';
 
@@ -573,6 +572,7 @@ if (chrome.devtools?.network) {
 function addScript(url: string, source: string, dynamicId?: string, labelText?: string): Script {
   const script: Script = { url, source, size: source.length, ...(dynamicId ? { scriptId: dynamicId } : {}) };
   scripts.push(script);
+  scanAheadSoon();
   scriptCountEl.textContent = String(scripts.length);
 
   const li = document.createElement('li');
@@ -844,7 +844,7 @@ function selectScript(script: Script, li?: HTMLElement): void {
 
   // 异步格式化原始代码（等 sandbox ready）
   if ((script as any)._formatted) {
-    renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
+    renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null }, (script as any)._formattedHl);
     statsOriginal.textContent = `${formatBytes((script as any)._formatted.length)} (已格式化)`;
     applyPauseMark(script, true);
   } else {
@@ -889,7 +889,7 @@ async function clearSiteCache(): Promise<string> {
   clearViewCache();
   for (const s of scripts) {
     s.recovered = undefined; s.transforms = undefined; s.stats = undefined;
-    for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants', '_fixedBindings']) delete (s as any)[k];
+    for (const k of ['_recoveredOrigins', '_recoveredHl', '_semanticRenames', '_conditionTexts', '_cryptoConstants', '_fixedBindings']) delete (s as any)[k];
   }
   userPicked = false;
   // 2026-12-04：清理后马上按当前页面重新生成——停在断点上就重新分析这一处断点，没停就再试一次不下断点解码（selectScript 里会试）
@@ -1116,16 +1116,44 @@ async function refreshRestoredViewRun(script: Script, rt?: RuntimeForView, pool 
   }
 }
 
+/** 生成还原视图的参数：这个脚本的源码，和现在手里的全部运行时证据 */
+function viewParams(script: Script, runtime: RuntimeForView, fixedUsed: ReturnType<typeof fixedValuesFor>) {
+  return { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+}
+/** 正在后台先备着的还原视图（按参数的摘要，见 warmView） */
+const viewWarming = new Map<string, Promise<RestoredView | null>>();
+/**
+ * 在后台把还原视图先算好、只放进 viewCache：不换右栏，列出来的行照旧按原文写行号。用户点了要看时，参数没变就直接用；
+ * 中间又读到了新的值（参数变了）就照常重新生成
+ */
+async function warmView(script: Script): Promise<void> {
+  if (typeof script.recovered === 'string' || viewInFlight.has(script)) return;
+  const runtime = await runtimeForView(script);
+  const params = viewParams(script, runtime, fixedValuesFor(script));
+  const key = (await viewCacheKey(params).catch(() => null))?.key;
+  if (!key || viewCache.has(key) || viewWarming.has(key) || typeof script.recovered === 'string' || viewInFlight.has(script)) return;
+  const t0 = performance.now();
+  const run = restoreViewInPool(params, script.source.length).then((view) => {
+    viewCachePut(key, view);
+    rtLog('info', '还原视图先在后台备好了：' + shortUrl(script.url) + '（' + Math.round(performance.now() - t0) + ' ms）');
+    return view;
+  }, () => null).finally(() => { viewWarming.delete(key); });
+  viewWarming.set(key, run);
+  await run;
+}
+
 async function refreshRestoredViewInner(script: Script, seq: number, rt?: RuntimeForView, pool = false): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const params = { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  const params = viewParams(script, runtime, fixedUsed);
   // 参数与之前生成过的某一次完全相同（例如刷新页面后、源码没变）：直接用那一次的视图（见 viewCache）
   const cacheKey = await viewCacheKey(params).catch(() => null);
   const logEntry = viewLog.find((x) => x.seq === seq);
   if (logEntry && cacheKey) { logEntry.key = cacheKey.key.slice(0, 12); logEntry.parts = cacheKey.parts; }
-  const cached = cacheKey ? viewCacheGet(cacheKey.key, runtime.script.scriptId) : null;
+  // 正在后台备着的就是这一份：等它算完
+  const warm = cacheKey ? await viewWarming.get(cacheKey.key) : null;
+  const cached = cacheKey ? viewCacheGet(cacheKey.key, runtime.script.scriptId) ?? warm ?? null : null;
   if (cacheKey) viewCacheStats[cached ? 'hits' : 'misses']++; else viewCacheStats.skipped++;
   let view: RestoredView;
   if (cached) {
@@ -1150,6 +1178,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
   decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   (script as any)._recoveredOrigins = view.lineOrigins;
+  (script as any)._recoveredHl = (view as { hl?: Uint8Array }).hl;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
   (script as any)._conditionTexts = view.conditionTexts ?? {};
   (script as any)._cryptoConstants = view.cryptoConstants ?? [];
@@ -1202,7 +1231,7 @@ async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCan
 
 function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
-  renderCodeWithLineNumbers(codeRecovered, script.recovered as string, { key: script.url + '|rec', origins: (script as any)._recoveredOrigins ?? null });
+  renderCodeWithLineNumbers(codeRecovered, script.recovered as string, { key: script.url + '|rec', origins: (script as any)._recoveredOrigins ?? null }, (script as any)._recoveredHl);
   markSandboxValues(script);
   decorateInline();
   statsRecovered.textContent = typeof st.runtime === 'number'
@@ -1469,6 +1498,29 @@ function ensureRestoredViews(list: Script[]): void {
   }
 }
 /**
+ * 列出来可以点的一行（加密位置的调用栈、写入位置）：点了就要在还原后代码里定位，它的脚本的还原视图先在后台备好（warmView）
+ * （2026-12-17 用户：「点加密位置的栈生成的还原代码……你看看速度能不能加快」）。绿色的那一行先做，别的最多再做 ROW_VIEW_MORE 个小一点的；
+ * 太大的不先做（占内存，也占着别的活的时间），点了再生成
+ */
+const ROW_VIEW_STRONG_CHARS = 3_000_000;
+const ROW_VIEW_CHARS = 800_000;
+const ROW_VIEW_MORE = 3;
+const rowViewWaiting = new Map<Script, boolean>();
+let rowViewTimer: number | null = null;
+function prefetchRowView(sc: Script, strong: boolean): void {
+  if (typeof sc.recovered === 'string' || sc.source.length > (strong ? ROW_VIEW_STRONG_CHARS : ROW_VIEW_CHARS)) return;
+  rowViewWaiting.set(sc, strong || rowViewWaiting.get(sc) === true);
+  // 等这一批行都列出来：绿色的那一行不一定在最前
+  rowViewTimer ??= window.setTimeout(() => {
+    rowViewTimer = null;
+    const all = [...rowViewWaiting];
+    rowViewWaiting.clear();
+    const first = all.filter((x) => x[1]).map((x) => x[0]), more = all.filter((x) => !x[1]).map((x) => x[0]).slice(0, ROW_VIEW_MORE);
+    const make = (list: Script[]): Promise<unknown> => Promise.all(list.map((x) => warmView(x).catch(() => undefined)));
+    void make(first).then(() => make(more));
+  }, 150);
+}
+/**
  * 打开一个有加密字段的请求时：调用栈上已经有解码值的脚本，还原视图先在后台生成起来，点字段时就不用等或者少等（与字段溯源看的是同样几个脚本）。
  * 没有解码值的脚本不在这里生成：点字段时先在原文上看一遍（viewNeed），多数用不着还原视图。
  * 2026-12-06 chng：原来把调用栈上的脚本全生成一遍，2.4 MB 的打包文件一个就要 40 秒，里面既没有那个字段名、还原视图也变不出来
@@ -1546,7 +1598,7 @@ function callSandbox(method: string, params: any): Promise<any> {
 // 不排在沙箱页主线程的活后面，也不占面板进程的内存（面板和它的 Worker 共用 4 GB，gdtv 上点加密字段时已经到 3.5 GB）。
 // 用户正在打开的排最前；同一个脚本正在格式化就等那一次，不再发第二次；请求详情里列出调用栈时，栈上的脚本先在后台格式化好。
 // 端口还没交来、出错或超时时，用户打开的这一次改走沙箱页（与原来相同），后台的就不做了；解析不了的（沙箱页里也一样）直接用简单格式化
-interface FormatResult { code: string; lineOrigins?: number[]; posMap?: Int32Array }
+interface FormatResult { code: string; lineOrigins?: number[]; posMap?: Int32Array; /** 每块开头的高亮状态（highlight.ts 的 chunkStates） */ hl?: Uint8Array }
 /** urgent：0 是后台预先格式化；用户打开的按先后编号，最后打开的先算 */
 interface FmtJob { script: Script; urgent: number; resolve: (v: FormatResult) => void; reject: (e: Error) => void }
 const FMT_TIMEOUT_MS = 120000;
@@ -1624,9 +1676,10 @@ function formatScript(script: Script, urgent: boolean): void {
   }).then((res) => {
     (script as any)._formatted = res.code;
     (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
+    (script as any)._formattedHl = res.hl;
     if (res.posMap) formattedPosOf.set(script, res.posMap);
     if (activeScript === script) {
-      renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
+      renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null }, res.hl);
       statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
       applyPauseMark(script, true);
       rejumpAfterFormat(script);
@@ -3555,7 +3608,7 @@ function renderRequestList(): void {
     return [d];
   };
   const want: HTMLElement[] = shown.length === 0
-    ? [reqEmpty(listed.length ? '没有匹配的请求' : hidden ? '这里的请求的类型都没勾选，已隐藏' : !reqTypes.size ? '设置里没有勾选要列出的请求类型' : '点「连接」后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）'), ...hiddenNote()]
+    ? [reqEmpty(listed.length ? '没有匹配的请求' : hidden ? '这里的请求的类型都没勾选，已隐藏' : !reqTypes.size ? '设置里没有勾选要列出的请求类型' : '连接后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）'), ...hiddenNote()]
     : [...shown.map(requestRow), ...hiddenNote()];
   // 2026-12-05 用户：「请求这里有点卡…点不了另一个请求…滚动也卡」。原来每来一个请求就把整个列表的行全部换成新的（页面轮询时几秒一次）：
   // 鼠标按下和松开之间赶上一次，这一下点击就没了（按下的那一行已经不在页面上）；滚到下面看时内容也跟着跳。
@@ -3602,6 +3655,8 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
       made.classList.add('active');
       openedRead = null;
       renderRequestDetail(r);
+      scanAheadWanted = true;
+      scanAheadSoon();
     });
     // 2026-12-10 用户：右键「复制为 Python 请求」「复制为 fetch 请求」
     made.addEventListener('contextmenu', (e) => showRequestMenu(e, r));
@@ -4604,6 +4659,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   if (!alive()) return null;
   // 2026-12-08 birdreport：正文是加密的、记录到了加密它的调用时，它的明文也算这次请求里的值（排在整段的值最前，三段的拼法里用得上）
   const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(fields, { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];
+  // 值像密文的，第 ⑤ 步多半要找脚本里加密的调用：重算摘要的时候就在另一个 Worker 里先找着（localDecrypt 取用）
+  const cipherList = (): Script[] => [...prepared.map((p) => p.sc), ...scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && sc.source.length <= 3_000_000)];
+  let verifying = true;
+  if (!wasmOnly && shape.bytes && shape.bytes.length >= 8) void pumpSites(siteJobs(cipherList(), 'encrypt'), 'encrypt', 'scan', () => verifying && alive(), true);
   const salts: Atom[] = [];
   /** 写入位置附近的整数字面量（第 5 步的搜索用） */
   const numLits: string[] = [];
@@ -4652,6 +4711,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const wasmSalts: Atom[] = keyLike([...wasmMemTokens].filter(([t]) => t !== v).map(([t, x]) => ({ label: x.fn + ' 返回时内存里的串', text: t, kind: 'salt' as const }))).slice(0, 60);
   salts.unshift(...wasmSalts);
   if (shape.jwt) {
+    verifying = false;
     const key = jwtKeyAmong(shape.jwt, salts);
     const at = key ? saltAt.get(key.text) : undefined;
     if (key) {
@@ -4664,9 +4724,17 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     out.push(whyUnsure(/^HS/.test(shape.jwt.alg) ? '写入位置和摘要调用附近的 ' + salts.length + ' 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）' : '头部写的是 ' + (shape.jwt.alg || '（没写）') + '，签名用的是私钥，页面里不会有'));
     return out;
   }
+  // 2026-12-17 用户：「找找让用户等待的地方哪里可以变快」。第 ⑤½ 步搜算法步骤（下面的 searchLeadFor）要两三秒，和重算摘要、试密钥互不相干：
+  // 在另一个 Worker 里同时开始；前面两步已经核对出来的就不要它的结果，停掉
+  const smp = wasmOnly ? [] : fieldSamples(r, f);
+  const leading = smp.length >= 2 ? searchLeadFor(f, smp, [...salts.map((x) => x.text), ...numLits], { findings: modified.map((x) => x.f) }, 'ahead') : null;
+  // 前面就有了结果、不等它的时候，它出的错没有人接
+  leading?.catch(() => undefined);
   const dg = await localTry<DigestResult>({ job: 'digest', value: v, atoms: [...atoms, ...salts], findings: allFindings, maxMs: 1500 }, 'field', '加密方式核对：重算摘要出错');
   if (!alive()) return null;
   if (dg && dg.match) {
+    verifying = false;
+    dropLocalJobs('ahead');
     const m = dg.match;
     out.push(provHead('ok', '加密方式', (m.hmac ? 'HMAC-' : '') + m.kindName + (m.changes ? '（不是标准的：常量改过，改的地方见下面）' : '（标准的）')));
     // 2026-12-10 用户（mashangpa 第 4 题）：标准摘要写成管线，公式、输入照管线写（代码里摘要调用的各段优先）；写不成的照原来的写法
@@ -4701,10 +4769,11 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // ⑤ 密文：脚本里加密调用附近的字面量、它闭包里的值当密钥，在本地按标准算法解开
   let cipher: LocalDecrypt | null = null;
   if (shape.bytes && shape.bytes.length >= 8) {
-    const list = [...prepared.map((p) => p.sc), ...scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && sc.source.length <= 3_000_000)];
-    cipher = await localDecrypt(v, list, new Set(), alive, progress, 'encrypt', Date.now() + 5000);
+    cipher = await localDecrypt(v, cipherList(), new Set(), alive, progress, 'encrypt', Date.now() + 5000);
+    verifying = false;
     if (!alive() || !cipher) return null;
     if (cipher.hit) {
+      dropLocalJobs('ahead');
       const h = cipher.hit;
       const place = cipher.site ? await codePlaceRows(cipher.site.u, { start: cipher.site.site.start, end: cipher.site.site.end, fn: cipher.site.site.fn ? cipher.site.site.fn.label : '顶层' }, '加密', 'field', alive) : [];
       if (!place) return null;
@@ -4719,10 +4788,9 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // （core/pipeline-search.ts，在 Worker 里，有时间上限；常量、密钥、减去的数只从写入位置和摘要调用附近的字面量里认）。
   // 3 个以上请求全都逐字对上的：写成加密方式，有这一页分不出的地方也不写不确定（2026-12-15 用户：「能分析出来就不要写不确定」）；不到 3 个请求的：照旧写不确定，
   // 步骤和规则照写，下面照旧给记录加密调用的入口；有认不出的一段的：面板不写，只进证据包和简报
-  const smp = fieldSamples(r, f);
   if (smp.length >= 2) progress('正在核对「' + f.path + '」的加密方式：用这一页带它的 ' + smp.length + ' 个请求搜算法的步骤…');
   // 2026-12-14（match/1）：认出的、常量改过的摘要也交给搜索（摘要那一步按改过的常量试）
-  let sl = await searchLeadFor(f, smp, [...salts.map((x) => x.text), ...numLits], { findings: modified.map((x) => x.f) });
+  let sl = await leading;
   if (!alive()) return null;
   // 2026-12-16 用户（match/12）：管线是从值里搜出来的，看不出 Base64 是谁转的；写它的代码里就是 btoa(…) 的标出来
   if (sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n) {
@@ -4855,14 +4923,89 @@ let callRecBar: HTMLElement | null = null;
  */
 const ENTRY_SCAN_MAX = 8_000_000;
 const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
-const entriesBy = new Map<string, CryptoEntry[]>();
 /**
  * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」）：记录时也在按代码写法挑出的
  * 做计算的函数上等着（shape-candidates.ts，不看名字），最多 SHAPE_POINTS_MAX 个；原文里一处位运算、字符转数字、进制转换都没有的脚本不用解析
  */
 const SHAPE_POINTS_MAX = 80;
 const SHAPE_MARK = /\^|<<|>>|imul|charCodeAt|fromCharCode|toString\(\s*(?:2|16|32|36)\s*\)/;
-const shapesBy = new Map<string, ShapeCandidate[]>();
+/**
+ * 2026-12-17 用户：「记录加密调用点击完要过一会才行……你看看速度能不能加快」。网易云登录后的页面 55 个脚本，点了以后要先把每个脚本分析完
+ * （找加密函数、这些函数里调用了谁、按写法挑做计算的函数），一个接一个，11～17 秒才开始记录。现在：
+ * 三样在一次解析里一起做（record-scan）；看请求的时候就在后台先分析（scanAhead），点的时候多半已经分析完了；
+ * 还没分析的用两个 Worker 同时做。按内容记着（脚本没变，刷新页面后也不用重新分析）
+ */
+const SCAN_KEEP_MAX = 400;
+const scanBy = new Map<string, RecordScan>();
+const scanRunning = new Map<string, Promise<RecordScan | null>>();
+const scanMarks = new WeakMap<Script, { entries: boolean; shapes: boolean; key: string }>();
+/** 这个脚本要找什么（原文里没有加密函数的样子、也没有位运算之类的写法：不用解析，返回 null） */
+function scanWants(sc: Script): { entries: boolean; shapes: boolean; key: string } | null {
+  let m = scanMarks.get(sc);
+  if (!m) {
+    const small = sc.source.length <= ENTRY_SCAN_MAX, entries = small && CRYPTO_ENTRY_MARK.test(sc.source), shapes = small && SHAPE_MARK.test(sc.source);
+    m = { entries, shapes, key: entries || shapes ? codeKey(sc, false, sc.source) : '' };
+    scanMarks.set(sc, m);
+  }
+  return m.entries || m.shapes ? m : null;
+}
+/** 记录前的脚本分析。分析过的直接给；正在分析的等那一次；做不成返回 null（原因在日志里） */
+function scanForRecord(sc: Script, owner: LocalOwner): Promise<RecordScan | null> {
+  const m = scanWants(sc);
+  if (!m) return Promise.resolve(null);
+  const hit = scanBy.get(m.key);
+  if (hit) return Promise.resolve(hit);
+  const on = scanRunning.get(m.key);
+  if (on) return on;
+  const run = localTry<RecordScan>({ job: 'record-scan', code: sc.source, entries: m.entries, shapes: m.shapes }, owner, '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错').then((r) => {
+    scanRunning.delete(m.key);
+    if (r) {
+      if (scanBy.size >= SCAN_KEEP_MAX) scanBy.delete(scanBy.keys().next().value as string);
+      scanBy.set(m.key, r);
+    }
+    return r;
+  });
+  scanRunning.set(m.key, run);
+  return run;
+}
+/** 后台先分析的脚本最大多少字符：再大的占内存太多（每个字符按 400 字节估），点了「记录加密调用」再分析 */
+const SCAN_AHEAD_CHARS = 2_000_000;
+const SCAN_AHEAD_WAIT_MS = 1500;
+/** 放不下时最多等几次（每次 SCAN_AHEAD_WAIT_MS 的 3 倍）：不为先做这个把别的 Worker 留着的语法树挤掉 */
+const SCAN_AHEAD_TRIES = 60;
+/** 这次打开面板以后点过请求：之后新加载的脚本也先分析 */
+let scanAheadWanted = false;
+let scanAheadTimer: number | null = null;
+let scanAheadOn = false;
+const scanAheadFailed = new WeakSet<Script>();
+/** 点过请求之后（接着可能要记录加密调用）：脚本不再增加 1.5 秒后，在后台一个一个先分析好。别的活在等内存、或者放不下时等着 */
+function scanAheadSoon(): void {
+  if (!scanAheadWanted || scanAheadOn) return;
+  if (scanAheadTimer !== null) clearTimeout(scanAheadTimer);
+  scanAheadTimer = window.setTimeout(() => { scanAheadTimer = null; void scanAhead(); }, SCAN_AHEAD_WAIT_MS);
+}
+async function scanAhead(): Promise<void> {
+  if (scanAheadOn) return;
+  scanAheadOn = true;
+  try {
+    for (let waited = 0; !callRec.starting; ) {
+      const sc = scripts.find((x) => { const m = x.source.length <= SCAN_AHEAD_CHARS && !scanAheadFailed.has(x) ? scanWants(x) : null; return !!m && !scanBy.has(m.key) && !scanRunning.has(m.key); });
+      if (!sc) break;
+      const room = PANEL_WORKER_LIMIT - panelBudget.total() + localLanes.scan.slot.held;
+      if (panelBudget.waiting() > 0 || estimateBytes(sc.source.length, LOCAL_BYTES_PER_CHAR) > room) {
+        if (++waited > SCAN_AHEAD_TRIES) break;
+        await new Promise((r) => setTimeout(r, SCAN_AHEAD_WAIT_MS * 3));
+        continue;
+      }
+      if (!await scanForRecord(sc, 'scan')) scanAheadFailed.add(sc);
+    }
+  } finally {
+    scanAheadOn = false;
+    // 做完了就关掉这个 Worker，占的内存还回去
+    const lane = localLanes.scan;
+    if (!lane.running && !lane.queue.length) stopLocalWorker(lane);
+  }
+}
 /** 记录着的每个函数（下标和后台的一样） */
 interface RecPoint {
   label: string;
@@ -5637,28 +5780,37 @@ async function startCallRecording(): Promise<void> {
     // ② 认出的加密函数
     const points: Planned[] = [];
     let withEntries = 0;
-    const list = scripts.filter((sc) => sc.source.length <= ENTRY_SCAN_MAX && CRYPTO_ENTRY_MARK.test(sc.source));
+    const list = scripts.filter((sc) => !!runtimeOf(sc) && !!scanWants(sc));
+    const scans = new Map<Script, RecordScan>();
+    const todo = list.filter((sc) => { const hit = scanBy.get(scanWants(sc)!.key); if (hit) scans.set(sc, hit); return !hit; }).sort((a, b) => b.source.length - a.source.length);
+    if (todo.length) {
+      // 还没分析过的：大的先开始，两个 Worker 同时做（内存放不下时 worker-budget.ts 让它们轮流）
+      let next = 0, done = 0;
+      const lane = async (owner: LocalOwner): Promise<void> => {
+        while (next < todo.length) {
+          const sc = todo[next++];
+          say('正在找脚本里的加密函数（' + done + ' / ' + todo.length + '）：' + shortUrl(sc.url) + '…');
+          const r = await scanForRecord(sc, owner);
+          done++;
+          if (r) scans.set(sc, r);
+        }
+      };
+      await Promise.all([lane('rec'), lane('scan')]);
+      if (!localLanes.scan.running && !localLanes.scan.queue.length) stopLocalWorker(localLanes.scan);
+    }
     for (const sc of list) {
-      const d = runtimeOf(sc);
-      if (!d) continue;
-      const key = codeKey(sc, false, sc.source);
-      let entries = entriesBy.get(key) ?? null;
-      if (!entries) {
-        say('正在找 ' + shortUrl(sc.url) + ' 里的加密函数…');
-        entries = await localTry<CryptoEntry[]>({ job: 'crypto-entries', code: sc.source }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错');
-        if (!entries) continue;
-        if (entriesBy.size >= 48) entriesBy.delete(entriesBy.keys().next().value as string);
-        entriesBy.set(key, entries);
-      }
+      const d = runtimeOf(sc), got = scans.get(sc);
+      if (!d || !got) continue;
+      const entries = got.entries;
       if (!entries.length) continue;
       withEntries++;
       // 名字像加密 / 签名的函数不一定是标准算法：它调用的函数也列出来，返回值对上了可以接着往里追
       const named = entries.filter((e) => e.kind === 'named');
-      const inner = named.length ? await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: named.map((e) => ({ offset: e.bodyStart, mode: 'body' as const })) }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错') : null;
+      const inner = got.inner;
       for (const e of entries) {
         const start = cdpPosOf(sc, e.bodyStart, d), end = cdpPosOf(sc, e.end, d);
         if (!start || !end) continue;
-        const fn = e.kind === 'named' ? inner?.[named.indexOf(e)] ?? null : null;
+        const fn = e.kind === 'named' ? inner[named.indexOf(e)] ?? null : null;
         const resolve = fn && fn.bodyStart === e.bodyStart && fn.callees.length ? { resolve: fn.callees } : {};
         points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, point: { label: e.label + '（' + scriptLabel(sc) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
       }
@@ -5666,19 +5818,10 @@ async function startCallRecording(): Promise<void> {
     // ②b 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（不看名字）。停在它们里面时后台往上找调用者（call-recorder.ts 的 climb）
     const shapes: Planned[] = [];
     const knownKeys = new Set(points.map((x) => x.key));
-    for (const sc of scripts.filter((x) => x.source.length <= ENTRY_SCAN_MAX && SHAPE_MARK.test(x.source))) {
+    for (const sc of list) {
       const d = runtimeOf(sc);
       if (!d) continue;
-      const key = codeKey(sc, false, sc.source);
-      let cands = shapesBy.get(key) ?? null;
-      if (!cands) {
-        say('正在按代码写法找 ' + shortUrl(sc.url) + ' 里做计算的函数…');
-        cands = await localTry<ShapeCandidate[]>({ job: 'shape-candidates', code: sc.source }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错');
-        if (!cands) continue;
-        if (shapesBy.size >= 48) shapesBy.delete(shapesBy.keys().next().value as string);
-        shapesBy.set(key, cands);
-      }
-      for (const c of cands) {
+      for (const c of scans.get(sc)?.shapes ?? []) {
         const k = recKey(sc, d, c.bodyStart);
         if (knownKeys.has(k)) continue;
         const start = cdpPosOf(sc, c.bodyStart, d), end = cdpPosOf(sc, c.end, d);
@@ -7103,7 +7246,7 @@ function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean): HTMLEl
   row.title = '在代码里定位这一行';
   row.addEventListener('click', () => jumpToFrame(fr));
   const at = frameScriptOffset(fr);
-  if (at) prefetchFormat([at.sc]);
+  if (at) { prefetchFormat([at.sc]); prefetchRowView(at.sc, strong); }
   return row;
 }
 /** 一个值最早出现在哪一帧：从读到它的那一帧往上，局部变量里还有它的最外面一帧。null：读过的几帧里都有（更上面的没读，定不了） */
@@ -8651,12 +8794,13 @@ function fieldSamples(r: NetworkRequestInfo, f: WireField): IrSample[] {
   return samples;
 }
 /** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
-async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[] } = {}): Promise<SearchLead | null> {
+async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[] } = {}, owner: LocalOwner = 'field'): Promise<SearchLead | null> {
   if (given.length < 2) return null;
   // 2026-12-14（独立复核 #1）：按发请求的先后排好再搜：点哪一个请求都是同一组样本、同样的先后，搜出来一样
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   // 2026-12-15（match/1）：搜索的时间按字面量多少给（searchBudgetMs），不再固定 300 ms
-  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, budgetMs: searchBudgetMs(consts.length), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, 'field', '核对加密方式：搜算法的步骤出错');
+  // 'ahead'：和试密钥同时跑，两边都会慢一点，多给三成时间，搜到的不比单独跑少
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === 'ahead' ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, owner, '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
@@ -8945,6 +9089,7 @@ function wasmSignLines(r: NetworkRequestInfo, f: WireField, w: WasmLead, tried: 
 async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
   const seq = ++provSeq;
   dropLocalJobs('field');
+  dropLocalJobs('ahead');
   out.replaceChildren(provLine('info', '正在找写「' + f.path + '」的位置…'));
   // 开始记录时据此盯浏览器自带的函数（这个请求里像加密的请求头、Cookie 和发请求的 open、fetch）
   if (f.where === 'query' || f.where === 'header' || f.where === 'cookie') watchFor = { field: f.field, watches: watchesFor(r) };
@@ -9133,6 +9278,22 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   // 其余的直接在原文里找。原因写在进度那一行里
   let evidence = viewEvidenceCheck();
   const needs = new Map<Script, string>();
+  /** 在原文上看一遍：等还原视图有没有帮助、不等的话写入位置在哪（都记下来）；没看成返回 undefined */
+  const scanning = new Map<string, Promise<ViewGain | undefined>>();
+  const scanField = (sc: Script, wk: string): Promise<ViewGain | undefined> => {
+    const had = scanning.get(wk);
+    if (had) return had;
+    const run = localTry<FieldScan>({ job: 'field-scan', code: sc.source, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错').then((scan) => {
+      scanning.delete(wk);
+      if (!scan) return undefined;
+      if (viewGainBy.size >= 256) viewGainBy.delete(viewGainBy.keys().next().value as string);
+      viewGainBy.set(wk, scan.gain);
+      if (scan.writers) keepWriters(wk, scan.writers);
+      return scan.gain;
+    });
+    scanning.set(wk, run);
+    return run;
+  };
   /** 还没有还原视图的脚本要等还原视图的原因；空字符串：不用等，在原文里找。null：用户已经点了别的字段 */
   const viewNeed = async (sc: Script): Promise<string | null> => {
     const known = needs.get(sc);
@@ -9143,14 +9304,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       let gain = viewGainBy.get(wk);
       if (gain === undefined) {
         progress('正在 ' + scriptLabel(sc) + ' 里找写「' + f.path + '」的位置…');
-        const scan = await localTry<FieldScan>({ job: 'field-scan', code: sc.source, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错');
+        gain = await scanField(sc, wk);
         if (seq !== provSeq) return null;
-        if (scan) {
-          gain = scan.gain;
-          if (viewGainBy.size >= 256) viewGainBy.delete(viewGainBy.keys().next().value as string);
-          viewGainBy.set(wk, gain);
-          if (scan.writers) keepWriters(wk, scan.writers);
-        }
       }
       // 在原文上没看成（解析不了、超时）：照旧等还原视图
       why = gain === undefined ? '混淆的字段名要先解码' : gain ? VIEW_GAIN_TEXT[gain] : '';
@@ -9242,6 +9397,22 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   // 要等还原视图的几个脚本同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
   const firstScripts = [...byScript].slice(0, PROV_SCRIPT_MAX);
   if (!(await startViews(firstScripts.map(([sc]) => sc)))) return;
+  /**
+   * 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本。
+   * 2026-12-15：还不在列表里的内联脚本、eval 出来的脚本也算（选中了才加进列表）
+   */
+  const candidateMentions = (): { sc: Script; escaped: boolean }[] => [...scripts, ...(rtStatus === 'connected' ? unlistedScripts() : [])]
+    .filter((sc) => !prepared.some((p) => p.sc === sc)).map((sc) => ({ sc, m: fieldMention(sc, f.field, f.where === 'header') }))
+    .filter((x) => x.m !== null).map((x) => ({ sc: x.sc, escaped: x.m === 'escaped' }));
+  // 有要等还原视图的：等的时候分析字段的 Worker 闲着，先看一遍不在调用栈上、像是写了这个字段的脚本（调用栈上没有确认的写入时就要看它们，见下面的 candidates）
+  const waitingViews = (): boolean => seq === provSeq && firstScripts.some(([sc]) => typeof sc.recovered !== 'string' && viewInFlight.has(sc));
+  if (waitingViews()) void (async () => {
+    for (const { sc } of candidateMentions().filter((x) => scripts.includes(x.sc) && !firstScripts.some(([y]) => y === x.sc)).slice(0, PROV_EXTRA_MAX)) {
+      const wk = codeKey(sc, false, sc.source) + ':' + f.where + ':' + f.field;
+      if (!waitingViews()) return;
+      if (typeof sc.recovered !== 'string' && !viewGainBy.has(wk) && !evidence(sc)) await scanField(sc, wk);
+    }
+  })();
   for (const [sc, e] of firstScripts) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
   // 所有脚本放在一起对：写字段的函数和调用它的函数常常不在同一个文件里（写 code 的 k 在 8551，调用它的在 4678）
   /**
@@ -9259,13 +9430,6 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
     return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
   };
-  /**
-   * 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本。
-   * 2026-12-15：还不在列表里的内联脚本、eval 出来的脚本也算（选中了才加进列表）
-   */
-  const candidateMentions = (): { sc: Script; escaped: boolean }[] => [...scripts, ...(rtStatus === 'connected' ? unlistedScripts() : [])]
-    .filter((sc) => !prepared.some((p) => p.sc === sc)).map((sc) => ({ sc, m: fieldMention(sc, f.field, f.where === 'header') }))
-    .filter((x) => x.m !== null).map((x) => ({ sc: x.sc, escaped: x.m === 'escaped' }));
   const candidates = (): Script[] => candidateMentions().map((x) => x.sc);
   let res: RelatedResult;
   { const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX); if (!got) return; res = got; }
@@ -9433,6 +9597,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     code.textContent = x.w.text;
     row.append(tag, loc, code);
     row.title = '在还原后代码里定位这一行';
+    prefetchRowView(x.sc, false);
     row.addEventListener('click', () => {
       const pm = restoredPosOf.get(x.sc);
       const o = x.restored && pm ? mapRange(pm, 'gen-to-input', x.w.start, x.w.start + 1, x.sc.source)?.start ?? -1 : x.w.start;
@@ -9484,6 +9649,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
 async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
   const seq = ++provSeq;
   dropLocalJobs('field');
+  dropLocalJobs('ahead');
   const alive = (): boolean => seq === provSeq;
   const bin = isBinaryString(f.value);
   const bytes = bin ? latin1Bytes(f.value) : null;
@@ -9745,18 +9911,18 @@ function codeKey(sc: Script, restored: boolean, code: string): string {
 // 在页面里只读调用之前给每个候选走一遍语法树，一次 1.2～1.5 秒；点加密字段时解析脚本、找写入位置一段 0.2 秒。
 // 这些都交给专用的 Worker，面板这边只等结果。返回内容、加密字段各用各的 Worker：点字段不用等返回内容那边算完，反过来也一样。
 // 用户点了别的请求（别的字段）：这一类排着的活去掉；正在算的连 Worker 一起停掉（同步的计算中途停不下来），下一个活来了再开。
-type LocalOwner = 'resp' | 'field' | 'rec';
+type LocalOwner = 'resp' | 'field' | 'rec' | 'scan' | 'ahead';
 interface LocalPending { id: number; job: LocalJob; resolve: (v: any) => void; reject: (e: Error) => void }
 /** admitted：正在算的这个活内存预算已经放行（发给了 Worker）；running 有了、admitted 还没有，就是在等放行 */
 interface LocalLane { queue: LocalPending[]; running: LocalPending | null; worker: Worker | null; jobTimer: number | null; idleTimer: number | null; owner: LocalOwner; slot: BudgetSlot; admitted: boolean }
-const LANE_LABEL: Record<LocalOwner, string> = { resp: '分析返回内容的 Worker', field: '分析加密字段的 Worker', rec: '分析记录到的加密调用的 Worker' };
+const LANE_LABEL: Record<LocalOwner, string> = { resp: '分析返回内容的 Worker', field: '分析加密字段的 Worker', rec: '分析记录到的加密调用的 Worker', scan: '记录前分析脚本的 Worker', ahead: '同时搜算法步骤的 Worker' };
 const newLane = (owner: LocalOwner): LocalLane => {
   const lane: LocalLane = { queue: [], running: null, worker: null, jobTimer: null, idleTimer: null, owner, slot: null as unknown as BudgetSlot, admitted: false };
   // 内存预算（worker-budget.ts）：别的活放不下时，没有正在算的活的这个 Worker 关掉让出内存（里面留着的语法树下次重新解析）
   lane.slot = panelBudget.open(LANE_LABEL[owner], () => { if (lane.admitted) return false; stopLocalWorker(lane); return true; });
   return lane;
 };
-const localLanes: Record<LocalOwner, LocalLane> = { resp: newLane('resp'), field: newLane('field'), rec: newLane('rec') };
+const localLanes: Record<LocalOwner, LocalLane> = { resp: newLane('resp'), field: newLane('field'), rec: newLane('rec'), scan: newLane('scan'), ahead: newLane('ahead') };
 /** Worker 开不了（一个活都没做成就出错）：以后在面板的主线程上算，结果一样，只是算的时候界面会卡 */
 let localWorkerBroken = false;
 let localWorkerAnswered = false;
@@ -9864,6 +10030,44 @@ function dropLocalJobs(owner: LocalOwner): void {
 }
 /** 每个脚本里找到的加密 / 解密调用和它们附近的字面量：同一个页面上连着点几个请求、几个字段，用的是同一批脚本，不重新找 */
 const sitesBy = new Map<string, SitesResult>();
+/** 正在找的（同一份代码不找两遍） */
+const sitesRunning = new Map<string, Promise<SitesResult | null>>();
+interface SiteJob { sc: Script; restored: boolean; code: string; key: string; ck: string }
+/** 这些脚本里原文像是有加密 / 解密调用的（有还原视图的用还原后的代码），按原来的先后 */
+function siteJobs(list: Script[], kind: 'decrypt' | 'encrypt'): SiteJob[] {
+  return list.flatMap((sc) => {
+    const restored = typeof sc.recovered === 'string' && !!restoredPosOf.get(sc), code = restored ? (sc.recovered as string) : sc.source;
+    if (code.length > 3_000_000 || !(kind === 'encrypt' ? /encrypt|encipher/i : /decrypt|decipher/i).test(code)) return [];
+    return [{ sc, restored, code, key: localKey(sc, restored, code), ck: codeKey(sc, restored, code) + ':' + kind }];
+  });
+}
+/** 一份代码里的加密 / 解密调用：找过的直接给，正在找的等它，没找过的在 owner 的 Worker 里找 */
+function sitesOf(j: SiteJob, kind: 'decrypt' | 'encrypt', owner: LocalOwner): Promise<SitesResult | null> {
+  const hit = sitesBy.get(j.ck);
+  if (hit) return Promise.resolve(hit);
+  const on = sitesRunning.get(j.ck);
+  if (on) return on;
+  const run = localTry<SitesResult>({ job: 'sites', code: j.code, kind }, owner, '本地' + (kind === 'encrypt' ? '加密' : '解密') + '核对：分析 ' + shortUrl(j.sc.url) + ' 出错').then((got) => {
+    sitesRunning.delete(j.ck);
+    if (got) { if (sitesBy.size >= 24) sitesBy.delete(sitesBy.keys().next().value as string); sitesBy.set(j.ck, got); }
+    return got;
+  });
+  sitesRunning.set(j.ck, run);
+  return run;
+}
+/**
+ * 按先后一个个找，没人找过、没人正在找的才找（2026-12-17 用户：「找找让用户等待的地方哪里可以变快」）：要看的脚本有好几个时，
+ * 自己的 Worker 和记录前分析脚本的 Worker 各拿各的，用的地方（localDecrypt）照旧按先后取结果。ahead：放得下才做，不挤掉别的 Worker
+ */
+const SITES_AHEAD_MAX = 10;
+async function pumpSites(jobs: SiteJob[], kind: 'decrypt' | 'encrypt', owner: LocalOwner, on: () => boolean, ahead: boolean): Promise<void> {
+  for (const j of jobs.slice(0, SITES_AHEAD_MAX)) {
+    if (!on()) return;
+    if (sitesBy.has(j.ck) || sitesRunning.has(j.ck)) continue;
+    if (ahead && estimateBytes(j.code.length, LOCAL_BYTES_PER_CHAR) > PANEL_WORKER_LIMIT - panelBudget.total() + localLanes[owner].slot.held) return;
+    await sitesOf(j, kind, owner);
+  }
+}
 async function localDecrypt(value: string, list: Script[], skip: Set<string>, alive: () => boolean, progress: (text: string) => void, kind: 'decrypt' | 'encrypt' = 'decrypt', deadline = Infinity): Promise<LocalDecrypt | null> {
   const word = kind === 'encrypt' ? '加密' : '解密';
   const owner: LocalOwner = kind === 'encrypt' ? 'field' : 'resp';
@@ -9871,30 +10075,26 @@ async function localDecrypt(value: string, list: Script[], skip: Set<string>, al
   const literals: SecretSource[] = [];
   // deadline：请求里的字段点一下就要有结果，整个过程有时间上限；返回内容不限（每一步自己有上限）
   const left = (ms: number): number => Math.max(200, Math.min(ms, deadline - Date.now()));
-  for (const sc of list) {
+  const jobs = siteJobs(list, kind).filter((j) => !skip.has(j.key));
+  let looking = true;
+  const on = (): boolean => looking && alive() && Date.now() <= deadline;
+  void pumpSites(jobs, kind, owner, on, false);
+  if (jobs.length > 1) void pumpSites(jobs, kind, 'scan', on, true);
+  for (const j of jobs) {
     if (res.used.length >= 8 || Date.now() > deadline) break;
-    const pm = restoredPosOf.get(sc);
-    const restored = typeof sc.recovered === 'string' && !!pm;
-    const code = restored ? (sc.recovered as string) : sc.source;
-    const key = localKey(sc, restored, code);
-    if (skip.has(key) || code.length > 3_000_000 || !(kind === 'encrypt' ? /encrypt|encipher/i : /decrypt|decipher/i).test(code)) continue;
-    skip.add(key);
-    const ck = codeKey(sc, restored, code) + ':' + kind;
-    let got = sitesBy.get(ck) ?? null;
-    if (!got) {
-      progress('正在 ' + shortUrl(sc.url) + ' 里找' + word + '的调用…');
-      got = await localTry<SitesResult>({ job: 'sites', code, kind }, owner, '本地' + word + '核对：分析 ' + shortUrl(sc.url) + ' 出错');
-      if (!alive()) return null;
-      if (!got) continue;
-      if (sitesBy.size >= 24) sitesBy.delete(sitesBy.keys().next().value as string);
-      sitesBy.set(ck, got);
-    }
-    if (!got.sites.length) continue;
+    const { sc, restored, code } = j;
+    if (skip.has(j.key)) continue;
+    skip.add(j.key);
+    if (!sitesBy.has(j.ck)) progress('正在 ' + shortUrl(sc.url) + ' 里找' + word + '的调用…');
+    const got = await sitesOf(j, kind, owner);
+    if (!alive()) { looking = false; return null; }
+    if (!got?.sites.length) continue;
     const idx = res.used.length;
     res.used.push({ sc, restored, code, sites: got.sites });
     res.siteCount += got.sites.length;
     for (const l of got.literals) literals.push({ ...l, script: String(idx) });
   }
+  looking = false;
   if (!res.used.length) return res;
   res.literals = literals.length;
   const count = (s: CipherResult): void => { res.tried += s.stats.tried; res.keys = Math.max(res.keys, s.stats.keys + s.stats.passphrases); };
@@ -11421,7 +11621,6 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
 }
 
 /** 超过这个规模的代码不加语法高亮（真实归档还原后约 9 千行、37 万字符，在范围内） */
-const HIGHLIGHT_MAX_LINES = 20000;
 /** 每一栏的渲染序号：后台上色发现这一栏已经重新渲染过就停下 */
 const renderSeqOf = new WeakMap<HTMLElement, number>();
 
@@ -11482,7 +11681,8 @@ function highlightLater(pre: HTMLPreElement, lines: string[], seq: number): void
   const html: (string[] | undefined)[] = filler ? filler.colored : new Array(nChunks);
   const hasColor = filler ? filler.hasColor : new Uint8Array(nChunks);
   let state = HIGHLIGHT_START;
-  let c = 0;
+  // 每块开头的状态都有了：填的时候直接带颜色（fillChunk），不用先从头算一遍
+  let c = filler?.states ? nChunks : 0;
   /** 各块的元素（静态快照）；算完颜色后取 */
   let chunkEls: Element[] | null = null;
   let rowH = 20;
@@ -11562,8 +11762,6 @@ function refreshTextMarks(pre: HTMLPreElement): void {
   if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
 }
 
-/** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
-const CODE_CHUNK_ROWS = 200;
 /**
  * 2026-11-30 nhsa（3.4 MB）实测：content-visibility: auto 只跳过屏幕外的排版，样式仍按整栏几十万个元素计算，
  * 选脚本、还原时一次就要几百毫秒到一秒，面板卡住。超过这么多行的代码，屏幕外的块用 content-visibility: hidden（连样式都不算），
@@ -11586,7 +11784,7 @@ function watchChunks(pre: HTMLPreElement): void {
       if (e.isIntersecting && !wordChunks.has(el)) addWordMarks(el);
     }
   }, { root: pre, rootMargin: '2000px 0px 2000px 0px' });
-  for (const c of pre.getElementsByClassName('code-chunk')) io.observe(c);
+  for (const c of Array.from(pre.getElementsByClassName('code-chunk'))) io.observe(c);
   chunkWatchers.set(pre, io);
 }
 const HIGHLIGHT_MAX_CHARS = 2_000_000;
@@ -11612,6 +11810,8 @@ interface ChunkFiller {
   colored: (string[] | undefined)[];
   /** 已经是带颜色写法的块 */
   hasColor: Uint8Array;
+  /** 每块开头的高亮状态（Worker 算好的）：有它，填的时候直接带颜色，不用等前面的都算完 */
+  states: Uint8Array | null;
 }
 const fillers = new WeakMap<HTMLElement, ChunkFiller>();
 
@@ -11629,7 +11829,7 @@ function fillChunk(pre: HTMLPreElement, f: ChunkFiller, ci: number): void {
   if (!chunk || chunk.parentNode !== pre) return;
   const c = ci * CODE_CHUNK_ROWS;
   const n = Math.min(CODE_CHUNK_ROWS, f.lines.length - c);
-  const col = f.colored[ci];
+  const col = f.colored[ci] ?? (f.states ? highlightLinesFrom(f.lines.slice(c, c + n), unpackState(f.states[ci])).html : undefined);
   let html = '<table class="code-table"><tbody>';
   for (let i = c; i < c + n; i++) html += codeRowHtml(i, f.gutterWidth, col ? col[i - c] : esc(f.lines[i]));
   chunk.innerHTML = html + '</tbody></table>';
@@ -11646,7 +11846,7 @@ function fillChunk(pre: HTMLPreElement, f: ChunkFiller, ci: number): void {
   addWordMarks(chunk);
 }
 
-function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
+function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }, hl?: Uint8Array): void {
   // 重新渲染后旧的搜索高亮已不在页面上
   try { for (const st of Object.values(searchStates)) if (st.pre === pre) { st.matches = []; st.marks = []; st.current = -1; } } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
   pauseLog(paneName(pre) + ' render: h=' + pre.clientHeight + ' top=' + Math.round(pre.scrollTop));
@@ -11684,7 +11884,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
     }
     pre.innerHTML = html;
     const chunks = Array.from(pre.children) as HTMLElement[];
-    const f: ChunkFiller = { seq: hlSeq, lines, gutterWidth, chunks, filled: new Uint8Array(nChunks), colored: new Array(nChunks), hasColor: new Uint8Array(nChunks) };
+    const f: ChunkFiller = { seq: hlSeq, lines, gutterWidth, chunks, filled: new Uint8Array(nChunks), colored: new Array(nChunks), hasColor: new Uint8Array(nChunks), states: hl?.length === nChunks ? hl : null };
     fillers.set(pre, f);
     watchChunks(pre);
     // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算；按行号取行时先填它所在的块
@@ -13249,6 +13449,8 @@ let connectWanted = false;
 /** 后台答复过这次连接请求（开始连接、已连接或出错） */
 let connectAcked = false;
 let connectTimer: number | null = null;
+/** 用户自己断开了（点「断开」，或在 Chrome 的提示条上点「取消」）：不再自动连，点「连接」再连（见 autoConnect） */
+let connectOff = false;
 
 // ── 初始化：连接到 Background ──
 rtTabIdEl.textContent = String(inspectedTabId);
@@ -13351,6 +13553,14 @@ function requestConnect(): void {
   };
   connectTimer = window.setTimeout(check, 3000);
 }
+/**
+ * 2026-12-17 用户：「点到OB这个面板自动连接」。面板这一页第一次点到它时才加载，加载好就连；以后再点到它（devtools.ts 的 onShown），断着的也连上
+ */
+function autoConnect(): void {
+  if (connectOff || rtStatus === 'connected' || rtStatus === 'connecting') return;
+  requestConnect();
+}
+(window as any).__obShown = autoConnect;
 // 保活：给后台发消息会重置它的闲置计时（Chrome 闲置 30 秒关掉 Service Worker，关掉后要重连，状态也要重新取）
 setInterval(() => { try { rtPort?.postMessage({ type: 'ping' }); } catch { /* 断了由 onDisconnect 重连 */ } }, 20000);
 
@@ -13371,6 +13581,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       }
       rtStatus = ev.status;
       rtRuntimeEnabled = (ev.status === 'connected');
+      if (ev.status === 'disconnected' && ev.error === 'canceled_by_user') connectOff = true;
       // 断点下在插件的调试会话里：会话断开，断点也就没了
       if (ev.status !== 'connected' && userBreakpoints.length) { userBreakpoints.length = 0; markBreakpointRows(activeScript); }
       if (ev.status === 'connected') sendSkipDebuggerSetting();
@@ -13671,18 +13882,12 @@ function updateRtPauseUI(info: DebuggerPausedInfo): void {
 }
 
 // ── 按钮事件 ──
-btnRtConnect.addEventListener('click', () => requestConnect());
-// 主脚本执行完之前点的「连接」（panel-early.ts 记下的）：现在照着连接
-{
-  const early = (window as any).__obEarly as { ready?: boolean; connect?: boolean } | undefined;
-  if (early) {
-    early.ready = true;
-    // 等这个脚本整个执行完再连：现在就调，requestConnect 会用到下面还没初始化的变量（实测抛 ReferenceError，整个面板脚本停在这里）
-    setTimeout(() => { if (early.connect) { early.connect = false; requestConnect(); } }, 0);
-  }
-}
+btnRtConnect.addEventListener('click', () => { connectOff = false; requestConnect(); });
+// 等这个脚本整个执行完再连：现在就调，requestConnect 会用到下面还没初始化的变量（实测抛 ReferenceError，整个面板脚本停在这里）
+setTimeout(autoConnect, 0);
 
 btnRtDisconnect.addEventListener('click', () => {
+  connectOff = true;
   if (!rtPort) return;
   rtPort.postMessage({ type: 'debugger-disconnect', tabId: inspectedTabId });
 });

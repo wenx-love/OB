@@ -34,6 +34,30 @@ export type Mode = 'code' | 'block-comment' | 'template' | 'string-dq' | 'string
 export interface HighlightState { mode: Mode; prevEndsExpr: boolean; prevWasDot: boolean }
 export const HIGHLIGHT_START: HighlightState = { mode: 'code', prevEndsExpr: false, prevWasDot: false };
 
+/** 代码栏大文件每块多少行（panel.ts 按块显示、按块上色） */
+export const CODE_CHUNK_ROWS = 200;
+/** 超过这么多行的代码才按块显示：少的整份一次画好 */
+export const HIGHLIGHT_MAX_LINES = 20000;
+const MODES: Mode[] = ['code', 'block-comment', 'template', 'string-dq', 'string-sq'];
+const packState = (s: HighlightState): number => MODES.indexOf(s.mode) * 4 + (s.prevEndsExpr ? 2 : 0) + (s.prevWasDot ? 1 : 0);
+export const unpackState = (n: number): HighlightState => ({ mode: MODES[n >> 2] ?? 'code', prevEndsExpr: (n & 2) !== 0, prevWasDot: (n & 1) !== 0 });
+/**
+ * 每块（CODE_CHUNK_ROWS 行）开头的高亮状态（2026-12-17 用户：「主题渲染后的……你看看速度能不能加快」）。上色有跨行的状态，只能从头按顺序算，
+ * 原来显示到中间的一块时先是没颜色的，等前面的都在后台算完才有。生成还原视图、格式化的 Worker 顺带算好每块开头的状态，
+ * 显示到哪一块就直接带颜色画。行数不到按块显示的：不用算，返回 undefined
+ */
+export function chunkStates(code: string): Uint8Array | undefined {
+  const lines = code.split('\n');
+  if (lines.length <= HIGHLIGHT_MAX_LINES) return undefined;
+  const out = new Uint8Array(Math.ceil(lines.length / CODE_CHUNK_ROWS));
+  let state = HIGHLIGHT_START;
+  for (let c = 0; c < out.length; c++) {
+    out[c] = packState(state);
+    state = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state).state;
+  }
+  return out;
+}
+
 /** 逐行高亮；返回与输入行一一对应的 HTML */
 export function highlightLines(lines: string[]): string[] {
   return highlightLinesFrom(lines, HIGHLIGHT_START).html;

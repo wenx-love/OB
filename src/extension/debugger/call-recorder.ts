@@ -431,6 +431,27 @@ export const STRINGS_LISTS_READER = 'function(){"use strict";var out=[],i,j,t,n,
 export const ARGS_STRINGS = '(function(t){var o=[];if(t===null||(typeof t!=="object"&&typeof t!=="function"))return o;var n=t.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=t[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o})(arguments)';
 const WATCH_FRAMES = 8;
 /**
+ * 2026-12-17 用户（网易云：输入“周杰伦”，点「记录加密调用」，再点页面上的搜索，没有搜；停止记录就能搜）。点了面板再点回页面，浏览器先告诉页面「得到焦点了」，
+ * 紧接着才是鼠标按下。网易云的搜索框一得到焦点就发搜索建议和打点，都要加密：记录的断点停在这里，随后到的鼠标按下、松开 Chrome 直接丢掉，恢复以后也不补
+ * （登录后实测，三次点击页面一次都没收到；停止记录以后同样的点法，焦点之后 2 毫秒就是按下）。所以页面重新得到焦点引起的那段代码里不停，点击送得到。
+ *  - 只认浏览器给的：焦点没有从页面里别处过来（relatedTarget），也不是鼠标点到它上面引起的（sourceCapabilities；点到输入框上的，按下已经收到了，照样停）
+ *  - 页面脚本自己调 focus() 的（点开搜索弹窗、光标放进去），样子和它一样：用户刚操作过页面（userActivation，5 秒以内）的当成这一种，照样停
+ *  - 处理这个事件的可能是别的窗口（iframe 里的输入框调用外面那一页的加密函数）：上一层、最外层、里面的几个都看；看不了的（跨域）跳过
+ * 只用来下在不会停在半路的函数上：它的入口和返回处在同一次事件里，两处都不停，别的调用照样对得上。async 函数、生成器的返回可能在别的时候，入口不停就
+ * 不知道进去过，照旧都停（见 stopWhen）
+ *
+ * UNLESS_PRESS：再加上鼠标（手指、笔）刚按下的那段处理里也不停。同一天在网易云接着实测：从别处点回页面，按下收到了，页面在按下的处理里调用了一个遍历数组的
+ * 工具函数，它是往里追时加进来的，断点停了两次，90 毫秒以后的松开被丢掉，这一次点击就没了。只给猜的函数用（见 guessed）：认出的加密函数、写字段的函数
+ * 在按下的处理里照样停，按下就发请求的页面（选下拉框里的一条）还记得到。页面脚本自己造的按下（不是 isTrusted 的）没有松开要等，照样停
+ */
+const unless = (press: boolean): string => '(() => { try { const g = globalThis; if (!g.document) return true;'
+  + ' const back = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.type === "focus" || e.type === "focusin") && e.relatedTarget === null && e.sourceCapabilities === null && w.navigator.userActivation.isActive === false'
+  + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : '') + ' } catch { return false } };'
+  + ' if (back(g) || (g.parent !== g && back(g.parent)) || (g.top !== g.parent && back(g.top))) return false;'
+  + ' for (let i = 0; i < g.length && i < 8; i++) if (back(g[i])) return false;'
+  + ' return true } catch { return true } })()';
+export const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true);
+/**
  * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
  * 也就是 >= "N=" 且 < "N>"（'>' 紧跟在 '=' 后面）
  */
@@ -1137,8 +1158,8 @@ export class CallRecorder {
           const loc = await this.locationOf(o.objectId);
           // 又换了网页：不下了，新网页最前面那次停下时下。接着下的话，这里求到的可能已经是新网页里的，两边抢着下同一处
           if (doc !== this.docs) break;
-          const condition = watchCondition(w);
-          const bp = await this.put('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, ...(condition ? { condition } : {}) });
+          const only = watchCondition(w), condition = only ? '(' + only + ') && ' + UNLESS_REFOCUS : UNLESS_REFOCUS;
+          const bp = await this.put('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, condition });
           const id = String(bp?.breakpointId ?? '');
           if (!id) continue;
           // 等答复的时候网页换了：它随旧网页没了（见 reset），不用撤
@@ -1536,8 +1557,8 @@ export class CallRecorder {
     if (!byUrl) this.dropSite(placeKey({ scriptId: p.scriptId, ...pos }));
     let r: any, via: string | undefined;
     try {
-      r = byUrl ? await this.put('Debugger.setBreakpointByUrl', { ...(p.url ? (how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url }) : { scriptHash: p.hash }), ...pos })
-        : await this.put('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos } });
+      r = byUrl ? await this.put('Debugger.setBreakpointByUrl', { ...(p.url ? (how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url }) : { scriptHash: p.hash }), ...pos, ...this.stopWhen(index) })
+        : await this.put('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos }, ...this.stopWhen(index) });
     } catch (e) {
       via = byUrl || role !== 'return' ? undefined : this.mateAt(index, p.scriptId, at, !!how.early);
       if (!via) throw e;
@@ -1560,6 +1581,9 @@ export class CallRecorder {
     this.bps.set(via ? via + ' + ' + index : id, { point: index, role, byUrl, at, ...(via ? { via } : {}), ...(how.early ? { early: true } : {}), ...(how.exact ? { exact: true } : {}), ...(how.extra ? { extra: true } : {}), ...(byUrl ? { old: there } : {}), in: byUrl ? placed.filter((x) => doc === this.docs && samePlace(x, at)).map((x) => String(x?.scriptId ?? '')) : [p.scriptId] });
     return there;
   }
+
+  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_PRESS）：肯定不会停在半路的才加条件，看不出来的每次都停 */
+  private stopWhen(index: number): { condition?: string } { return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) ? UNLESS_PRESS : UNLESS_REFOCUS } : {}; }
 
   /**
    * V8 在同一处只让下一个按编号的断点。往上找到的调用者（见 climb）本来就是要记的函数时，返回处两边都要：一边记参数和返回值，一边告诉面板、接着往里追它调用的函数。
@@ -3187,8 +3211,8 @@ export class CallRecorder {
     const put = (await Promise.all(off.map(async ([id, b]) => {
       b.off = false;
       if (!b.byUrl) this.dropSite(placeKey({ scriptId: b.in?.[0], ...b.at }));
-      const r = await (b.byUrl ? this.send('Debugger.setBreakpointByUrl', { ...(p.url ? { url: p.url } : { scriptHash: p.hash }), ...b.at })
-        : this.send('Debugger.setBreakpoint', { location: { scriptId: b.in?.[0] ?? '', ...b.at } })).catch(() => null);
+      const r = await (b.byUrl ? this.send('Debugger.setBreakpointByUrl', { ...(p.url ? { url: p.url } : { scriptHash: p.hash }), ...b.at, ...this.stopWhen(index) })
+        : this.send('Debugger.setBreakpoint', { location: { scriptId: b.in?.[0] ?? '', ...b.at }, ...this.stopWhen(index) })).catch(() => null);
       const now = String(r?.breakpointId ?? id);
       // 等答复的时候换了网页。按编号下的随旧网页没了；按地址下的可能到了新网页里才放上，它这时可能正在转圈（见 settleEntry）
       if (doc !== this.docs) { if (!b.byUrl) { if (r) this.discard(now); return []; } void this.settleEntry(index + ' ', Promise.resolve()); }
@@ -3463,6 +3487,8 @@ export class CallRecorder {
           const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at), locs);
           let ok = false;
           this.climbedIdx.add(idx);
+          // 先看它会不会停在半路：下断点时要用（见 stopWhen）
+          this.mayWait(idx, fr);
           for (const r of [...rets, ...extra]) if (await this.setReturn(idx, { ...point, doc }, r, !tail && !!end && samePlace(r, end), !!t && /\s/.test(t.src[scriptOffset(t, r)] ?? ''), extra.includes(r))) ok = true;
           if (!this.active) break;
           if (this.past(gen)) { this.removeBps(idx); this.gone.add(idx); break; }

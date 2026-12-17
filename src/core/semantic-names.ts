@@ -24,6 +24,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { traverseWhere, walkUp } from './quick-walk.js';
 import type { CdpPosition } from './capture-plan.js';
 
 // ── 请求字段 ──
@@ -531,13 +532,15 @@ function evalBlocks(scopePath: NodePath, name: string, newName?: string): boolea
  */
 export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOriginal: (d: number) => { offset: number; exact: boolean }): SemanticApplyRecord[] {
   if (plan.length === 0) return [];
+  if (!plan.length) return [];
   const want = new Map<number, SemanticPlanItem>();
   for (const p of plan) want.set(p.declStart, p);
   const found = new Map<number, Binding>();
   const used = new Set<string>();
-  traverse(ast, {
-    // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
-    Identifier(p: NodePath<t.Identifier>) { if (p.isReferencedIdentifier() || (p as NodePath).isBindingIdentifier()) used.add(p.node.name); },
+  // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
+  walkUp(ast, (n, parent, grand) => { if (n.type === 'Identifier' && (t.isReferenced(n, parent, grand) || t.isBinding(n, parent, grand))) used.add(n.name); });
+  const declared = (n: any): boolean => { if (n.type !== 'Identifier' || typeof n.start !== 'number') return false; const o = toOriginal(n.start); return o.exact && want.has(o.offset); };
+  traverseWhere(ast, declared, {
     Scope(p: NodePath) {
       for (const b of Object.values(p.scope.bindings) as Binding[]) {
         const s = b.identifier.start;

@@ -14,6 +14,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { someNode, traverseWhere } from './quick-walk.js';
 import { parseCode } from './parser.js';
 
 export interface ApiRoleItem {
@@ -227,7 +228,8 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     if (b) record(b, fname, fact);
   };
 
-  traverse(ast as any, {
+  const jsencrypt = someNode(ast, (n) => n.type === 'Identifier' && n.name === 'JSEncrypt');
+  traverseWhere(ast, (n) => n.type === 'CallExpression' && t.isMemberExpression(n.callee) && (jsencrypt || rootOf(n.callee)?.name === 'CryptoJS'), {
     CallExpression(q: NodePath<t.CallExpression>) {
       const cp = pathOf(q.node.callee);
       if (!cp) return;

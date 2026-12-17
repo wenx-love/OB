@@ -12,7 +12,7 @@
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
-import { traverse } from './transforms/_common.js';
+import { traverseLight, traverseWhere } from './quick-walk.js';
 
 // ── 常量表（按定义算） ──
 
@@ -142,7 +142,7 @@ export function fnName(f: NodePath<t.Function>): string {
  * 也是作者给它的名字：按名字认加密、解密函数时一样算（只用来决定在哪里记录、先试哪个函数，结论仍靠运行时的值）。
  * 这个名字的绑定必须就是那个函数（函数声明、只赋值一次的变量的初始值是函数）。键：函数节点的 start；值：这些名字（最多 4 个）
  */
-export function publishedNames(ast: File): Map<number, string[]> {
+export function publishedNames(ast: File, want: (name: string) => boolean = () => true): Map<number, string[]> {
   const out = new Map<number, string[]>();
   const fnOf = (p: NodePath, name: string): t.Function | null => {
     const b = p.scope.getBinding(name);
@@ -161,25 +161,29 @@ export function publishedNames(ast: File): Map<number, string[]> {
     out.set(f.start, l);
   };
   const keyOf = (k: t.Node, computed: boolean): string | null => (!computed && t.isIdentifier(k) ? k.name : t.isStringLiteral(k) ? k.value : null);
-  traverse(ast, {
+  const other = (key: string | null, name: string): boolean => !!key && key !== name && want(key);
+  const wanted = (n: any): boolean => n.type === 'ObjectProperty' ? t.isIdentifier(n.value) && other(keyOf(n.key, n.computed), n.value.name)
+    : n.type === 'AssignmentExpression' ? n.operator === '=' && t.isMemberExpression(n.left) && t.isIdentifier(n.right) && other(keyOf(n.left.property, n.left.computed), n.right.name)
+    : n.type === 'ExportSpecifier' && other(t.isIdentifier(n.exported) ? n.exported.name : n.exported.value, n.local.name);
+  traverseWhere(ast, wanted, {
     // { encrypt: A }：简写的 { decrypt } 函数自己就叫这个名字，不用再记
     ObjectProperty(p: NodePath<t.ObjectProperty>) {
       const n = p.node;
       const key = keyOf(n.key, n.computed);
-      if (key && t.isIdentifier(n.value) && n.value.name !== key) add(fnOf(p, n.value.name), key);
+      if (key && t.isIdentifier(n.value) && other(key, n.value.name)) add(fnOf(p, n.value.name), key);
     },
     // x.decrypt = k、exports["decrypt"] = k
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const n = p.node;
       if (n.operator !== '=' || !t.isMemberExpression(n.left) || !t.isIdentifier(n.right)) return;
       const key = keyOf(n.left.property, n.left.computed);
-      if (key && key !== n.right.name) add(fnOf(p, n.right.name), key);
+      if (key && other(key, n.right.name)) add(fnOf(p, n.right.name), key);
     },
     // export { k as decrypt }
     ExportSpecifier(p: NodePath<t.ExportSpecifier>) {
       const n = p.node;
       const name = t.isIdentifier(n.exported) ? n.exported.name : n.exported.value;
-      if (name !== n.local.name) add(fnOf(p, n.local.name), name);
+      if (other(name, n.local.name)) add(fnOf(p, n.local.name), name);
     },
   } as any);
   return out;
@@ -209,6 +213,8 @@ function wideValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node
   const raw = typeof (p.node as any).extra?.raw === 'string' ? (p.node as any).extra.raw as string : String(v);
   return { value: (neg ? 0x100000000 - m : m) % 0x100000000, node: neg ? p.parentPath.node : p.node, text: (neg ? '-' : '') + raw };
 }
+/** 各组的标准值里不到 0x10000 的 */
+const SMALL = new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0).filter((v) => v < 0x10000));
 /** 各组的标准值：改过的常量不会是别的标准值（MD5 的初始值写在第一个轮常量前面，按位置找时不能当成改过的轮常量） */
 const KNOWN = (): Set<number> => new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0));
 /**
@@ -249,12 +255,24 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   const lits: Lit[] = [];
   const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn']; usedIn: number[] }[] = [];
   const strings: { value: string; start: number; fn: CryptoFinding['fn'] }[] = [];
+  const homes = new Map<t.Node, { key: number; fn: CryptoFinding['fn'] }>();
   const fnOf = (p: NodePath): { key: number; fn: CryptoFinding['fn'] } => {
-    const f = p.getFunctionParent() as NodePath<t.Function> | null;
-    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f), ...(f.node.body.start != null ? { body: f.node.body.start } : {}) } } : { key: -1, fn: null };
+    const f = p.getFunctionParent() as NodePath<t.Function> | null, had = f ? homes.get(f.node) : undefined;
+    if (had) return had;
+    const r = f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f), ...(f.node.body.start != null ? { body: f.node.body.start } : {}) } } : { key: -1, fn: null };
+    if (f) homes.set(f.node, r);
+    return r;
   };
-  traverse(ast, {
+  const numbers = (n: any): (number | null)[] | null => {
+    if (n.type !== 'ArrayExpression' || n.elements.length < 64 || n.start == null) return null;
+    const vals = (n as t.ArrayExpression).elements.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
+    return vals.filter((v) => v !== null).length < 64 ? null : vals;
+  };
+  traverseLight(ast, {
     NumericLiteral(p: NodePath<t.NumericLiteral>) {
+      // 小的数既不是哪一组的标准值，也不当改过的常量
+      const v = p.node.value;
+      if (v < 0x10000 && !SMALL.has(v) && !p.parentPath.isUnaryExpression({ operator: '-' })) return;
       const iv = intValue(p);
       if (!iv) {
         const w = wideValue(p);
@@ -265,11 +283,16 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       const { key, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
     },
+    StringLiteral(p: NodePath<t.StringLiteral>) {
+      const v = p.node.value;
+      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+    },
+  });
+  // 数组要看哪些函数用到存它的变量：要作用域
+  traverseWhere(ast, (n) => numbers(n) !== null, {
     ArrayExpression(p: NodePath<t.ArrayExpression>) {
-      const els = p.node.elements;
-      if (els.length < 64 || p.node.start == null) return;
-      const vals = els.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
-      if (vals.filter((v) => v !== null).length < 64) return;
+      const vals = numbers(p.node);
+      if (!vals || p.node.start == null) return;
       // 表存在哪个变量里（var S = [...]、S = [...]）：哪些函数引用了这个变量
       const usedIn: number[] = [];
       try {
@@ -284,11 +307,7 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       } catch { /* 找不到绑定：不写谁用了它 */ }
       arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn, usedIn });
     },
-    StringLiteral(p: NodePath<t.StringLiteral>) {
-      const v = p.node.value;
-      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
-    },
-  } as any);
+  });
   const byFn = new Map<number, Lit[]>();
   for (const l of lits) { const a = byFn.get(l.fnKey) ?? []; a.push(l); byFn.set(l.fnKey, a); }
   const out: CryptoFinding[] = [];
@@ -441,8 +460,9 @@ const CRYPTOJS_HASH: Record<string, string> = { MD5: 'MD5', SHA1: 'SHA-1', SHA22
 
 export function hashCandidates(ast: File): HashCandidate[] {
   const out: HashCandidate[] = [];
-  const seenCjs = new Set<string>();
-  traverse(ast, {
+  const seenCjs = new Set<string>(), named = new Set<t.Node>();
+  traverseLight(ast, { Function(p: NodePath<t.Function>) { const name = fnName(p); if (name && NAME_ALGO.some(([re]) => re.test(name))) named.add(p.node); } });
+  traverseWhere(ast, (n) => named.has(n) || (n.type === 'MemberExpression' && t.isIdentifier(n.object, { name: 'CryptoJS' })), {
     Function(p: NodePath<t.Function>) {
       const name = fnName(p);
       // b64_ / str_ 开头的不是十六进制输出：仍然核对（standardVectorMatch 认 Base64）；只收一个参数以内的

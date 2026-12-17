@@ -18,6 +18,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { freshScopes, traverseWhere } from './quick-walk.js';
 
 /** 读到、调用都不改动外部状态的内置名字（解码与旋转代码里常见）。不含 Object、JSON、window 这类能改写全局的 */
 const PURE_GLOBALS = new Set(['parseInt', 'parseFloat', 'String', 'Number', 'Boolean', 'Math', 'Array', 'RegExp', 'isNaN', 'isFinite',
@@ -150,11 +151,12 @@ function namedInStrings(ast: File, names: string[], skip: t.Node[]): boolean {
 }
 
 export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
-  (traverse as any).cache?.clear?.();
+  freshScopes(ast);
   const out: DeadDecoderRemoval[] = [];
   // 候选 A：函数声明或 var 声明的字符串数组
   const arrays: Binding[] = [];
-  traverse(ast as any, {
+  // 声明它的作用域一定在这个数组外面
+  traverseWhere(ast, stringArray, {
     Scope(p: NodePath) {
       for (const b of Object.values((p.scope as any).bindings) as Binding[]) {
         if (b.scope === p.scope && arrayHolder(b) && !arrays.includes(b)) arrays.push(b);
@@ -236,12 +238,13 @@ const WINDOW_PROPS = new Set(['location', 'name', 'status', 'defaultStatus', 'op
 export function implicitGlobalAssignments(ast: File): { name: string; id: t.Identifier }[] {
   const seen = new Set<string>();
   const out: { name: string; id: t.Identifier }[] = [];
-  traverse(ast as any, {
+  const plain = (n: t.AssignmentExpression): boolean => n.operator === '=' && t.isIdentifier(n.left) && !/^on[a-z]+$/.test(n.left.name) && !WINDOW_PROPS.has(n.left.name);
+  traverseWhere(ast, (n) => n.type === 'AssignmentExpression' && plain(n), {
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const left = p.node.left;
-      if (p.node.operator !== '=' || !t.isIdentifier(left)) return;
+      if (!plain(p.node) || !t.isIdentifier(left)) return;
       const name = left.name;
-      if (seen.has(name) || /^on[a-z]+$/.test(name) || WINDOW_PROPS.has(name) || p.scope.getBinding(name)) return;
+      if (seen.has(name) || p.scope.getBinding(name)) return;
       seen.add(name);
       out.push({ name, id: left });
     },
