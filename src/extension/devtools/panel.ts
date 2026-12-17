@@ -53,6 +53,8 @@ import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PA
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import type { ShapeCandidate } from '../../core/shape-candidates.js';
 import { subtleMatch, type SubtleHit } from '../../core/subtle-match.js';
+import { longText, sameLong, type LongText } from '../../core/long-text.js';
+import type { KeyUses } from '../../core/key-uses.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn, waitsForOthers, DOUBT } from '../../core/repro-code.js';
 import { sameData, type CipherCall, type PageResult } from '../../core/cipher-call.js';
@@ -3877,7 +3879,7 @@ function bodyPlainAtoms(r: NetworkRequestInfo, f: WireField): Atom[] {
 /** 每个脚本里写着的 RSA 密钥的模（Worker 里找；按脚本留着，同一页上的请求都用） */
 const rsaModuliBy = new Map<string, RsaModulus[]>();
 interface BodyRsa { sc: Script; key: RsaModulus; blocks: number }
-/** 每个请求的正文像不像用页面脚本里写着的 RSA 密钥加密的（「请求体」一节和点字段时共用） */
+/** 每个请求的正文像不像用页面脚本里写着的 RSA 密钥加密的（点「(正文)」和点别的字段时共用） */
 const bodyRsaBy = new WeakMap<NetworkRequestInfo, Promise<BodyRsa | null>>();
 /**
  * 2026-12-08 birdreport：请求体像不像 RSA 加密的密文——解码后的字节数是页面脚本里写着的某把 RSA 密钥的模长的整数倍，
@@ -3909,8 +3911,6 @@ function bodyRsaOf(r: NetworkRequestInfo, bytes: Uint8Array): Promise<BodyRsa | 
   bodyRsaBy.set(r, p);
   return p;
 }
-/** 「请求体」一节：记录到了加密整段正文的那次调用 */
-const madeLine = (made: CallRecordRow): HTMLElement => provHead('ok', '明文', '请求里没有，记录到了', { hint: '加密它的那次调用是 ' + made.label + '：点上面「加密字段」里的「(正文)」看明文和加密位置' });
 /** 正文解码后的字节数够不够像 RSA 密文的（至少 512 位的一段，整 32 字节）：才去和脚本里的密钥比 */
 const rsaSized = (facts: BodyFacts): boolean => !!facts.bytes && facts.bytes.length >= 64 && facts.bytes.length % 32 === 0;
 /** 浏览器、库都会带的请求头（看脚本和请求有没有关系时不算） */
@@ -3931,69 +3931,21 @@ function rsaTied(r: NetworkRequestInfo, sc: Script): boolean {
   } catch { /* 地址解析不了 */ }
   return false;
 }
-/** 「请求体」一节里像不像 RSA 密文的几行 */
-function bodyRsaLines(r: NetworkRequestInfo, facts: BodyFacts, hit: BodyRsa | null): HTMLElement[] {
-  const n = facts.bytes?.length ?? 0;
-  const out: HTMLElement[] = [];
-  const made = bodyProducer(r);
-  const tied = !!hit && (!!made || rsaTied(r, hit.sc));
-  if (hit && tied) {
-    const { sc, key, blocks } = hit;
-    const spot = codeSpot(sc, sc.source, key.start, false);
-    out.push(provLink('info', '像 RSA 加密的密文：' + n + ' 个字节正好是 ' + (blocks > 1 ? blocks + ' 段 ' : '') + key.bits + ' 位 RSA 的密文；' + spot.text + '写着一把 ' + key.bits + ' 位的 RSA ' + (key.kind === 'public' ? '公钥' : '私钥') + '（点这里定位）', '在代码里定位这把密钥', spot.jump));
-    out.push(provEvidence('依据：解码后的字节数是这把密钥的模长（' + ((key.bits + 7) >> 3) + ' 个字节）的整数倍，每一段按整数都比它的模小；随机的字节也常常这样，所以只说像'));
-  } else {
-    if (facts.rsaBits) out.push(provLine('info', '长度和 ' + facts.rsaBits + ' 位 RSA 的一段密文一样（' + n + ' 个字节），分组加密的密文也可能是这个长度：只凭长度定不了'));
-    out.push(provEvidence(hit ? codeSpot(hit.sc, hit.sc.source, hit.key.start, false).text + '写着一把模长对得上的 RSA 密钥，但那个脚本不在发这次请求的调用栈上，也没写这个请求的请求头名、地址：不说是用它加密的'
-      : '页面脚本里没找到模长对得上的 RSA 密钥（可能是运行时拼出来的、从接口取的）', { hide: true }));
-  }
-  // 记录到了加密它的调用：明文有了（是不是 RSA 都一样）
-  if (made) out.push(madeLine(made));
-  // 对得上的是公钥、和这个请求有关系：公钥加密的没有私钥解不开（页面里有对得上的私钥的，页面自己解得开，不这么说）
-  else if (hit && tied && hit.key.kind === 'public') out.push(provHead('info', '明文', '公钥加密，无明文', { hint: '公钥加密的密文只有私钥解得开，插件不试着解；请求里也没有它的明文。' + (callRec.active ? '正在记录加密调用：让页面再发一次这个请求，点新请求里的「(正文)」看明文' : '要看明文：点上面的「记录加密调用」，让页面再发一次这个请求，点新请求里的「(正文)」') }));
-  return out;
-}
 /**
- * 2026-12-08 用户（birdreport 的 activity/search：Content-Type 写的是表单，正文整段是 RSA 密文的 Base64，原来按表单拆开，详情里没有正文这一项）：
- * 「POST 请求体即使不是 key=value 表单，也要有“请求体”区域」「显示 Content-Type、原始长度、是否 Base64、是否像 RSA 密文、是否为原始字符串而非字段」
- * 「RSA 公钥密文不要尝试私钥解密，明确写“公钥加密，无明文”」。
- * 2026-12-09 用户（七麦登录，表单正文 username=…&password=…）：「不需要请求体这栏」；问了范围，用户选「只去掉拆成字段的」：
- * 拆成了字段的正文（表单、JSON，字段上面已经列了）和没有正文的（正文太大没记下来的，上面字段那一节已经写了）都没有这一节。
- * 整段是一个值的（整段密文、二进制、一段文字）照旧有：Content-Type、长度、写法、像不像 RSA 密文、正文本身。
- * 加密方式、加密位置照旧点「加密字段」里的字段看。像不像 RSA 要和脚本里的密钥比（Worker 里），等「返回内容」那一节开始之后再比（见 bodyRsaOf）
+ * 2026-12-08 用户（birdreport）：「RSA 公钥密文不要尝试私钥解密，明确写“公钥加密，无明文”」。点「(正文)」、没有记录到加密它的调用时：
+ * 像不像用页面脚本里写着的 RSA 密钥加密的（公钥加密的没有私钥解不开；页面里有对得上的私钥的，页面自己解得开，不这么说）。
+ * 2026-12-17 用户（截图圈出请求详情里的「请求体」一节：Content-Type、长度、写法、正文）：「不要单独显示请求体」。那一节没有了，这几行挪到点「(正文)」的结果里
  */
-function renderBodySection(r: NetworkRequestInfo): HTMLElement | null {
-  const text = r.postData;
-  if (text === undefined || !text.trim()) return null;
-  const ct = contentTypeOf(r);
-  const facts = bodyFacts(text, ct);
-  if (facts.kind === 'form' || facts.kind === 'json') return null;
-  const { box, body } = reqSection('请求体', 'Content-Type、长度、写法（整段是一个值，不是 key=value 字段）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看');
-  const said = facts.ctSays === 'form' ? '表单' : facts.ctSays === 'json' ? 'JSON' : '';
-  body.appendChild(provHead('info', 'Content-Type', ct ?? '页面没写', said ? { hint: '写的是 ' + said + '，正文却不是：整段按一个值看，没有按 ' + said + ' 拆' } : {}));
-  body.appendChild(provHead('info', '长度', facts.chars + (facts.kind === 'binary' ? ' 个字节' : ' 个字符') + (r.postDataTruncated ? '（只记下了前 32 KB）' : '')));
-  body.appendChild(provHead('info', '写法', facts.shape));
-  const rsaAt = document.createElement('div');
-  body.appendChild(rsaAt);
-  body.appendChild(facts.kind === 'binary' && facts.bytes ? bodyBlock(hexDump(facts.bytes), { encoded: true }) : bodyBlock(text, facts.kind === 'value' ? { encoded: true } : {}));
-  if (!r.postDataTruncated && (facts.kind === 'value' || facts.kind === 'binary') && rsaSized(facts)) {
-    const bytes = facts.bytes!;
-    if (facts.rsaBits) rsaAt.appendChild(provLine('info', '正在和页面脚本里写着的 RSA 密钥比…'));
-    // 等「返回内容」那一节开始（它开始时会取消上一个请求剩下的活）。这一节重画时也会取消：还在页面上的，再比一次（最多三次）
-    const check = (left: number): void => {
-      if (!box.isConnected) return;
-      bodyRsaOf(r, bytes).then((hit) => { if (rsaAt.isConnected) rsaAt.replaceChildren(...bodyRsaLines(r, facts, hit)); }, (e) => {
-        if (!rsaAt.isConnected) return;
-        if (String((e as any)?.message ?? e) === LOCAL_CANCELLED && left > 0) { setTimeout(() => check(left - 1), 0); return; }
-        rsaAt.replaceChildren();
-      });
-    };
-    setTimeout(() => check(2), 0);
-  } else if (facts.kind === 'value' || facts.kind === 'binary') {
-    const made = bodyProducer(r);
-    if (made) rsaAt.appendChild(madeLine(made));
-  }
-  return box;
+async function bodyRsaLines(r: NetworkRequestInfo): Promise<HTMLElement[]> {
+  if (r.postData === undefined || r.postDataTruncated) return [];
+  const facts = bodyFacts(r.postData, contentTypeOf(r));
+  if ((facts.kind !== 'value' && facts.kind !== 'binary') || !rsaSized(facts)) return [];
+  const hit = await bodyRsaOf(r, facts.bytes!).catch(() => null);
+  if (!hit || !rsaTied(r, hit.sc)) return [];
+  const { sc, key, blocks } = hit, spot = codeSpot(sc, sc.source, key.start, false);
+  return [provLink('info', '像 RSA 加密的密文：' + facts.bytes!.length + ' 个字节正好是 ' + (blocks > 1 ? blocks + ' 段 ' : '') + key.bits + ' 位 RSA 的密文；' + spot.text + '写着一把 ' + key.bits + ' 位的 RSA ' + (key.kind === 'public' ? '公钥' : '私钥') + '（点这里定位）', '在代码里定位这把密钥', spot.jump),
+    provEvidence('依据：解码后的字节数是这把密钥的模长（' + ((key.bits + 7) >> 3) + ' 个字节）的整数倍，每一段按整数都比它的模小；随机的字节也常常这样，所以只说像'),
+    ...(key.kind === 'public' ? [provHead('info', '明文', '公钥加密，无明文', { hint: '公钥加密的密文只有私钥解得开，插件不试着解；请求里也没有它的明文' })] : [])];
 }
 /**
  * 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥加密的密文、请求里没有它的明文时，sign 写「无法确认，因为请求体是 RSA 公钥密文」，
@@ -5039,7 +4991,7 @@ function tracedPoint(sc: Script, d: DiscoveredScript, fn: TraceFn, label: string
 }
 
 function onCallRecordResponse(msg: any): void {
-  if (msg?.type === 'call-record-add-response') {
+  if (msg?.type === 'call-record-add-response' || msg?.type === 'call-record-open-response') {
     const g = recAdds.get(Number(msg.id));
     recAdds.delete(Number(msg.id));
     g?.(msg.data ?? null);
@@ -5747,7 +5699,8 @@ async function startCallRecording(): Promise<void> {
     // 有写字段的函数时 btoa 在它执行期间记（原语记录）；同一个函数上只能下一个断点，这里就不全局盯
     if (btoaWanted && !seeds.length && !watches.some((w) => w.what === 'btoa')) watches.push({ what: 'btoa' });
     // 2026-12-14 S5：浏览器自带的 crypto.subtle（加密、签名、摘要，和导入原始密钥）都盯：加密交给浏览器做的，脚本里挑不出加密函数
-    for (const what of ['subtle-encrypt', 'subtle-sign', 'subtle-digest', 'subtle-import'] as const) if (!watches.some((w) => w.what === what)) watches.push({ what });
+    // 2026-12-17 用户（剑鱼标讯）：解密也盯，收到的就是返回内容里那段密文的，调用它的那一行是解密位置
+    for (const what of ['subtle-encrypt', 'subtle-decrypt', 'subtle-sign', 'subtle-digest', 'subtle-import'] as const) if (!watches.some((w) => w.what === what)) watches.push({ what });
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !shapes.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? '还没有脚本（先点「连接」，再打开页面）'
@@ -5970,7 +5923,7 @@ const NATIVE_CALLS_MAX = 400;
 /** 最近点的请求参数、请求头、Cookie 字段所在请求要盯的函数（开始记录时用） */
 let watchFor: { field: string; watches: CallRecordWatch[] } | null = null;
 const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa',
-  'subtle-encrypt': 'crypto.subtle', 'subtle-sign': 'crypto.subtle', 'subtle-digest': 'crypto.subtle', 'subtle-import': 'crypto.subtle' };
+  'subtle-encrypt': 'crypto.subtle', 'subtle-decrypt': 'crypto.subtle', 'subtle-sign': 'crypto.subtle', 'subtle-digest': 'crypto.subtle', 'subtle-import': 'crypto.subtle' };
 /** 一个请求里值像加密的请求头、Cookie 盯着（只在写这几个名字时停）；open、fetch 都盯（看是谁调用的、XMLHttpRequest 的方法换没换）。同一个函数只给一项（后台按函数下断点） */
 function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
   // 只盯签名 / 摘要候选。2026-12-07 gdtv.cn 实测：密钥候选、设备 ID、时间戳也一起盯，页面加载时每个请求设 4 个头，
@@ -7159,12 +7112,19 @@ function libraryLayers(c: CallRecordRow, outer: CallRecordRow[]): number {
  * （它在那一帧是参数：是调用它的那一行现拼的；不是参数：是那个函数里自己算的）。定不了时标第一个不在加密函数那个脚本里的帧。
  * through：c 外面有几帧是库里一层层把同一个值传出来的加密函数（libraryLayers）：这几帧都是加密函数内部，加密位置在它们外面那一帧，不标在它们上面。
  * place：标出来的那一帧（标了几帧的取第一个——消息那一帧）；记录里没有调用栈时没有。
+ * at（2026-12-17，返回内容的解密）：标在哪一帧、叫什么已经定了的。
  * 返回 null：用户已经点了别的字段
  */
-async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field', through = 0): Promise<{ rows: HTMLElement[]; place: CallRecordFrame | null } | null> {
+interface StackMark { index: number; name: string; title: string; /** 第 0 帧是什么函数 */ self: string; /** 标着的那一行做了什么 */ here: string }
+async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field', through = 0, at?: StackMark): Promise<{ rows: HTMLElement[]; place: CallRecordFrame | null } | null> {
   const out: HTMLElement[] = [];
   const first = c.frames[0];
   if (!first) return { rows: out, place: null };
+  if (at) {
+    out.push(provHead('info', at.title, '', { hint: '点一行在代码里定位' }));
+    c.frames.slice(0, Math.max(10, at.index + 2)).forEach((fr, i) => out.push(callFrameRow(fr, i === at.index ? at.name + '：' + at.here : i === 0 ? at.self : i < at.index ? at.self + '内部' : '再往上 #' + i, i === at.index)));
+    return { rows: out, place: c.frames[at.index] ?? null };
+  }
   const made: { what: string; verb: string; frame: number; inside: boolean }[] = [];
   for (const m of marks) {
     // 2026-12-16：返回时才读到的、它自己的变量：就是在这个函数里给出的，标准算法也是在它里面调用的。可能改过的参数定不了是哪里给出的
@@ -7215,9 +7175,9 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
  * 「加密位置 / 解密位置」的标题：标出来的那一帧在哪，点了定位。
  * 2026-12-05：标题原来写的是记录到的那个函数（CryptoJS 的 decrypt），而要找的位置是业务代码里调用它的那一处（调用栈里标出来的那一行）
  */
-function placeHead(word: '加密' | '解密', fr: CallRecordFrame): HTMLDivElement {
+function placeHead(word: '加密' | '解密', fr: CallRecordFrame, name = word + '位置', cls = 'ok'): HTMLDivElement {
   const spot = frameSpot(fr);
-  const h = provHead('ok', word + '位置', spot.text);
+  const h = provHead(cls, name, spot.text);
   return spot.code === null ? h : provClick(h, '在代码里定位这一行', () => jumpToFrame(fr));
 }
 /** 记录到的一个参数是怎么来的：与请求里的哪些值相同、是不是写死的；都不是就是调用时算出来的 */
@@ -7757,7 +7717,7 @@ const wasmModuleLabel = (fr: CallRecordFrame | undefined, label = ''): string =>
  * located：前面已经定了加密位置，这里只写加密方式；没定时加密位置是调用 crypto.subtle 的那一行。没对上：空数组；用户已经点了别的字段：null
  */
 async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, located: boolean, alive: () => boolean): Promise<HTMLElement[] | null> {
-  const rows = nativeCalls.filter((c) => typeof c.what === 'string' && c.what.startsWith('subtle-') && c.time <= r.time + 300);
+  const rows = nativeCalls.filter((c) => typeof c.what === 'string' && c.what.startsWith('subtle-') && c.what !== 'subtle-decrypt' && c.time <= r.time + 300);
   if (!rows.some((c) => c.what !== 'subtle-import')) return [];
   const v = isBinaryString(f.value) ? f.value : f.value.trim();
   let hit: SubtleHit | null = null;
@@ -9636,7 +9596,9 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
     lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'));
     if (local.used.length) lines.push(provEvidence('在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合，都解不开', { hide: true }));
   } else {
-    lines.push(provHead('warn', '加密方式', '不确定'));
+    const rsa = await bodyRsaLines(r);
+    if (!alive()) return;
+    lines.push(provHead('warn', '加密方式', '不确定'), ...rsa);
     lines.push(provEvidence('没解出来。' + (local.used.length ? '在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合（' + local.siteCount + ' 处加密调用附近的 ' + local.literals + ' 个字面量' + (local.live ? '、加密函数闭包里的 ' + local.live + ' 个值' : '') + '当密钥），都解不开' : '脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥')
       + '；' + (cands.length ? '页面里的解密函数试了 ' + Math.min(cands.length, 16) + ' 个，都没解出明文：' + got.tries.slice(0, 4).join('；') : '页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）'), { hide: true }));
   }
@@ -10209,29 +10171,184 @@ function localHitLines(local: LocalDecrypt, path: string, withSite = true): HTML
   return out;
 }
 
+/** 一段密文在记录里的样子：原文；解码后的字节（参数是 ArrayBuffer、Uint8Array 的记成十六进制，最多 64 KB，这里多留一点）；太长没记原文的那种（long-text.ts） */
+interface CipherLook { value: string; n: number; hex: string; long: LongText }
+const READ_CAP = 65_536;
+function cipherLook(value: string): CipherLook {
+  const bytes = isBinaryString(value) ? latin1Bytes(value) : valueShape(value).bytes, n = bytes && bytes.length >= 16 ? bytes.length : 0;
+  return { value, n, hex: n ? hexText(Uint8Array.from(bytes!.slice(0, READ_CAP + 64))) : '', long: longText(value) };
+}
+const looksSame = (a: CallValue, k: CipherLook): boolean => a.s === k.value || (k.n > 0 && a.h !== undefined && a.h === k.hex.slice(0, 2 * Math.min(k.n, READ_CAP)));
+/** 这次调用的哪个变量拿着它：最里面那一帧的 */
+function heldIn(c: CallRecordRow, k: CipherLook): CallValue | null {
+  let best: CallValue | null = null;
+  for (const a of c.args) if ((!best || a.frame < best.frame) && looksSame(a, k)) best = a;
+  for (const a of c.longs ?? []) if ((!best || a.frame < best.frame) && sameLong(a, k.long)) best = { name: a.name, frame: a.frame, s: k.value, ...(a.at !== undefined ? { at: a.at } : {}), ...(a.local ? { local: a.local } : {}) };
+  return best;
+}
+/** 页面把这段密文交给了浏览器自带的 crypto.subtle.decrypt：收到的字节是密文解码后的一段（前面可以有 IV、计数器，后面可以有校验值，各不超过 64 个字节） */
+function subtleHeld(c: CallRecordRow, k: CipherLook): CallValue | null {
+  return c.args.find((a) => {
+    if (a.arg !== 2 || a.h === undefined || a.h.length < 32 || !k.n) return false;
+    const at = k.hex.indexOf(a.h), n = a.h.length / 2;
+    return at >= 0 && at % 2 === 0 && at <= 128 && (n === READ_CAP || at / 2 + n >= k.n - 64);
+  }) ?? null;
+}
 /**
- * 记录到的调用里，参数就是这段密文的那一次（记录加密调用时，解密函数的调用也记了）：它的调用栈就是这次返回内容的解密位置。
- * 发这次请求之后最早的那一次；同一时刻有几层都拿着这段密文的，取认出的解密入口、最里面的一层（调用栈最全）。
- * 2026-12-16：解密入口那一次的参数没有记全（partial，密文那个没记下）时，拿着密文的只剩它里面做 Base64 解码的函数：取外面的解密入口，via 是里面拿着密文的那一次
+ * 解这段密文的那一次调用。how：
+ *   own 密文是它自己的参数（解密函数，或返回了明文的）；subtle 浏览器自带的 crypto.subtle.decrypt 收到了它；plain 它返回的就是明文；
+ *   key 解密函数，收到了解出来用的那把密钥；part 密文是它的参数，但只知道它拿着（Base64 解码之类）；outer 解密函数，密文只在调用它的那几层的变量里看到。
+ * layers：外面几层也拿着这段密文的解密函数（由里到外）
  */
-function recordedDecryptCall(value: string, r: NetworkRequestInfo): { c: CallRecordRow; arg: CallValue; via?: CallRecordRow } | null {
-  if (value.length < 16 || !cryptoCalls.length) return null;
-  // 二进制的返回内容（每个字符一个字节）：记录到的参数是 ArrayBuffer、Uint8Array 时读成了十六进制（最多 64 KB，到了上限的比前面那一段）
-  const bytes = isBinaryString(value) ? latin1Bytes(value) : valueShape(value).bytes;
-  const hex = bytes && bytes.length >= 16 && bytes.length <= 1_000_000 ? Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') : null;
-  const same = (a: CallValue): boolean => a.s === value || (hex !== null && a.h !== undefined && (a.h === hex || (a.h.length === 2 * 65536 && hex.startsWith(a.h))));
-  const hits: { c: CallRecordRow; arg: CallValue }[] = [];
-  for (const c of cryptoCalls) {
-    const arg = c.args.find((a) => a.frame === 0 && same(a)) ?? c.args.find(same);
-    if (arg) hits.push({ c, arg });
+interface DecryptCall { c: CallRecordRow; arg: CallValue; via?: CallRecordRow; layers: CallRecordRow[]; how: 'own' | 'subtle' | 'plain' | 'key' | 'part' | 'outer' }
+/** 已经知道的：返回内容里别的加密的部分；解开了的话，那把密钥、明文；open：还没返回的那几次 */
+interface DecryptClues { others?: string[]; isKey?: (v: { s?: string; h?: string } | undefined) => boolean; plain?: string | null; open?: CallRecordRow[] }
+/**
+ * 记录到的调用里，解这段密文的那一次（记录加密调用时，解密函数的调用也记了）：它的调用栈就是这次返回内容的解密位置。
+ * 发这次请求之后最早的那一次；它里面还有拿着这段密文的解密函数的，取最里面的一层（调用栈最全）。
+ * 2026-12-16：解密入口那一次的参数没有记全（partial，密文那个没记下）时，拿着密文的只剩它里面做 Base64 解码的函数：取外面的解密入口，via 是里面拿着密文的那一次。
+ * 2026-12-17 用户（剑鱼标讯 searchList：t = J.rsaDecrypt(o, q.privateKey) 先解出密钥，再 await J.AESDecrypt(c, t)，两处写在同一个函数里）：
+ * 「解密位置标成了 RSA 解密钥的调用处」。解密钥的那次，调用它的那一层里也有变量 c，原来只要哪一层有就算。现在密文是它自己参数的优先；只在外面几层看到的，
+ * 它解的是别的部分、返回的就是密钥的不算
+ */
+function recordedDecryptCall(value: string, r: NetworkRequestInfo, o: DecryptClues = {}): DecryptCall | null {
+  if (value.length < 16) return null;
+  const k = cipherLook(value), others = (o.others ?? []).map(cipherLook), rows = o.open?.length ? [...cryptoCalls, ...o.open] : cryptoCalls;
+  const isKey = (v: CallRecordRow['ret']): boolean => !!v && !v.big && !!o.isKey?.(v);
+  const plainHex = typeof o.plain === 'string' ? hexText(new TextEncoder().encode(o.plain)) : null;
+  const gave = (c: CallRecordRow): boolean => !!c.ret && !isKey(c.ret) && (typeof o.plain === 'string' ? c.ret.s === o.plain || (c.ret.h !== undefined && c.ret.h === plainHex) : c.ret.s !== undefined && readablePlain(c.ret.s, value).readable);
+  /** 第 0 帧到第 frame 帧里有返回内容里别的加密的部分 */
+  const other = (c: CallRecordRow, frame: number): boolean => others.some((x) => { const a = heldIn(c, x); return !!a && a.frame <= frame; });
+  const soon = (c: CallRecordRow): boolean => c.time >= r.time - 50 && c.time <= r.time + 120_000;
+  type Hit = { c: CallRecordRow; arg: CallValue };
+  const pick = (list: Hit[], how: DecryptCall['how']): DecryptCall | null => {
+    const later = list.filter((x) => x.c.time >= r.time - 50).sort((a, b) => a.c.time - b.c.time || (a.c.in ?? 0) - (b.c.in ?? 0));
+    const first = later[0] ?? list.slice().sort((a, b) => b.c.time - a.c.time)[0];
+    if (!first) return null;
+    const deep = (a: Hit, b: Hit): number => Number(b.c.what === 'decipher') - Number(a.c.what === 'decipher') || (b.c.in ?? 0) - (a.c.in ?? 0);
+    const best = list.filter((x) => x === first || nestedIn(x.c, first.c)).sort(deep)[0];
+    return { ...best, how, layers: list.map((x) => x.c).filter((c) => c !== best.c && nestedIn(best.c, c)).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)) };
+  };
+  const held = rows.flatMap((c): Hit[] => { const arg = heldIn(c, k); return arg ? [{ c, arg }] : []; });
+  // 摘要、签名函数收到密文是拿它验签，不是解密
+  const own = held.filter((x) => x.arg.frame === 0 && !/^(?:digest|hmac|sign)$/.test(x.c.what ?? '') && !isKey(x.c.ret));
+  const sure = pick(own.filter((x) => x.c.what === 'decipher' || gave(x.c)), 'own')
+    ?? pick(nativeCalls.flatMap((c): Hit[] => { const arg = c.what === 'subtle-decrypt' ? subtleHeld(c, k) : null; return arg ? [{ c, arg }] : []; }), 'subtle');
+  if (sure) return sure;
+  const deciphers = rows.filter((c) => c.what === 'decipher' && soon(c) && !isKey(c.ret) && !other(c, 0));
+  if (typeof o.plain === 'string') {
+    const gives = pick(deciphers.filter(gave).map((c) => ({ c, arg: { name: '返回值', frame: 0, ...c.ret } })), 'plain');
+    if (gives) return gives;
   }
-  if (!hits.length) return null;
-  const first = hits.filter((x) => x.c.time >= r.time - 50).sort((a, b) => a.c.time - b.c.time)[0] ?? hits.slice().sort((a, b) => b.c.time - a.c.time)[0];
-  const near = hits.filter((x) => Math.abs(x.c.time - first.c.time) < 150);
-  near.sort((a, b) => Number(b.c.what === 'decipher') - Number(a.c.what === 'decipher') || Number(b.arg.frame === 0) - Number(a.arg.frame === 0) || (b.c.in ?? 0) - (a.c.in ?? 0));
-  const { c, arg } = near[0];
-  const entry = c.what === 'decipher' ? undefined : cryptoCalls.filter((x) => x.partial && x.what === 'decipher' && nestedIn(c, x)).sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0];
-  return entry ? { c: entry, arg, via: c } : near[0];
+  const keyed = o.isKey ? pick(deciphers.flatMap((c): Hit[] => { const arg = c.args.find((a) => a.frame === 0 && o.isKey!(a)); return arg ? [{ c, arg }] : []; }), 'key') : null;
+  if (keyed) return keyed;
+  const part = pick(own, 'part');
+  if (part) {
+    const entry = cryptoCalls.filter((x) => x.partial && x.what === 'decipher' && nestedIn(part.c, x)).sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0];
+    return entry ? { c: entry, arg: part.arg, via: part.c, layers: [], how: 'part' } : part;
+  }
+  return pick(held.filter((x) => x.arg.frame > 0 && x.c.what === 'decipher' && !isKey(x.c.ret) && !other(x.c, x.arg.frame)), 'outer');
+}
+/** 问后台：进去了还没返回的调用里，哪几次拿着这段密文（async 函数停在 await 的、返回时分不清是哪一次的，要到停止记录才交过来） */
+function openCallsWith(value: string): Promise<CallRecordRow[]> {
+  const port = rtPort;
+  if (!port) return Promise.resolve([]);
+  const k = cipherLook(value), id = ++recAddSeq;
+  return new Promise((resolve) => {
+    const done = (data: any): void => { recAdds.delete(id); resolve(Array.isArray(data) ? data : []); };
+    recAdds.set(id, done);
+    window.setTimeout(() => { if (recAdds.has(id)) done(null); }, 3000);
+    try { port.postMessage({ type: 'call-record-open', tabId: inspectedTabId, id, find: { ...k.long, ...(k.n ? { hex: k.hex.slice(0, 2 * Math.min(k.n, 256)) } : {}) } }); } catch { done(null); }
+  });
+}
+/** 已经返回的里面没有密文是它自己参数的，再问还没返回的。null：没有，或者用户已经点了别的 */
+async function findDecryptCall(value: string, r: NetworkRequestInfo, o: DecryptClues, alive: () => boolean): Promise<DecryptCall | null> {
+  const d = recordedDecryptCall(value, r, o);
+  if (d?.how === 'own' || value.length < 16 || !callRec.active) return d;
+  const open = await openCallsWith(value);
+  if (!alive()) return null;
+  // 等的时候可能又记到了几条：重新找
+  return recordedDecryptCall(value, r, { ...o, open });
+}
+/** 加密库自己的文件（crypto-js.min.js、jsencrypt.min.js、aes.js），只看文件名；打包在一起的，看那个模块里有没有库里才有的写法 */
+const CRYPTO_FILE = /(?:crypt|cipher|jsbn|asn1|forge|sjcl|(?:^|[^a-z])(?:aes|des|rsa|md5|sha\d*|sm[234])(?:[^a-z]|$))[^/]*\.js$/i;
+const CRYPTO_LIB_CODE = /_createHelper|_doCryptBlock|_doProcessBlock|SerializableCipher|bnpModPow|doPrivate|setPrivateKey/;
+/**
+ * 这次解密（由里到外是 layers 那几层），业务代码在调用栈的第几帧。解密函数在库自己的文件里的：第一个不在库里的帧；和业务代码在同一个脚本里的：库的模块外面的第一帧，
+ * 没有模块、就是页面自己写的解密函数的：调用它的那一帧——再往外第一个别的脚本常常是框架（axios、jQuery 的回调），不是解密位置。
+ * outer：取外面几层之外的（密钥：rsaDecrypt 里面调用 JSEncrypt 的 decrypt，取调用 rsaDecrypt 的那一处）。null：用户已经点了别的
+ */
+async function decryptCallerAt(c: CallRecordRow, layers: CallRecordRow[], alive: () => boolean, outer = false): Promise<number | null> {
+  const f0 = c.frames[0], last = c.frames.length - 1;
+  if (last < 1) return 0;
+  const through = libraryLayers(c, layers), next = Math.min(through + 1, last);
+  if (outer && through > 0) return next;
+  const file = c.frames.findIndex((fr, i) => i > 0 && (fr.url !== f0.url || fr.scriptId !== f0.scriptId));
+  if (file > 0 && file <= next) return file;
+  if (file > 0 && !LIB_URL.test(c.frames[file].url) && (LIB_URL.test(f0.url) || CRYPTO_FILE.test(f0.url.split(/[?#]/)[0].split('/').pop() ?? ''))) return file;
+  const ats = c.frames.slice(0, file > 0 ? file : 10).map((fr) => frameScriptOffset(fr)), sc = ats[0]?.sc;
+  if (ats.length > 2 && sc && sc.source.length <= 3_000_000 && CRYPTO_LIB_CODE.test(sc.source)) {
+    const mods = await localTry<({ start: number; end: number } | null)[]>({ job: 'module-at', code: sc.source, offsets: ats.map((a) => (a ? a.offset : -1)) }, 'resp', '解密位置：看 ' + shortUrl(sc.url) + ' 里的模块出错');
+    if (!alive()) return null;
+    const m = mods?.[0], out = m && CRYPTO_LIB_CODE.test(sc.source.slice(m.start, m.end)) ? ats.findIndex((a, i) => i > 0 && !!a && (a.offset < m.start || a.offset >= m.end)) : -1;
+    if (out > 0) return out;
+  }
+  return next;
+}
+/** 解密位置的几行：标题、依据、调用栈。name：「解密位置」「data 解密位置」；title：调用栈那一行叫什么。null：用户已经点了别的 */
+async function decryptPlaceLines(d: DecryptCall, r: NetworkRequestInfo, name: string, title: string, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const { c, arg, via, how } = d, native = how === 'subtle';
+  const index = native ? 0 : await decryptCallerAt(c, d.layers, alive);
+  if (index === null) return null;
+  const st = await callStackRows(c, [], alive, false, '解密', 'resp', 0, { index, name, title, self: '解密函数', here: native ? '这里调用了 crypto.subtle.decrypt' : index ? '这里调用了解密' : '解密函数' });
+  if (!st) return null;
+  const from = !!st.place && (native || index > 0);
+  const held = how === 'plain' ? '它返回的就是这段明文' : (via ? '它里面的 ' + via.label + ' 收到的' : arg.local ? '它里面的' : arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + (how === 'key' ? ' 就是解这段密文的密钥' : ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : ''));
+  return [from ? placeHead('解密', st.place!, name) : provHead('ok', name, c.label),
+    provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，' + held), ...st.rows];
+}
+/**
+ * 2026-12-17 用户（剑鱼标讯）：「请拆成两层分别显示：密钥解密位置、data 解密位置」。解出来用的密钥出自哪次调用：解密函数算出来的是「密钥解密位置」；
+ * 摘要之类算出来的是「密钥生成位置」；只看到它被当参数传的是「密钥使用位置」。index：标在调用栈的哪一帧，没有记录到 data 的解密调用时从那里按代码往后找
+ */
+async function keyPlaceLines(key: RecordedKeyHit, r: NetworkRequestInfo, isKey: NonNullable<DecryptClues['isKey']>, unlocked: boolean, alive: () => boolean): Promise<{ lines: HTMLElement[]; index: number } | null> {
+  const c = key.row, made = key.role === 'ret';
+  const outer = made ? cryptoCalls.filter((x) => x !== c && !!x.ret && !x.ret.big && isKey(x.ret) && nestedIn(c, x)).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)) : [];
+  const index = await decryptCallerAt(c, outer, alive, true);
+  if (index === null) return null;
+  const word = unlocked ? ['密钥解密位置', '解密密钥的调用栈', '解密函数', '这里调用了解密'] : made ? ['密钥生成位置', '算出密钥的调用栈', '算出密钥的函数', '这里调用了它'] : ['密钥使用位置', '用到密钥的调用栈', '收到密钥的函数', '这里调用了它'];
+  const st = await callStackRows(c, [], alive, false, '解密', 'resp', 0, { index, name: word[0], title: word[1], self: word[2], here: index ? word[3] : word[2] });
+  if (!st) return null;
+  const from = !!st.place && index > 0;
+  return { index, lines: [from ? placeHead('解密', st.place!, word[0]) : provHead('ok', word[0], c.label),
+    provEvidence('依据：发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，' + (made ? '它的返回值' : '传给它的值') + '就是解这段密文的密钥'), ...st.rows] };
+}
+/**
+ * 没有记录到拿着密文的那次调用：从算出密钥的那一处（调用栈的第 from 帧）往后看代码，密钥交给了谁（core/key-uses.ts）；这个函数把密钥返回出去了的，到调用它的那一层接着看。
+ * 没找到：空数组；用户已经点了别的：null
+ */
+async function staticDecryptPlace(c: CallRecordRow, from: number, value: string, name: string, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const k = cipherLook(value);
+  for (let i = from; i > 0 && i < c.frames.length && i < from + 3; i++) {
+    const at = frameScriptOffset(c.frames[i]);
+    if (!at || at.sc.source.length > 3_000_000) break;
+    const holds = [...c.args.filter((a) => a.frame === i && looksSame(a, k)), ...(c.longs ?? []).filter((a) => a.frame === i && sameLong(a, k.long))].map((a) => a.name.split('.')[0]);
+    const u = await localTry<KeyUses>({ job: 'key-uses', code: at.sc.source, at: at.offset, holds: [...new Set(holds)] }, 'resp', '解密位置：分析 ' + shortUrl(at.sc.url) + ' 出错');
+    if (!alive()) return null;
+    if (!u) break;
+    if (u.uses.length) {
+      const src: CodeSrc = { sc: at.sc, code: at.sc.source, restored: false };
+      return [provHead('info', name, '', { hint: '没有记录到这次调用，按代码找到的；点一行定位', tip: '从算出密钥的那一处往后看：代码里把密钥交给了哪几处调用' }),
+        ...u.uses.map((x) => codeRow(src, x.start, x.end, x.data ? name + '：这里调用了解密' : '拿着密钥的调用', x.fn ?? '不在函数里（加载时执行）', x.data))];
+    }
+    if (!u.returned) break;
+  }
+  return [];
+}
+/** 解出来用的那把密钥：记录里的一个值是不是它 */
+function keyTester(h: CipherHit): (v: { s?: string; h?: string } | undefined) => boolean {
+  const hex = hexText(h.key.bytes), text = h.key.source.text, asText = h.key.how === 'UTF-8 文本' ? new TextDecoder().decode(h.key.bytes) : undefined;
+  return (v) => !!v && ((v.s !== undefined && v.s.length >= 8 && (v.s === text || v.s === asText)) || (v.h !== undefined && v.h === hex));
 }
 /**
  * 2026-12-06 用户（jianyu360 searchList）：返回 { antiEncrypt: 1, data, secretKey }——secretKey 是 RSA 密文，页面用私钥解出 16 个字符，
@@ -10247,11 +10364,8 @@ const labelInText = (label: string): string => (/^[\u4e00-\u9fff]/.test(label) ?
  * 而它是 JSEncrypt 的 decrypt 刚算出来的）。是：返回最早返回它的那一次
  */
 function keyOrigin(h: CipherHit, r: NetworkRequestInfo): RecordedKeyHit | null {
-  const hex = Array.from(h.key.bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  const text = h.key.source.text;
-  const asText = h.key.how === 'UTF-8 文本' ? new TextDecoder().decode(h.key.bytes) : undefined;
-  const row = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret && !c.ret.big
-    && ((c.ret.s !== undefined && c.ret.s.length >= 8 && (c.ret.s === text || c.ret.s === asText)) || c.ret.h === hex))
+  const isKey = keyTester(h);
+  const row = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret && !c.ret.big && isKey(c.ret))
     .sort((a, b) => (a.out ?? a.in ?? 0) - (b.out ?? b.in ?? 0) || a.time - b.time)[0];
   return row ? { hit: h, row, role: 'ret' } : null;
 }
@@ -10369,7 +10483,7 @@ function codeRow(src: CodeSrc, start: number, end: number, tag: string, where: s
  * at：解密（加密）的调用，或解出明文的那个函数（isCall 为假）。返回空：不在函数里、没分析成（照原来的写一行）；
  * 返回 null：用户已经点了别的
  */
-async function codePlaceRows(src: CodeSrc, at: { start: number; end: number; fn: string }, word: '解密' | '加密', owner: LocalOwner, alive: () => boolean, isCall = true): Promise<HTMLElement[] | null> {
+async function codePlaceRows(src: CodeSrc, at: { start: number; end: number; fn: string }, word: '解密' | '加密', owner: LocalOwner, alive: () => boolean, isCall = true, name = word + '位置'): Promise<HTMLElement[] | null> {
   if (src.code.length > 3_000_000) return [];
   const res = await localTry<ChainResult>({ job: 'call-chain', code: src.code, offset: at.start }, owner, word + '位置：分析 ' + shortUrl(src.sc.url) + ' 出错');
   if (!alive()) return null;
@@ -10391,9 +10505,9 @@ async function codePlaceRows(src: CodeSrc, at: { start: number; end: number; fn:
   const ek = (row: ChainRow): string => (row.exported ? row.exported.id + '\n' + row.exported.name : '');
   const called = new Set(all.filter((x) => x.row.how !== 'export' && x.row.exported).map((x) => ek(x.row)));
   const list = all.filter((x) => x.row.how !== 'export' || !called.has(ek(x.row))).sort((a, b) => a.row.depth - b.row.depth);
-  const out: HTMLElement[] = [provHead('info', word + '位置', '', { hint: '点一行在代码里定位', tip: '脚本里写着的调用关系：' + word + '调用所在的函数、调用它的地方、再往外' })];
+  const out: HTMLElement[] = [provHead('info', name, '', { hint: '点一行在代码里定位', tip: '脚本里写着的调用关系：' + word + '调用所在的函数、调用它的地方、再往外' })];
   for (const { src: s, row } of list) {
-    if (row.how === 'fn') { out.push(codeRow(src, at.start, at.end, word + '位置：' + (isCall ? '这里调用了' + word : '解出明文的函数'), at.fn, true)); continue; }
+    if (row.how === 'fn') { out.push(codeRow(src, at.start, at.end, name + '：' + (isCall ? '这里调用了' + word : '解出明文的函数'), at.fn, true)); continue; }
     const where = (row.fn ?? '不在函数里（加载时执行）') + (row.passedTo ? (row.how === 'callback' ? '——' + row.callee + ' 是传给 ' : '——它是传给 ') + row.passedTo + ' 的回调' : '');
     const tag = row.how === 'call' ? '调用 ' + row.callee
       : row.how === 'callback' ? row.callee + ' 是回调'
@@ -10441,8 +10555,10 @@ function ensureRecBar(out: HTMLElement): void {
   // 等这条请求的详情放到页面上再看：正在画的时候，上一条请求的那一行还在页面上
   setTimeout(() => { if (out.isConnected && !(callRecBar && callRecBar.isConnected)) out.before(callRecBarEl()); }, 0);
 }
-function respWorld(): string {
-  return scripts.length + ':' + scripts.reduce((n, sc) => n + (typeof sc.recovered === 'string' ? 1 : 0), 0) + ':' + pauseSnaps.length + ':' + (activeScript ? activeScript.url : '');
+function respWorld(r: NetworkRequestInfo): string {
+  // 这次请求之后又记到了调用：可能就是解密的那一次
+  const seen = [cryptoCalls, nativeCalls].reduce((n, l) => n + l.reduce((m, c) => m + Number(c.time >= r.time - 50 && c.time <= r.time + 120_000), 0), 0);
+  return seen + ':' + scripts.length + ':' + scripts.reduce((n, sc) => n + (typeof sc.recovered === 'string' ? 1 : 0), 0) + ':' + pauseSnaps.length + ':' + (activeScript ? activeScript.url : '');
 }
 // 改了「返回内容格式化」：留着的块不在页面上，不会跟着重画，不留了
 formatRespBox?.addEventListener('change', () => respDone.clear());
@@ -10668,7 +10784,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   // 请求列表清空过：留着的结果对应的请求已经不在了，放掉
   for (const [k, d] of respDone) if (!requests.includes(d.r)) respDone.delete(k);
   const done = respDone.get(doneKey);
-  if (done && (done.final || done.world === respWorld())) { out.replaceChildren(...done.lines); if (done.enc) ensureRecBar(out); return; }
+  if (done && (done.final || done.world === respWorld(r))) { out.replaceChildren(...done.lines); if (done.enc) ensureRecBar(out); return; }
   if (!manualPanel) { out.replaceChildren(provLine('warn', '没有连接调试器')); return; }
   out.replaceChildren(provLine('info', '正在读取返回内容…'));
   let got = await manualPanel.responseBody(r.requestId, r.url);
@@ -10692,7 +10808,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     out.replaceChildren(...all);
     respDone.delete(doneKey);
     if (respDone.size >= 20) respDone.delete(respDone.keys().next().value as string);
-    respDone.set(doneKey, { r, lines: all, final, world: respWorld(), enc });
+    respDone.set(doneKey, { r, lines: all, final, world: respWorld(r), enc });
   };
   // 2026-12-05 ccprec（honsanCloudAct）：返回内容是二进制密文（开头是 "HS_CRYPT_V3"），调试协议给的是 Base64。
   // 原来二进制一律写成「图片、压缩包、protobuf 等，不在这里解」。现在：认得出的文件格式（图片、字体、压缩包……）不解；
@@ -10761,11 +10877,15 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   let hint: { el: HTMLElement; active: boolean } | null = null;
   const progress = (text: string): void => {
     if (seq !== respSeq) return;
-    if (enc && !recPlace && (!hint || hint.active !== callRec.active)) hint = { el: recordHintLine(), active: callRec.active };
-    out.replaceChildren(...lines, provLine('info', text), ...(enc && !recPlace && hint ? [hint.el] : []));
+    if (enc && !rec && (!hint || hint.active !== callRec.active)) hint = { el: recordHintLine(), active: callRec.active };
+    out.replaceChildren(...lines, provLine('info', text), ...(enc && !rec && hint ? [hint.el] : []));
   };
+  const alive = (): boolean => seq === respSeq;
+  /** 返回内容里别的加密的部分（剑鱼标讯的 secretKey） */
+  const rest = info.encoded.slice(1).map((e) => e.value);
   /** 记录到了解这段密文的那次调用：解密位置用它的调用栈（确定的），不用按脚本里的调用关系找 */
-  let recPlace: HTMLElement[] | null = null;
+  let rec: DecryptCall | null = null;
+  const recPlace = async (): Promise<HTMLElement[] | null> => (rec ? decryptPlaceLines(rec, r, '解密位置', '这次解密调用的调用栈', alive) : []);
   /** 密钥是记录到的某次调用算出来的（recordedKeyDecrypt） */
   let recKey: RecordedKeyHit | null = null;
   const showLocal = async (local: LocalDecrypt): Promise<void> => {
@@ -10776,12 +10896,27 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
       if (recKey && !/返回值$/.test(h.key.source.from)) h.key.source.from += '，它就是' + labelInText(recKey.row.label) + '这次的返回值';
     }
     progress('解出来了（' + cipherName(h) + '），正在按调用关系找解密位置…');
-    const place = recPlace ?? (local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', () => seq === respSeq) : []);
-    if (seq !== respSeq || !place) return;
-    const det = localHitLines(local, info.encoded[0].path, !place.length);
-    if (!(await withParamOrigins(h, det, r, '返回内容 ' + info.encoded[0].path, () => seq === respSeq))) return;
+    const part = info.encoded[0].path, isKey = keyTester(h);
+    const call = await findDecryptCall(value, r, { others: rest, isKey, plain: h.text }, alive);
+    if (!alive()) return;
+    // 解开就是上面那把密钥的那一部分（另一层：RSA 密文里放着对称密钥）
+    const layers = new Map<string, HTMLElement[]>();
+    for (const e of recKey ? info.encoded.slice(1, 4) : []) { const l = await keyLayerLines(e, recKey!, r, alive); if (!alive()) return; if (l) layers.set(e.path, l); }
+    // 2026-12-17 用户（剑鱼标讯）：密钥也是解密算出来的，两层的位置分开写；没有记录到解 data 的那次调用时，不拿算出密钥的那一处顶替
+    const unlocked = !!recKey && recKey.role === 'ret' && (recKey.row.what === 'decipher' || recKey.row.what === 'modpow' || layers.size > 0);
+    const key = recKey && (unlocked || !call) ? await keyPlaceLines(recKey, r, isKey, unlocked, alive) : null;
+    if (!alive()) return;
+    const of = part === '(正文)' ? '返回内容' : part + ' ', name = key ? of + '解密位置' : '解密位置';
+    let place = call ? await decryptPlaceLines(call, r, name, key ? '解密 ' + (part === '(正文)' ? '返回内容' : part) + ' 的调用栈' : '这次解密调用的调用栈', alive)
+      : local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', alive, true, name) : [];
+    if (place && !place.length && key) place = await staticDecryptPlace(recKey!.row, key.index, value, name, alive);
+    if (!alive() || !place) return;
+    const det = localHitLines(local, part, !place.length);
+    if (!(await withParamOrigins(h, det, r, '返回内容 ' + part, alive))) return;
+    if (key && !place.length) place = [provLine('warn', name + '未确定'), provEvidence('没有记录到拿着这段密文的调用，从算出密钥的那一处往后，代码里也没看出把密钥交给了谁', { hide: true })];
     lines.push(...det, ...place);
-    if (!recPlace) lines.push(recordHintLine());
+    if (!call) lines.push(recordHintLine());
+    if (key) lines.push(...[...layers.values()].flat(), ...key.lines);
     if (h.text !== null) {
       lines.push(provHead('info', '明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {}));
       lines.push(bodyBlock(h.text, { plain: true }));
@@ -10794,10 +10929,9 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     // 其余加密的部分用同一把密钥解
     const again: SecretSource[] = [{ from: h.key.source.from, bytes: h.key.bytes, near: true }, ...(h.derived && h.key.source.text ? [{ from: h.key.source.from, text: h.key.source.text, near: true }] : []), ...(h.iv ? [{ from: h.iv.source.from, bytes: h.iv.bytes, near: true }] : [])];
     for (const e of info.encoded.slice(1, 4)) {
-      // 这一部分解开就是上面那把密钥的（另一层：RSA 密文里放着对称密钥）：已经有说法了
-      const layer = recKey ? await keyLayerLines(e, recKey, r, () => seq === respSeq) : null;
-      if (seq !== respSeq) return;
-      if (layer) { lines.push(...layer); continue; }
+      // 这一部分解开就是上面那把密钥的：已经有说法了
+      const layer = layers.get(e.path);
+      if (layer) { if (!key) lines.push(...layer); continue; }
       const x = (await localTry<CipherResult>({ job: 'cipher', value: e.value, sources: again, maxMs: 500 }, 'resp', '返回数据解密：试密钥出错'))?.hit ?? null;
       if (seq !== respSeq) return;
       if (x && x.text !== null && cipherName(x) === cipherName(h)) { lines.push(provLine('ok', e.path + ' 用同一把密钥解出来（' + cipherName(x) + '）：')); lines.push(bodyBlock(x.text, { plain: true })); }
@@ -10815,8 +10949,8 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     });
     lines.push(btn);
     if (local.notes.length) lines.push(provLine('info', local.notes.slice(0, 4).join('；')));
-    // IV 没找到的（明文少开头一个分组）以后还可能补得上
-    finish(!h.ivUnknown);
+    // IV 没找到的（明文少开头一个分组）以后还可能补得上；解密位置不是记录到的，以后可能记到
+    finish(!h.ivUnknown && (call ? /^(?:own|subtle|plain)$/.test(call.how) || !callRec.active : !key && !callRec.active));
   };
   /** 本地没解出来时照实说试过什么 */
   const localNote = (ls: LocalDecrypt[]): string => {
@@ -10847,17 +10981,12 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   }
   enc = true;
   ensureRecBar(out);
-  const rec = recordedDecryptCall(value, r);
+  rec = await findDecryptCall(value, r, { others: rest }, alive);
+  if (!alive()) return;
   /** 记录到的那次解密调用返回的明文（页面自己的解密函数这次算出来的） */
   let recPlain: { text: string; json?: unknown; label: string } | null = null;
   if (rec) {
-    const { c, arg, via } = rec;
-    const st = await callStackRows(c, [], () => seq === respSeq, false, '解密', 'resp');
-    if (seq !== respSeq || !st) return;
-    const from = !!st.place && c.frames.length > 1;
-    recPlace = [from ? placeHead('解密', st.place!) : provHead('ok', '解密位置', c.label),
-      provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，'
-        + (via ? '它里面的 ' + via.label + ' 收到的' : arg.local ? '它里面的' : arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : '')), ...st.rows];
+    const { c, arg } = rec;
     // 这次调用里记录到的别的参数当密钥：密钥是调用时才算出来的也在这里
     const sources: SecretSource[] = c.args.filter((a) => a !== arg && (a.s ?? a.h ?? '').length >= 1 && (a.s ?? a.h ?? '').length <= 4096)
       .map((a) => (a.s !== undefined ? { from: '记录到的变量 ' + a.name, text: a.s, near: true } : { from: '记录到的变量 ' + a.name, bytes: (a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }));
@@ -10878,15 +11007,6 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     recKey = await recordedKeyDecrypt(value, r, () => seq === respSeq);
     if (seq !== respSeq) return;
     if (recKey) {
-      // 没有记录到拿着这段密文的调用时（密文直接交给了浏览器自带的 crypto.subtle）：解密位置用算出密钥的那次调用的调用栈
-      if (!recPlace) {
-        const kc = recKey.row;
-        const st = await callStackRows(kc, [], () => seq === respSeq, false, '解密', 'resp');
-        if (seq !== respSeq || !st) return;
-        const from = !!st.place && kc.frames.length > 1;
-        recPlace = [from ? placeHead('解密', st.place!) : provHead('ok', '解密位置', kc.label),
-          provEvidence('依据：发这次请求之后 ' + fmtAgo(Math.max(0, kc.time - r.time)) + (from ? '页面从这一处调用了 ' : '页面调用了 ') + kc.label + '，' + (recKey.role === 'ret' ? '它的返回值' : '传给它的值') + '就是解这段密文的密钥'), ...st.rows];
-      }
       await showLocal({ hit: recKey.hit, site: null, used: [], kind: 'decrypt', siteCount: 0, literals: 0, live: 0, keys: 0, tried: 0, notes: [], direct: null });
       return;
     }
@@ -10898,7 +11018,9 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     lines.push(provHead('ok', '明文', '', { hint: '记录到的这次解密调用（' + recPlain.label + '）返回的' }));
     lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
     lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法'), provEvidence(localNote([local]), { hide: true }));
-    lines.push(...(recPlace ?? []), ...pairLines(recPlain.text, recPlain.json, '').lines);
+    const place = await recPlace();
+    if (!alive() || !place) return;
+    lines.push(...place, ...pairLines(recPlain.text, recPlain.json, '').lines);
     finish(false);
     return;
   }
@@ -10947,7 +11069,9 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   }
   if (!hit) {
     if (partial) { await showLocal(partial); return; }
-    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；'), { hide: true }), ...(recPlace ?? [recordHintLine()]));
+    const place = rec ? await recPlace() : [recordHintLine()];
+    if (!alive() || !place) return;
+    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；'), { hide: true }), ...place);
     return;
   }
   const h = hit as NonNullable<typeof hit>;
@@ -10960,10 +11084,10 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     lines.push(...det);
   }
   else lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'), provEvidence(localNote(locals), { hide: true }));
-  const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
+  const place = rec ? await recPlace() : await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);
-  if (!recPlace) lines.push(recordHintLine());
+  if (!rec) lines.push(recordHintLine());
   // 与断点时的值配对（页面在断点时算出的明文：沙箱算的结果由它核对）
   const pairs = pairLines(h.plain, h.json, h.source === 'sandbox' ? '：沙箱解出的与页面一致' : '');
   lines.push(...pairs.lines);
@@ -11057,9 +11181,6 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   const fields = renderRequestFields(r);
   kids.push(fields);
-  // 2026-12-08 用户（birdreport）：整段是一个值、不是 key=value 的正文有「请求体」一节；2026-12-09 用户：拆成了字段的（表单、JSON）和没有正文的不要这一节
-  const bodySec = renderBodySection(r);
-  if (bodySec) kids.push(bodySec);
   const extra = cookieParts(r);
   kids.push(...extra);
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
@@ -13105,7 +13226,7 @@ function connectPort(): void {
       manualPanel?.handleResponse(msg);
     } else if (typeof msg.type === 'string' && msg.type.startsWith('vm-trace-') && msg.type.endsWith('-response')) {
       vmPanel?.handleResponse(msg);
-    } else if (msg.type === 'call-record-start-response' || msg.type === 'call-record-add-response') {
+    } else if (msg.type === 'call-record-start-response' || msg.type === 'call-record-add-response' || msg.type === 'call-record-open-response') {
       onCallRecordResponse(msg);
     } else if (msg.type === 'call-record-hooks-response') {
       const g = hooksAsks.get(Number(msg.id));

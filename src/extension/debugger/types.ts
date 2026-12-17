@@ -1,5 +1,6 @@
 import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
 import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import type { LongText } from '../../core/long-text.js';
 import type { ObservedRequest } from '../../core/observed-request.js';
 import type { RoundSample } from '../../core/round-samples.js';
 /**
@@ -253,8 +254,11 @@ export interface CallRecordFound { expr: string; scriptId: string; lineNumber: n
  */
 export interface CallRecordWatch {
   /** btoa（2026-12-10 第 4 步）：页面把哪一串交给了浏览器自带的 btoa（定 Base64 的写法） */
-  /** subtle-*（2026-12-14 《加密位置从值出发》S5）：浏览器自带的 crypto.subtle 的 encrypt / sign / digest / importKey（只记 raw 格式的密钥）：读调用处的实参（算法参数、数据的字节、原始密钥） */
-  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa' | 'subtle-encrypt' | 'subtle-sign' | 'subtle-digest' | 'subtle-import';
+  /**
+   * subtle-*（2026-12-14 《加密位置从值出发》S5）：浏览器自带的 crypto.subtle 的 encrypt / sign / digest / importKey（只记 raw 格式的密钥）：读调用处的实参（算法参数、数据的字节、原始密钥）。
+   * 2026-12-17 起也有 decrypt：收到的就是返回内容里那段密文的，调用它的那一行是解密位置
+   */
+  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa' | 'subtle-encrypt' | 'subtle-decrypt' | 'subtle-sign' | 'subtle-digest' | 'subtle-import';
   /** set-header：只在这几个请求头名上停；cookie：只在写这几个 Cookie 时停 */
   names?: string[];
 }
@@ -286,6 +290,10 @@ export interface CallRecordValue {
   /** 同上：参数是对象、数组的，内容是返回时读的。函数自己没有改它；交给别的函数改了的，看不出来 */
   held?: true;
 }
+/** 2026-12-17：太长、没有记下原文的一个字符串：在哪个变量里，多少个字符，均匀取出的一些字符（long-text.ts）。别的字段同 CallRecordValue */
+export interface CallRecordLong extends LongText { name: string; frame: number; at?: number; local?: 'own' | 'changed' }
+/** 找拿着一段文本的调用：它的样子（long-text.ts）；hex：它解码后的字节开头的一段（十六进制），参数是字节的用它认 */
+export interface CallRecordFind extends LongText { hex?: string }
 export interface CallRecordRow {
   seq: number;
   /** 进入函数的时间（后台的 Date.now()） */
@@ -300,6 +308,8 @@ export interface CallRecordRow {
   /** 进入时的调用栈（第 0 帧是加密函数自己） */
   frames: CallRecordFrame[];
   args: CallRecordValue[];
+  /** 太长、没有记在 args 里的字符串（各帧的） */
+  longs?: CallRecordLong[];
   /** 读了前几帧的局部变量。停在浏览器自带的函数上、没读完暂停就结束了的是 0：哪一帧都不算读全了 */
   read?: number;
   /** kind prim（写字段的函数执行期间调用的浏览器自带函数）：在哪一次写字段的调用里（那一行的 seq）、调用处写了几个实参 */
@@ -392,6 +402,8 @@ export type PanelCommand =
   /** 2026-12-05 开始、停止记录加密调用 */
   | { type: 'call-record-start'; tabId: number; plan: CallRecordPlan }
   | { type: 'call-record-add'; tabId: number; id: number; points: CallRecordPoint[] }
+  /** 2026-12-17 用户（剑鱼标讯）：进去了还没返回的（async 函数返回时分不清是哪一次的也在里面）那些调用里，哪几次拿着这段文本 */
+  | { type: 'call-record-open'; tabId: number; id: number; find: CallRecordFind }
   /** 2026-12-14 《加密位置从值出发》：往上找到的函数（point）调用的函数，面板从代码里列出来的表达式（后台在它下一次停下时求） */
   | { type: 'call-record-resolve'; tabId: number; point: number; resolve: string[] }
   | { type: 'call-record-stop'; tabId: number }

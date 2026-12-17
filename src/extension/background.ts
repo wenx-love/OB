@@ -592,6 +592,12 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-17：还没返回的调用里，哪几次拿着这段文本（找返回内容的解密位置用）
+      case 'call-record-open': {
+        port.postMessage({ type: 'call-record-open-response', ok: true, id: msg.id, data: callRecorders.get(msg.tabId)?.openWith(msg.find) ?? [] });
+        break;
+      }
+
       // 2026-12-14 《加密位置从值出发》：往上找到的函数调用的函数（面板从代码里列出来的表达式），它下一次停下时求
       case 'call-record-resolve': {
         callRecorders.get(msg.tabId)?.setResolve(Number(msg.point), Array.isArray(msg.resolve) ? msg.resolve.map(String) : []);

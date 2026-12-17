@@ -19,7 +19,8 @@
  * （面板从代码里列出来的表达式）在这一帧里只读地求一遍（Debugger.evaluateOnCallFrame，throwOnSideEffect 固定为 true），
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
-import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked, CallRecordClimbed } from './types.js';
+import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordLong, CallRecordFind, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked, CallRecordClimbed } from './types.js';
+import { longText, sameLong } from '../../core/long-text.js';
 import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmMemory, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
 
 /**
@@ -103,8 +104,10 @@ interface Bp { point: number; role: 'entry' | 'return'; byUrl: boolean; /** 要�
 type LocalSlot = CallRecordValue[] | { obj: number; name: string; frame: number; pos: { at?: number } };
 /** 要读的一个页面对象（CDP 的 RemoteObject 里用到的两项） */
 interface ObjectRef { objectId: string; subtype?: string }
-/** vars：读到的每个变量，是不是对象 */
-interface LocalScan { slots: LocalSlot[]; objects: ObjectRef[]; vars: Map<string, boolean> }
+/** vars：读到的每个变量，是不是对象；longs：太长没有记原文的字符串 */
+interface LocalScan { slots: LocalSlot[]; objects: ObjectRef[]; vars: Map<string, boolean>; longs: CallRecordLong[] }
+/** 一条记录里拿来对的几样：值、数字和布尔、太长的字符串 */
+type Values = Pick<CallRecordRow, 'args' | 'lits' | 'longs' | 'partial'>;
 /**
  * 2026-12-15：返回处的断点怎么下（同一个地址的脚本，刷新后是新的一份，iframe 里又是一份）。
  *  - sure：每次执行都先经过入口那一处（见 firstPlace）的，等停在入口时再按这一份脚本里的位置下（returnsIn），没执行到的函数里不留用不上的断点
@@ -167,6 +170,8 @@ interface FrameScan { index: number; args: string[] | { list: number }; steps: (
 const MAX_TEXT = 200_000;
 /** 往上几帧的局部变量里的字符串只留短的（消息、密钥、它们的各段；整段的返回内容之类不要） */
 const MAX_TEXT_UP = 20_000;
+/** 比这长的不记原文，每一帧最多留几个的样子（见 CallRecordLong） */
+const LONGS_MAX = 4;
 const READ_FRAMES = 5;
 /** 一个函数最多在几个返回处下断点 */
 const RETURNS_MAX = 12;
@@ -404,13 +409,14 @@ const WATCH_EXPR: Record<CallRecordWatch['what'], string> = {
   cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
   btoa: 'btoa',
   'subtle-encrypt': 'SubtleCrypto.prototype.encrypt',
+  'subtle-decrypt': 'SubtleCrypto.prototype.decrypt',
   'subtle-sign': 'SubtleCrypto.prototype.sign',
   'subtle-digest': 'SubtleCrypto.prototype.digest',
   'subtle-import': 'SubtleCrypto.prototype.importKey',
 };
 export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
   'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'XMLHttpRequest.setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa',
-  'subtle-encrypt': 'crypto.subtle.encrypt', 'subtle-sign': 'crypto.subtle.sign', 'subtle-digest': 'crypto.subtle.digest', 'subtle-import': 'crypto.subtle.importKey',
+  'subtle-encrypt': 'crypto.subtle.encrypt', 'subtle-decrypt': 'crypto.subtle.decrypt', 'subtle-sign': 'crypto.subtle.sign', 'subtle-digest': 'crypto.subtle.digest', 'subtle-import': 'crypto.subtle.importKey',
 };
 /** 停下时看这几个现在是不是页面自己的函数（换掉了没有） */
 const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
@@ -2755,8 +2761,9 @@ export class CallRecorder {
   }
 
   /** 同一个函数的两条，从不重新赋值的参数（见 mayAssign）有不一样的：不是同一次调用。只看字符串、数字、布尔（对象里的可以在里面改） */
-  private differs(index: number, a: Pick<CallRecordRow, 'args' | 'lits'>, b: Pick<CallRecordRow, 'args' | 'lits'>): boolean {
-    const plain = (r: Pick<CallRecordRow, 'args' | 'lits'>): Map<string, string> => new Map([...r.args.filter((x) => x.frame === 0 && x.at !== undefined && x.s !== undefined && !x.name.includes('.')).map((x): [string, string] => [x.name, 's' + x.s]), ...(r.lits ?? []).map((x): [string, string] => [x.name, 'l' + x.text])]);
+  private differs(index: number, a: Values, b: Values): boolean {
+    const plain = (r: Values): Map<string, string> => new Map([...r.args.filter((x) => x.frame === 0 && x.at !== undefined && x.s !== undefined && !x.name.includes('.')).map((x): [string, string] => [x.name, 's' + x.s]), ...(r.lits ?? []).map((x): [string, string] => [x.name, 'l' + x.text]),
+      ...(r.longs ?? []).filter((x) => x.frame === 0).map((x): [string, string] => [x.name, 'n' + x.n + x.sample])]);
     const now = plain(b);
     return [...plain(a)].some(([name, v]) => now.has(name) && now.get(name) !== v && !this.mayChange(index, name));
   }
@@ -2800,12 +2807,11 @@ export class CallRecorder {
   /**
    * 开着的几条（rows）里，现在这一帧里的值（now）可能是哪几条的。could：从不重新赋值的参数没有不一样的。still（生成器不分）：里面记到的值现在都还在、函数自己不改的
    */
-  private fits(index: number, rows: CallRecordRow[], now: Pick<CallRecordRow, 'args' | 'lits'>): { could: CallRecordRow[]; still: CallRecordRow[]; have: Set<string>; has: (r: CallRecordRow) => string[]; same: (r: CallRecordRow) => boolean } {
+  private fits(index: number, rows: CallRecordRow[], now: Values): { could: CallRecordRow[]; still: CallRecordRow[]; have: Set<string>; has: (r: CallRecordRow) => string[]; same: (r: CallRecordRow) => boolean } {
     const pl = this.planned.get(index);
-    type Values = Pick<CallRecordRow, 'args' | 'lits' | 'partial'>;
-    const own = (r: Values): CallRecordValue[] => r.args.filter((x) => x.frame === 0 && x.at !== undefined);
-    const has = (r: Values): string[] => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text]))];
-    const names = (r: Values): string[] => [...own(r), ...(r.lits ?? [])].map((x) => x.name);
+    const own = (r: Values): CallRecordValue[] => r.args.filter((x) => x.frame === 0 && x.at !== undefined), long = (r: Values): CallRecordLong[] => (r.longs ?? []).filter((x) => x.frame === 0);
+    const has = (r: Values): string[] => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text])), ...long(r).map((x) => JSON.stringify([x.at, x.name, x.n, x.sample]))];
+    const names = (r: Values): string[] => [...own(r), ...(r.lits ?? []), ...long(r)].map((x) => x.name);
     const have = new Set(has(now)), got = names(now);
     const could = rows.filter((r) => !this.differs(index, r, now));
     // 参数都和现在一样、都从不重新赋值；只记了没改过的那几个的（partial），对象里的不算少
@@ -2829,6 +2835,7 @@ export class CallRecorder {
     const keep = (name: string): boolean => !name.includes('.') && !this.mayChange(index, name);
     row.args = row.args.filter((x) => x.frame !== 0 || (x.at !== undefined && x.s !== undefined && keep(x.name)));
     if (row.lits) row.lits = row.lits.filter((x) => keep(x.name));
+    if (row.longs) row.longs = row.longs.filter((x) => x.frame !== 0 || keep(x.name));
     row.partial = why + '，参数只记了没改过的';
     return row;
   }
@@ -2949,9 +2956,9 @@ export class CallRecorder {
   /** 照调用位置分不清是哪一次的那一帧（ask，见 underOf）：读它自己的参数，和开着的几条对（见 fits），不是的划掉 */
   private async callersOfRow(row: CallRecordRow, ask: CallerAsk[], gen: number): Promise<void> {
     for (const a of ask) {
-      const lits: { name: string; text: string; at: number }[] = [], args = await this.readLocals(a.frame, 0, gen, false, false, lits).catch(() => null);
-      if (!args || !row.under) continue;
-      const { could, still } = this.fits(a.index, a.rows, { args, lits }), l = still.length ? still : could;
+      const lits: { name: string; text: string; at: number }[] = [], got = await this.readLocals(a.frame, 0, gen, false, false, lits).catch(() => null);
+      if (!got || !row.under) continue;
+      const { could, still } = this.fits(a.index, a.rows, { ...got, lits }), l = still.length ? still : could;
       // 参数都一样的就是它；有没记下的（lost）、没有能比的，也可能是没看到的那一次（0）。一条也不是：就是没看到的那一次；每一次都看到了的不会这样，照旧都列着
       const unseen = row.under[a.at].includes(0);
       if (l.length || unseen) row.under[a.at] = [...l.map((r) => r.seq), ...(unseen && (a.lost || !still.length) ? [0] : [])];
@@ -3304,6 +3311,8 @@ export class CallRecorder {
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
+    const longs = kept.flatMap((x) => x.longs);
+    if (longs.length) row.longs = longs;
     if (lits.length) row.lits = lits.slice(0, 8);
     if (this.missed.has(gen) && (!kept.length || kept[0].objects.length || th)) row.partial = CUT + '，参数没有记全';
     row.paused = Date.now() - t0;
@@ -3345,7 +3354,8 @@ export class CallRecorder {
       const got = await this.readLocals(top, 0, gen, true, false, lits, LAZY_MAX_BYTES).catch(() => null);
       if (this.missed.has(gen)) row.partial = CUT + '，参数没有记全';
       else if (got) {
-        row.args.push(...got);
+        row.args.push(...got.args);
+        if (got.longs.length) row.longs = got.longs;
         row.read = 1;
       }
       await this.asPassed(top, row, lits, gen, seen);
@@ -3377,6 +3387,7 @@ export class CallRecorder {
       const same = x.s !== undefined ? x.s === row.ret?.s : x.h === row.ret?.h;
       if ((name === 'arguments' && set) || changed(name) || changed(x.name === name ? name + '.0' : x.name) || same) { x.local = 'changed'; lost = true; } else x.held = true;
     }
+    for (const x of row.longs ?? []) if (!h?.names.has(x.name)) x.local = 'own'; else if (changed(x.name)) x.local = 'changed';
     const own = h ? lits.filter((x) => h.names.has(x.name) && !changed(x.name)).slice(0, 8) : [];
     if (own.length) row.lits = own; else delete row.lits;
     // 进去时没停到的：不会停在半路的照调用栈认它里面的调用（见 CallRecordRow.late），会停在半路的认不出
@@ -3612,11 +3623,11 @@ export class CallRecorder {
     this.hooks.emit({ kind: 'call-record-found', point: index, found: got.filter((x): x is CallRecordFound => !!x), tried: exprs.length });
   }
 
-  /** 一帧的局部变量：字符串、数字当场记下；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
+  /** 一帧的局部变量：字符串、数字当场记下（太长的只记样子）；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
   private async scanLocals(frame: any, index: number, gen: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<LocalScan> {
     const scope = (frame.scopeChain ?? []).find((s: any) => s.type === 'local');
-    const vars = new Map<string, boolean>();
-    if (!scope?.object?.objectId) return { slots: [], objects: [], vars };
+    const vars = new Map<string, boolean>(), longs: CallRecordLong[] = [];
+    if (!scope?.object?.objectId) return { slots: [], objects: [], vars, longs };
     const props = await this.read(gen, 'Runtime.getProperties', { objectId: scope.object.objectId, ownProperties: true }, true);
     // 这一帧最多读几个对象：函数自己这一帧 4 个；往上的帧，light（不是算法内部的函数）只读字符串，否则 2 个
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
@@ -3634,7 +3645,8 @@ export class CallRecorder {
       const pos = index === 0 ? { at } : {};
       if (v.type === 'string') {
         const s = String(v.value ?? '');
-        if (strings < 12 && s.length > 0 && s.length <= (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) { strings++; slots.push([{ name, frame: index, s, ...pos }]); }
+        if (s.length > (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) { if (longs.length < LONGS_MAX) longs.push({ name, frame: index, ...pos, ...longText(s) }); }
+        else if (strings < 12 && s.length > 0) { strings++; slots.push([{ name, frame: index, s, ...pos }]); }
       } else if (lits && !nums && (v.type === 'number' || v.type === 'boolean')) {
         // 数字、布尔（z(16)、D(…, false) 这类）：只记原样的写法
         lits.push({ name, text: String(v.unserializableValue ?? v.value), at });
@@ -3646,7 +3658,7 @@ export class CallRecorder {
         slots.push({ obj: objs.push({ objectId: String(v.objectId), ...(v.subtype ? { subtype: String(v.subtype) } : {}) }) - 1, name, frame: index, pos });
       }
     }
-    return { slots, objects: objs, vars };
+    return { slots, objects: objs, vars, longs };
   }
 
   /** scanLocals 记下的对象读完以后（reads 与 scan.objects 一一对应）：按原来的先后排成这一帧的值，最多 16 个 */
@@ -3655,9 +3667,9 @@ export class CallRecorder {
   }
 
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  private async readLocals(frame: any, index: number, gen: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<CallRecordValue[]> {
+  private async readLocals(frame: any, index: number, gen: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<{ args: CallRecordValue[]; longs: CallRecordLong[] }> {
     const scan = await this.scanLocals(frame, index, gen, light, nums, lits, cap);
-    return this.localValues(scan, await this.readObjects(scan.objects, gen));
+    return { args: this.localValues(scan, await this.readObjects(scan.objects, gen)), longs: scan.longs };
   }
 
   private async readObject(objectId: string, gen: number): Promise<string | null> {
@@ -3752,6 +3764,17 @@ export class CallRecorder {
     const rows = this.outbox;
     this.outbox = [];
     this.hooks.emit({ kind: 'call-record-rows', rows });
+  }
+
+  /**
+   * 2026-12-17 用户（剑鱼标讯，解密位置标成了解密钥的那一处）：进去了还没返回的（停在 await、返回时分不清是哪一次的、抛了异常的），进去时读到的参数早就有了，只是要等返回、
+   * 停止记录才交出去。面板找拿着一段密文的那次解密调用时，先问一下这里：手里有这段文本（find）的几次。给的是拷贝，它们返回时照旧补上返回值交出去
+   */
+  openWith(find: CallRecordFind): CallRecordRow[] {
+    // 已经返回了、攒着没发的先发：回答到面板时，那边有的就是到现在为止的全部
+    this.flush();
+    const holds = (r: CallRecordRow): boolean => r.args.some((x) => (x.s !== undefined ? x.s.length === find.n && sameLong(longText(x.s), find) : !!find.hex && !x.big && !!x.h?.startsWith(find.hex))) || !!r.longs?.some((x) => sameLong(x, find));
+    return [...this.open.values()].flat().filter(holds).map((r) => ({ ...r }));
   }
 
   /** 进了还没返回的（抛了异常、还在运行）：照已经读到的发出去 */

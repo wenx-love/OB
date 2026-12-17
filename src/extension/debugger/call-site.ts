@@ -786,12 +786,18 @@ function codeOnly(src: string, from: number, end: number): string | null {
   return out.join('');
 }
 
+/** code（见 codeOnly）里 k 处的左括号（k 前面没有开着的），配上的右括号后面；配不上的给 -1 */
+function closeOf(code: string, k: number): number {
+  let n = 0;
+  for (let j = k; j < code.length; j++) if ('([{'.includes(code[j])) n++; else if (')]}'.includes(code[j]) && --n === 0) return j + 1;
+  return -1;
+}
 /** code（见 codeOnly）里从 k 起的一句，到哪里结束；看不出来的给 -1 */
 function statementEnd(code: string, k: number, depth = 0): number {
   const at = (i: number): number => { while (i < code.length && /\s/.test(code[i])) i++; return i; };
   const starts = (i: number, word: string): boolean => code.startsWith(word, i) && !/[\w$\u0080-￿]/.test(code[i + word.length] ?? '');
   /** 括号里面的、或者一句的，结束的位置 */
-  const close = (i: number): number => { let n = 0; for (let j = i; j < code.length; j++) if ('([{'.includes(code[j])) n++; else if (')]}'.includes(code[j]) && --n === 0) return j + 1; return -1; };
+  const close = (i: number): number => closeOf(code, i);
   const group = (i: number, open: string): number => { const o = i < 0 ? -1 : at(i); return o >= 0 && code[o] === open ? close(o) : -1; };
   const body = (i: number): number => (i < 0 || depth > 40 ? -1 : statementEnd(code, i, depth + 1));
   k = at(k);
@@ -949,6 +955,24 @@ const STORE = '\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])', ST
 const MUTATE = '\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set)\\s*\\(';
 /** 只是读的 arguments：长度、取一项、f.apply(x, arguments)、[].slice.call(arguments)、f(...arguments)、for (x of arguments) */
 const ARGUMENTS = /(?<![\w$]|(?<!\.\.)\.\s*)arguments(?![\w$])/g, ARGUMENTS_READ = new RegExp('(?<![\\w$]|\\.\\s*)(?<!' + STEP + '\\s*)(?<!delete\\s+)arguments\\s*(?:\\.\\s*length(?![\\w$])|\\[[^\\[\\]]*\\])(?!' + STORE + '|\\s*' + STEP + ')|\\.\\s*apply\\s*\\([^()]*,\\s*arguments\\s*\\)|\\.\\s*slice\\s*\\.\\s*call\\s*\\(\\s*arguments(?![\\w$])|(?:\\.\\.\\.|(?<![\\w$.])of\\s)\\s*arguments\\s*\\)', 'g');
+const NESTED_FUNCTION = new RegExp('(?<![\\w$\\u0080-\\uffff]|\\.\\s*)function(?![\\w$\\u0080-\\uffff])\\s*\\*?\\s*(?:' + NAME + '\\s*)?\\(', 'g');
+/**
+ * 2026-12-17 用户（剑鱼标讯）：解密 data 的 AESDecrypt 返回时对不上进去的那一次，参数（密文）没有记下。它里面有一个混淆器加的 function () { … .apply(x, arguments) …，
+ * 原来当成可能改 AESDecrypt 的参数。普通函数有自己的 arguments，写在 code（见 codeOnly）里面那几个函数里的换成空格；箭头函数没有自己的，用的就是外面的，留着
+ */
+function ownArgumentsOnly(code: string): string {
+  let out = '', done = 0;
+  NESTED_FUNCTION.lastIndex = 0;
+  for (let m = NESTED_FUNCTION.exec(code); m; m = NESTED_FUNCTION.exec(code)) {
+    const open = m.index + m[0].length - 1, close = closeOf(code, open), body = close < 0 ? -1 : close + code.slice(close).search(/\S/);
+    const end = body >= close && code[body] === '{' ? closeOf(code, body) : -1;
+    // 认不清到哪里结束的，照旧都算外面的
+    if (end < 0) continue;
+    out += code.slice(done, open) + code.slice(open, end).replace(/(?<![\w$])arguments(?![\w$])/g, '         ');
+    done = NESTED_FUNCTION.lastIndex = end;
+  }
+  return out + code.slice(done);
+}
 let lastCode: { src: string; fn: number; from: number; end: number; code: string | null } | null = null;
 /**
  * 2026-12-16：函数（fn 是 V8 给的位置，函数体从 from 到 end）执行时有没有可能改 name：变量重新赋值；name 是 a.b 的，还有给 a.b、a[…] 赋值。没有的，返回时读到的还是
@@ -960,7 +984,8 @@ export function mayAssign(src: string, fn: number, from: number, end: number, na
     const head = fn >= 0 && fn < from ? codeOnly(src, fn, from + (src[from] === '{' ? 0 : src[from - 1] === '{' ? -1 : 0)) : null;
     const plainHead = head !== null && !/=>|(?<![\w$.])(?:function|class)(?![\w$])|\)\s*\{/.test(head.replace(/=>[\s(]*$/, ''));
     let code = plainHead ? codeOnly(src, from, end) : null;
-    if (code !== null && (/\\|(?<![\w$.])(?:eval|with)(?![\w$])/.test(code) || (code.match(ARGUMENTS)?.length ?? 0) !== (code.match(ARGUMENTS_READ)?.length ?? 0))) code = null;
+    const own = code === null ? '' : ownArgumentsOnly(code);
+    if (code !== null && (/\\|(?<![\w$.])(?:eval|with)(?![\w$])/.test(code) || (own.match(ARGUMENTS)?.length ?? 0) !== (own.match(ARGUMENTS_READ)?.length ?? 0))) code = null;
     lastCode = { src, fn, from, end, code };
   }
   const code = lastCode.code;

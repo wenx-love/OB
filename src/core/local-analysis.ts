@@ -35,6 +35,7 @@ import { envelopeWriter, type EnvelopeWriter } from './envelope-writer.js';
 import { searchPipeline, type SearchInput, type SearchResult } from './pipeline-search.js';
 import { matchCipherCall, fixedSources, type CipherCall, type PageResult } from './cipher-call.js';
 import { writtenExprs, replacesBtoa, type WrittenExpr, type WriteSpot } from './btoa-source.js';
+import { keyUses, type KeyUses } from './key-uses.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -55,6 +56,8 @@ export type LocalJob =
   | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number; texts?: string[] }
   /** 这个值是 RSA 密文：用记录到的模幂调用（私钥运算，可以是 CRT 的两次）在本地重算解开 */
   | { job: 'rsa-decrypt-calls'; value: string; calls: BigCall[]; maxMs?: number }
+  /** 算出密钥的那次调用（at）之后，代码里把密钥交给了哪几处调用（holds：那一层里拿着密文的变量） */
+  | { job: 'key-uses'; code: string; at: number; holds: string[] }
   /** 模写在代码的哪个字面量里 */
   | { job: 'rsa-key-spot'; code: string; n: string }
   /** 这些位置各自在哪个打包模块里 */
@@ -192,7 +195,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[]; globals?: string[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
+export type LocalResult = KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -319,6 +322,8 @@ function runJob(j: LocalJob): LocalResult {
       return decryptByModPow(j.value, j.calls, j.maxMs);
     case 'rsa-key-spot':
       return modulusSpot(j.code, j.n);
+    case 'key-uses':
+      return keyUses(astOf(j.code) as any, j.at, j.holds);
     case 'module-at':
       return moduleAt(astOf(j.code) as any, j.offsets);
     case 'call-chain':
