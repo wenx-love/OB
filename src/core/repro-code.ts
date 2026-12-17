@@ -451,12 +451,16 @@ function exportBody(plan: ExportPlan, values: ExportValues, kinds: MissingKinds)
 
 const callOf = (plan: ExportPlan, argsCode: string): string => plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ' + argsCode + ')';
 
+/** 这次调用没有参数（args：JSON 文本） */
+const noArgs = (args: string): boolean => { try { const a: unknown = JSON.parse(args); return Array.isArray(a) && a.length === 0; } catch { return false; } };
+
 /** 停下来读到了页面 await 得到的，没能核对出是断点时这一次（同一个函数可能同时在跑几次）：写在这个值旁边 */
 export const DOUBT = '（没能认定是不是断点时这一次）';
 
 /**
  * 切出的代码写成 Node 里能跑的复现文件：库用 require，断点时这次调用的输入写在代码里，打印结果；页面算出的写在注释里。
- * later：它返回的是 Promise，等它完成再打印
+ * later：它返回的是 Promise，等它完成再打印。
+ * 2026-12-17 用户（birdreport 的 getUuid()）：没有参数、也不用绑 this 的直接写 getUuid()，不写 const args = [] 和 .apply
  */
 export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, head: string[], later = !!plan.target.async): string {
   const L: string[] = [];
@@ -468,10 +472,14 @@ export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: Mis
   L.push(...exportBody(plan, values, kinds));
   L.push('');
   if (c) {
-    L.push('// 断点时这次调用的输入');
-    L.push('const args = ' + valueCode(c.args) + ';');
-    L.push('');
-    L.push(later ? callOf(plan, 'args') + '.then((result) => console.log(result));' : 'console.log(' + callOf(plan, 'args') + ');');
+    const bare = plan.target.thisArg == null && noArgs(c.args), call = bare ? plan.target.callee + '()' : callOf(plan, 'args');
+    if (bare) L.push('// 断点时这次调用没有参数');
+    else {
+      L.push('// 断点时这次调用的输入');
+      L.push('const args = ' + valueCode(c.args) + ';');
+      L.push('');
+    }
+    L.push(later ? call + '.then((result) => console.log(result));' : 'console.log(' + call + ');');
     if (c.expected !== undefined) L.push('// 页面' + (later ? ' await 得到' : '算出') + '的' + (c.doubt ? DOUBT : '') + '：' + cut(c.expected, 2000));
   } else {
     L.push('module.exports = { ' + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ': ' + plan.target.callee + ' };');
