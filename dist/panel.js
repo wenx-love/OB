@@ -14780,6 +14780,13 @@ function uuidHowText(g2) {
       return who + " 用 " + g2.random + " 取 " + (g2.segments ?? []).join("、") + " 个随机的十六进制字符，用连字符连起来";
   }
 }
+const standardForm = (l) => !!l.standard || l.length === 36 && l.dashes.join() === STANDARD.dashes.join();
+function uuidTitle(g2, tr) {
+  const { version, variant } = g2.layout, random = g2.random ? "，随机生成" : "";
+  if (!version) return "UUID（随机生成；这种写法没有设版本位）";
+  if (version.digit === "4" && variant !== null && !standardForm(g2.layout) && !tr.includes("strip-dashes")) return "UUID v4 变体（非标准 36 位带横线写法" + random + "）";
+  return "UUID（第 " + version.digit + " 版" + random + "）";
+}
 function uuidKindText(g2) {
   const l = g2.layout;
   if (!l.version) return "这是 UUID 的写法（8-4-4-4-12），但没有按规范设版本位、变体位，只是随机的十六进制";
@@ -17981,6 +17988,14 @@ function exportBody(plan, values, kinds) {
   return L;
 }
 const callOf$1 = (plan, argsCode) => plan.target.callee + ".apply(" + (plan.target.thisArg ?? "undefined") + ", " + argsCode + ")";
+const noArgs = (args) => {
+  try {
+    const a = JSON.parse(args);
+    return Array.isArray(a) && a.length === 0;
+  } catch {
+    return false;
+  }
+};
 const DOUBT = "（没能认定是不是断点时这一次）";
 function nodeReproFile(plan, values, kinds, c, head, later = !!plan.target.async) {
   const L = [];
@@ -17995,10 +18010,14 @@ function nodeReproFile(plan, values, kinds, c, head, later = !!plan.target.async
   L.push(...exportBody(plan, values, kinds));
   L.push("");
   if (c) {
-    L.push("// 断点时这次调用的输入");
-    L.push("const args = " + valueCode(c.args) + ";");
-    L.push("");
-    L.push(later ? callOf$1(plan, "args") + ".then((result) => console.log(result));" : "console.log(" + callOf$1(plan, "args") + ");");
+    const bare = plan.target.thisArg == null && noArgs(c.args), call = bare ? plan.target.callee + "()" : callOf$1(plan, "args");
+    if (bare) L.push("// 断点时这次调用没有参数");
+    else {
+      L.push("// 断点时这次调用的输入");
+      L.push("const args = " + valueCode(c.args) + ";");
+      L.push("");
+    }
+    L.push(later ? call + ".then((result) => console.log(result));" : "console.log(" + call + ");");
     if (c.expected !== void 0) L.push("// 页面" + (later ? " await 得到" : "算出") + "的" + (c.doubt ? DOUBT : "") + "：" + cut(c.expected, 2e3));
   } else {
     L.push("module.exports = { " + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ": " + plan.target.callee + " };");
@@ -30634,13 +30653,11 @@ async function cookieTwinLines(r, f, alive, progress) {
   return [];
 }
 function uuidLines(g2, s, layout, at, n) {
-  const v = g2.layout.version;
-  const head = v ? "UUID（第 " + v.digit + " 版" + (g2.random ? "，随机生成" : "") + "）" : "UUID（随机生成；这种写法没有设版本位）";
   const spot = codeSpot(at.sc, at.code, g2.start, at.restored);
   const who = g2.name || (g2.how === "randomUUID" ? "crypto.randomUUID()" : "写入位置这里的代码");
   const tr = s.transforms.map((x) => x === "upper" ? "转成大写" : x === "lower" ? "转成小写" : "去掉连字符");
   return [
-    provHead("ok", "加密方式", head),
+    provHead("ok", "加密方式", uuidTitle(g2, s.transforms)),
     provLink("info", "生成它的是 " + who + "（" + spot.text + "，点这里定位）" + (s.steps.length ? "：" + s.steps.join("，") : ""), "在代码里定位生成它的函数", spot.jump),
     // randomUUID、uuid 库的写法本身已经说了是第 4 版，不再重复
     provEvidence("依据：" + uuidHowText(g2) + (g2.how === "randomUUID" || g2.how === "bytes" ? "" : "——" + uuidKindText(g2)) + (tr.length ? "；生成之后又" + tr.join("、") : "") + "。" + (n > 1 ? "同一接口的 " + n + " 个值都符合" : "这个值符合") + "这个格式：" + uuidLayoutText(layout)),
