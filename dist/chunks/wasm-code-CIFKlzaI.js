@@ -561,7 +561,7 @@ function sampleOf(x) {
   if (x.type !== "XHR" && x.type !== "Fetch") return null;
   const o = observedRequest({ method: x.method, type: x.type, url: x.url, headers: x.headers, body: null });
   if (!o || !x.response.trim() || !(isJsonType(x.responseType) || parses(x.response))) return null;
-  const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType);
+  const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType), q = cutUtf8(new URL(x.url).search.slice(1), SAMPLE_BODY_MAX);
   return {
     id: x.id,
     order: x.order,
@@ -569,6 +569,8 @@ function sampleOf(x) {
     method: o.method,
     path: o.path,
     paramNames: o.paramNames,
+    ...q.text ? { query: q.text } : {},
+    ...q.cut ? { queryTruncated: true } : {},
     ...o.contentType ? { contentType: o.contentType } : {},
     ...bodyOf(x),
     status: x.status,
@@ -577,11 +579,25 @@ function sampleOf(x) {
     ...r.cut ? { responseTruncated: true } : {}
   };
 }
-function plain(s) {
+function without(query, names) {
+  const named = (p) => {
+    const n = p.split("=")[0];
+    try {
+      return names.includes(decodeURIComponent(n));
+    } catch {
+      return names.includes(n);
+    }
+  };
+  return names.length ? query.split("&").filter((p) => !named(p)).join("&") : query;
+}
+function plain(s, added) {
+  const query = without(String(s.query ?? ""), added);
   return {
     method: String(s.method),
     path: String(s.path),
     paramNames: (s.paramNames ?? []).map(String),
+    ...query ? { query } : {},
+    ...s.queryTruncated ? { queryTruncated: true } : {},
     ...s.contentType ? { contentType: String(s.contentType) } : {},
     ...s.body !== void 0 ? { body: String(s.body) } : {},
     ...s.bodyTruncated ? { bodyTruncated: true } : {},
@@ -592,8 +608,9 @@ function plain(s) {
     ...s.responseTruncated ? { responseTruncated: true } : {}
   };
 }
-const sizeOf = (s) => enc.encode(s.body ?? "").length + enc.encode(s.response).length;
-function pickSamples(list, clicked, opened) {
+const sizeOf = (s) => enc.encode((s.query ?? "") + (s.body ?? "")).length + enc.encode(s.response).length;
+const notWhole = (s) => !!(s.queryTruncated || s.bodyTruncated || s.responseTruncated);
+function pickSamples(list, clicked, opened, added = []) {
   const sorted = [...list].sort((a, b) => a.order - b.order), all = [];
   const want = opened ?? (clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : void 0);
   for (const s of sorted) {
@@ -616,7 +633,7 @@ function pickSamples(list, clicked, opened) {
       room--;
       left -= size2;
     }
-    samples.push(plain(s));
+    samples.push(plain(s, added));
   }
   return { samples, total: all.length, stopped, clicked: want?.id ?? null };
 }
@@ -2049,23 +2066,24 @@ export {
   FN_SOURCE_MAX as F,
   htmlTags as G,
   pickSamples as H,
-  defaultPath as I,
-  setCookieAttrs as J,
-  isDeletion as K,
-  expiryText as L,
-  msTimestampParam as M,
-  valueLifecycle as N,
-  sharedBlock as O,
-  dataHasText as P,
-  neverChanged as Q,
-  utf8Text as R,
+  notWhole as I,
+  defaultPath as J,
+  setCookieAttrs as K,
+  isDeletion as L,
+  expiryText as M,
+  msTimestampParam as N,
+  valueLifecycle as O,
+  sharedBlock as P,
+  dataHasText as Q,
+  neverChanged as R,
   SAMPLE_MAX as S,
-  functionExpr as T,
-  evalExpr as U,
-  exprText as V,
+  utf8Text as T,
+  functionExpr as U,
+  evalExpr as V,
   WasmLeftovers as W,
-  functionJs as X,
-  wasmCallGraph as Y,
+  exprText as X,
+  functionJs as Y,
+  wasmCallGraph as Z,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
   wasmModuleName as c,
