@@ -30,11 +30,12 @@ export interface ObservedSample {
   response: string;
   responseTruncated?: true;
 }
-/** 后台交给面板的一条：order 是这次加载里请求发出的先后，host 用来认点开的是不是它，都不写进文件 */
-export interface RoundSample extends ObservedSample { order: number; host: string }
+/** 后台交给面板的一条：id 是浏览器给这个请求的编号，order 是这次加载里请求发出的先后；这两样和 host 都不写进文件 */
+export interface RoundSample extends ObservedSample { id: string; order: number; host: string }
 
 /** 一个收完了的请求 */
 export interface Exchange {
+  id: string;
   order: number;
   method: string;
   type: string;
@@ -90,12 +91,12 @@ export function sampleOf(x: Exchange): RoundSample | null {
   if (!o || !x.response.trim() || !(isJsonType(x.responseType) || parses(x.response))) return null;
   const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType);
   return {
-    order: x.order, host: o.host, method: o.method, path: o.path, paramNames: o.paramNames, ...(o.contentType ? { contentType: o.contentType } : {}), ...bodyOf(x),
+    id: x.id, order: x.order, host: o.host, method: o.method, path: o.path, paramNames: o.paramNames, ...(o.contentType ? { contentType: o.contentType } : {}), ...bodyOf(x),
     status: x.status, ...(type ? { responseContentType: type } : {}), response: r.text, ...(r.cut ? { responseTruncated: true } : {}),
   };
 }
 
-/** 写进文件的样子：键的先后照用户给的例子，后台多带的两项去掉 */
+/** 写进文件的样子：键的先后照用户给的例子，后台多带的三项去掉 */
 function plain(s: RoundSample): ObservedSample {
   return {
     method: String(s.method), path: String(s.path), paramNames: (s.paramNames ?? []).map(String), ...(s.contentType ? { contentType: String(s.contentType) } : {}),
@@ -105,16 +106,22 @@ function plain(s: RoundSample): ObservedSample {
 }
 const sizeOf = (s: ObservedSample): number => enc.encode(s.body ?? '').length + enc.encode(s.response).length;
 
-/** samples：存的几条；total：能做样例的接口一共几个；stopped：没存全时，按先后存到第几条、为什么停的 */
-export interface SamplePick { samples: ObservedSample[]; total: number; stopped: { front: number; by: 'count' | 'bytes' } | null }
+/** samples：存的几条；total：能做样例的接口一共几个；stopped：没存全时，按先后存到第几条、为什么停的；clicked：点开的那个接口留的是哪个请求（编号），没有它的样例是 null */
+export interface SamplePick { samples: ObservedSample[]; total: number; stopped: { front: number; by: 'count' | 'bytes' } | null; clicked: string | null }
 /**
  * 挑样例。clicked：导出时点开的那个请求，要采的就是它：它的那一条一定留（www.ouyeel.com 的搜索接口排在第 15 个，按先后只留 10 条就没有它了；
- * 别的网站上也有同一个路径的，留它这个网站的），别的照先后补到 10 条、4 MB
+ * 别的网站上也有同一个路径的，留它这个网站的），别的照先后补到 10 条、4 MB。
+ * opened：点开的那一次自己的（面板在导出时取）。翻页、搜索、换条件都是同一个路径后发的，最先那次常常没有关键词、没有 start
+ * （ec.chng.com.cn 首页先发的是 {"type":"113","limit":6}）：有它就用它，排在这个接口第一次出现的地方
  */
-export function pickSamples(list: readonly RoundSample[], clicked?: Pick<ObservedRequest, 'host' | 'path'> | null): SamplePick {
+export function pickSamples(list: readonly RoundSample[], clicked?: Pick<ObservedRequest, 'host' | 'path'> | null, opened?: RoundSample | null): SamplePick {
   const sorted = [...list].sort((a, b) => a.order - b.order), all: RoundSample[] = [];
-  const want = clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : undefined;
-  for (const s of sorted) if (s === want || (s.path !== want?.path && !all.some((x) => x.path === s.path))) all.push(s);
+  const want = opened ?? (clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : undefined);
+  for (const s of sorted) {
+    if (s.path !== want?.path) { if (!all.some((x) => x.path === s.path)) all.push(s); }
+    else if (s.host === want.host && !all.includes(want)) all.push(want);
+  }
+  if (want && !all.includes(want)) all.push(want);
   const samples: ObservedSample[] = [];
   let room = SAMPLE_MAX - (want ? 1 : 0), left = SAMPLES_MAX_BYTES - (want ? sizeOf(want) : 0);
   let stopped: SamplePick['stopped'] = null;
@@ -127,5 +134,5 @@ export function pickSamples(list: readonly RoundSample[], clicked?: Pick<Observe
     }
     samples.push(plain(s));
   }
-  return { samples, total: all.length, stopped };
+  return { samples, total: all.length, stopped, clicked: want?.id ?? null };
 }

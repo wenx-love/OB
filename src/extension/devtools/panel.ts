@@ -85,6 +85,8 @@ import { valueLifecycle, neverChanged, sharedBlock, msTimestampParam, expiryText
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
 import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundSample, type RoundStage2, type Stage2Script } from '../../core/ruishu-round.js';
 import { observedRequest, type ObservedRequest } from '../../core/observed-request.js';
+import { sampleOf } from '../../core/round-samples.js';
+import { utf8Text } from '../../core/multipart.js';
 import { ROUND_FILE, ONE_PAGE, PAGE_CAP_COUNT, PAGE_CAP_BYTES, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from '../../core/round-target.js';
 import { noHash } from '../../core/html-tags.js';
 import { riverRoundOf, riverSteps, cookiePairOf, type RiverPage, type RiverRound, type RiverStep } from './river-rounds.js';
@@ -6198,11 +6200,30 @@ function riverStep(n: number, s: RiverStep): HTMLElement[] {
  */
 let pendingRound: import('../../core/ruishu-round.js').RoundExport | null = null;
 let exportWin: Window | null = null;
+/** 向浏览器要点开的那一次的请求体、响应体，最多等这么久（毫秒） */
+const OPENED_WAIT_MS = 1500;
+/**
+ * 2026-12-17 用户（导出件补请求体、响应体原文）：点开的这一次请求自己的。页面里翻页、搜索、换条件，是同一个接口又发了一次，后台一个接口只取最先的那一次。
+ * 只读浏览器已经收到的，不发请求；取不到的（页面换了文档）给 null，样例用这个接口最先的那一次，导出时写明
+ */
+async function openedSample(r: NetworkRequestInfo): Promise<RoundSample | null> {
+  if (!manualPanel) return null;
+  const has = r.postData !== undefined || !!r.postDataTruncated;
+  const [got, post] = await Promise.all([manualPanel.responseBody(r.requestId, r.url), has ? bpRequest({ type: 'network-get-post-data', netRequestId: r.requestId }) : null]);
+  // 停着、浏览器还没交出来时，是从暂停的那一帧读的：太长的只读到一部分
+  if ('error' in got || (got.via && got.truncated)) return null;
+  const bytes = (s: string, base64: boolean): Uint8Array | null => (base64 ? base64ToBytes(s) : new TextEncoder().encode(s));
+  const response = got.base64Encoded ? utf8Text(bytes(got.body, true) ?? new Uint8Array()) : got.body;
+  // 面板自己存的正文最多 32 KB，二进制的还变了样：先用浏览器给的
+  const body = !has ? null : post?.ok && typeof post.data?.postData === 'string' ? bytes(post.data.postData, !!post.data.base64Encoded) ?? undefined : r.postDataTruncated || isBinaryString(r.postData!) ? undefined : bytes(r.postData!, false)!;
+  const sent = Number(r.sentHeaders?.find((h) => h.name.toLowerCase() === 'content-length')?.value);
+  return response === null ? null : sampleOf({ id: r.requestId, order: 0, method: r.method, type: r.type, url: r.url, headers: r.headers ?? [], body, ...(sent > 0 ? { sentLength: sent } : {}), status: r.status ?? 0, responseType: r.mimeType ?? '', response });
+}
 /**
  * 2026-12-07 用户（cf 审查后的修复）：拼的时候出错写进状态栏（低 9：原来按钮像没反应）；拼不成时已经开着的导出窗口也清掉上一轮（低 6）；
  * 窗口开着就直接把这一轮交过去，不重新加载它（低 5：重新加载会打断正在写的那一轮）。
  * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：rd 是点开的请求 from 所在的那一轮（没抓到是 null）；added：保护脚本给每个请求加的地址参数。
- * 点开的是接口请求时，把它的名字（不带值）也写进 round.json：「生成采集器」按它认要采的是哪个接口
+ * 点开的是接口请求时，把它的名字（不带值）也写进 round.json：「生成采集器」按它认要采的是哪个接口；它自己的请求体、响应体放进 round.secret.json 的样例
  */
 async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRequestInfo, added: string[]): Promise<void> {
   let r: import('../../core/ruishu-round.js').RoundResult;
@@ -6213,8 +6234,12 @@ async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRe
       const { page, stage2 } = rd;
       const own = page.status !== 412 && page.round?.loaderId ? riverOwn.get(page.round.loaderId) ?? null : null;
       const clicked = reqCatOf(from) === 'xhr' ? observedRequest({ method: from.method, type: from.type, url: from.url, headers: from.headers ?? [], body: from.postData ?? null }) : null;
+      // 点开的那一次后台存下了就用存的；这一轮一条样例都没有的，它也不是返回 JSON 的。别的向浏览器要，不等太久：久了导出窗口会被当成弹窗拦下来
+      const had = [...(stage2?.samples ?? []), ...(own?.samples ?? [])];
+      const opened = !clicked || !had.length ? null : had.find((s) => s.id === from.requestId)
+        ?? await Promise.race([openedSample(from).catch(() => null), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]);
       r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null, own }, [...roundBundles.values()], navigator.userAgent, stage2,
-        { cookiePair: riverPair(from, rd), addedParams: added, clicked });
+        { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && from.loaderId ? { id: from.requestId, loaderId: from.loaderId, sample: opened } : null });
     }
   } catch (e) {
     r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };

@@ -337,7 +337,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     // 重定向：同一个请求，样例的请求体、地址是一开始那个的
     if ((p.type === 'XHR' || p.type === 'Fetch') && (l.first !== false || l.from) && !calls.has(k)) {
       const o = observedRequest({ method: '', type: '', url, headers: [], body: null });
-      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { order: ++l.calls, method: String(p.request.method || ''), type: p.type, url, headers: [{ name: 'content-type', value: headerOf(p.request.headers, 'content-type') }], body: bodyBytes(p.request), status: 0, responseType: '' } });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ''), type: p.type, url, headers: [{ name: 'content-type', value: headerOf(p.request.headers, 'content-type') }], body: bodyBytes(p.request), status: 0, responseType: '' } });
       trim(calls, 500);
     }
     if (p.type !== 'Script' || !/^https?:/i.test(url)) return;
