@@ -15,6 +15,9 @@ export const ROUND_FILE = {
   html: '412.html',
   /** 412 的返回头，Set-Cookie 的值打了码（最早叫 seed.header） */
   header: '412.headers.txt',
+  /** 2026-12-17：不是 412 的第 1 段（第一次就返回 200，或者先返回 202、404 的瑞数页面）的响应体原样、返回头（打了码） */
+  seedHtml: 'seed.html',
+  seedHeader: 'seed.headers.txt',
   /** 第 2 段：接着那次加载返回的 200 的 HTML（只有文档的 HTML，不存接口的返回） */
   html2: '200.html',
   /** 第 2 段：200 的返回头，Set-Cookie 的值打了码 */
@@ -56,6 +59,11 @@ export const STAGE2_WINDOW_MS = 60_000;
 /** 第 2 段没导出的脚本的原因（后台抓的时候、拼的时候用同一句） */
 export const STAGE2_CAP_COUNT = '第 2 段的脚本超过 ' + STAGE2_MAX_SCRIPTS + ' 个，没导出';
 export const STAGE2_CAP_BYTES = '第 2 段的脚本合起来超过 20 MB，没导出';
+/** 2026-12-17：不是 412 的瑞数页面自己加载的脚本（只有一段时就是业务脚本），上限同第 2 段 */
+export const PAGE_CAP_COUNT = '这一页的脚本超过 ' + STAGE2_MAX_SCRIPTS + ' 个，没导出';
+export const PAGE_CAP_BYTES = '这一页的脚本合起来超过 20 MB，没导出';
+/** 没有第 2 段的原因：这次打开直接返回 200、没有接着自己重新打开的（2026-12-17）。不是缺了什么，界面上不提示 */
+export const ONE_PAGE = '这次打开直接返回 200，脚本和请求都在第 1 段里';
 /** 一轮里脚本文件的名字（scriptFileName 写出来的样子） */
 export const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 

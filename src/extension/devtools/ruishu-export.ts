@@ -15,9 +15,11 @@
  * 写完自检五个文件齐全、sha256 与内存里的一致才报成功；关窗口、崩溃留下的半截目录（带标记文件）下次导出时删。正在写时关窗口，浏览器先问一声
  * 2026-12-09 用户：五个文件改成人能看懂的名字（core/round-target.ts 的 ROUND_FILE），文件表里照写盘的名字列；上面说的 seed.html 是原来的名字。
  * 同日（两段导出那张卡）：一个目录两段，文件数不固定；摘要里多写第 2 段（有没有、几个脚本、缺了为什么）和看到的请求数
+ * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：不是 412 的（先返回 404、202，或者第一次就返回 200 的）摘要里多写第 1 段自己的脚本；
+ * 只有一段的是本来就一段，不说缺了什么；main.py 的那一行命令只给 412 的
  */
 import type { RoundExport } from '../../core/ruishu-round.js';
-import { exportTarget, credentialWarning, ROUND_FILE } from '../../core/round-target.js';
+import { exportTarget, credentialWarning, ROUND_FILE, ONE_PAGE } from '../../core/round-target.js';
 import { writeRound, sweepHalfRounds, dirExists, withTimeout, withExportLock, STEP_MS, type WDir, type LockManagerLike } from '../../core/round-writer.js';
 
 let round: RoundExport | null = null;
@@ -83,13 +85,18 @@ function render(): void {
   const line = (k: string, v: string) => { const d = el('div', 'row'); d.append(el('span', 'muted', k + '：'), el('code', '', v)); s.append(d); };
   line('页面', j.url + '（返回 ' + j.status.stage1 + '）');
   line('抓到的时间', new Date(j.capturedAt).toLocaleString());
-  line('挑战 JS', j.challengeJs);
-  const s2 = j.stage2;
-  line('第 2 段', s2.state === 'missing' ? '没有：' + s2.why + '（只导出第 1 段，' + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）'
+  // 第 1 段是不是 412；只有一段的（第一次就返回 200，没有接着自己重新打开）
+  const is412 = j.status.stage1 === 412;
+  const s2 = j.stage2, onePage = s2.state === 'missing' && s2.why === ONE_PAGE;
+  line(j.status.stage1 === 200 ? '保护脚本' : '挑战 JS', j.challengeJs);
+  const more = j.stage1.scripts.length - 1, lost = j.stage1.dropped?.length ?? 0;
+  if (!is412 && (onePage || more || lost)) line('这一页别的脚本', more + ' 个' + (lost ? '，' + lost + ' 个没导出' : '') + (j.stage1.truncated ? '，超过上限，见 ' + ROUND_FILE.readme : ''));
+  if (!onePage) line('第 2 段', s2.state === 'missing' ? '没有：' + s2.why + '（只导出第 1 段，' + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）'
     : s2.url + '（返回 200，' + s2.scripts.length + ' 个脚本' + (s2.dropped.length ? '，' + s2.dropped.length + ' 个没导出' : '') + (s2.truncated ? '，超过上限，见 ' + ROUND_FILE.readme : '') + '）');
-  line('第 2 段看到的请求', j.observedRequests.length + ' 个（只有名字）');
-  line('入口', j.entry ?? '（没有，iv8 会跳过入口调用）');
-  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : '取自 412 的 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
+  line(!is412 && s2.state === 'missing' ? '看到的请求' : '第 2 段看到的请求', j.observedRequests.length + ' 个（只有名字）');
+  if (j.clickedRequest) line('点开的请求', j.clickedRequest.method + ' ' + j.clickedRequest.host + j.clickedRequest.path);
+  line('入口', j.entry ?? (is412 ? '（没有，iv8 会跳过入口调用）' : '（没有，保护脚本自己启动）'));
+  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : is412 ? '取自 412 的 Set-Cookie' : '取自 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
   const notes = $('notes');
   notes.textContent = '';
   for (const n of round.notes) notes.append(el('div', 'row ' + (n.startsWith('种子取自请求') ? 'bad' : 'warn'), n));
@@ -163,9 +170,11 @@ async function exportNow(): Promise<void> {
       }
       say('ok', '已写入 ' + base.name + '/' + t.rel + '/，' + r.files.length + ' 个文件，读回来核对字节数和 sha256 都一致；写完自检：' + r.files.length + ' 个文件都在、没有多的，sha256 与内存里的一致');
       say('warn', credentialWarning(r.files));
-      const cmd = el('div', 'row');
-      cmd.append(el('span', 'muted', '在 ' + t.runIn + '里运行：'), el('code', '', t.cmd));
-      $('result').append(cmd);
+      if (r.json.status.stage1 === 412) {
+        const cmd = el('div', 'row');
+        cmd.append(el('span', 'muted', '在 ' + t.runIn + '里运行：'), el('code', '', t.cmd));
+        $('result').append(cmd);
+      }
     });
     if (!got) say('bad', '另一个导出窗口正在写一轮，这次没写：等它写完，再点「导出到这个目录」');
   } catch (e) {

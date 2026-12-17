@@ -1,5 +1,6 @@
 import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
-import type { ChallengeRoundMeta, ObservedRequest } from '../../core/ruishu-round.js';
+import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import type { ObservedRequest } from '../../core/observed-request.js';
 /**
  * CDP 调试器类型定义
  */
@@ -112,6 +113,8 @@ export interface NetworkRequestInfo {
   initiatorType?: string;
   /** 这个请求是为哪个文档发的（文档的地址） */
   documentURL?: string;
+  /** 2026-12-17：哪一次文档加载发的（文档请求自己的就是它这次加载的）。同一个地址打开几次，靠它分得开 */
+  loaderId?: string;
   /** 2026-12-06 spa14：服务器重定向（301、302……）之后浏览器跟着发的这一次：重定向之前那一次的地址、重定向的状态码（同一个 requestId） */
   redirectFrom?: { url: string; status: number };
 }
@@ -146,8 +149,12 @@ export interface DebuggerPanelMessage {
      * 用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」
      */
     | { kind: 'network-document-html'; requestId: string; url: string; status: number; html: string; truncated?: boolean;
-        /** 2026-12-07 指令 B（导出这一轮）：配对用的 loaderId、返回头、Set-Cookie 的名字和值、请求时的 UA（只在挑战页上给） */
-        round?: ChallengeRoundMeta }
+        /** 2026-12-17 用户（有瑞数的都要有「导出这一轮」）：HTML 里有瑞数的标志（r="m" 的外链脚本，加上 $_ts 或 r="m" 的内联脚本、meta），不管返回什么状态码 */
+        river?: true;
+        /** 2026-12-07 指令 B（导出这一轮）：配对用的 loaderId、返回头、Set-Cookie 的名字和值、请求时的 UA（只在返回 412 的、river 的上给） */
+        round?: ChallengeRoundMeta;
+        /** 2026-12-17：这一页直接返回 200，是前面一轮的第 2 段自己打开的：那次加载的 loaderId，和这次加载的发起方、发出的时间（www.189.cn：412 → 200 的壳页 → /web/） */
+        prev?: { loaderId: string; requestedAt: number; initiatorType: string } }
     /** 2026-12-06 华能电商（瑞数）：挑战页加载的外链脚本（r="m" 的挑战 JS）的源码，返回完就取下来。用户要「复制源码」；页面接着就重新打开，之后取不到 */
     | { kind: 'network-challenge-script'; requestId: string; url: string; documentURL: string; status: number; source: string; truncated?: boolean;
         /** 2026-12-07 指令 B：加载它的文档的 loaderId（和挑战页的对上才算同一轮） */
@@ -163,6 +170,12 @@ export interface DebuggerPanelMessage {
         url?: string }
     | { kind: 'round-stage2-script'; from: string; loaderId: string; order: number; url: string; source?: string; dropped?: string; pending?: boolean }
     | { kind: 'round-stage2-request'; from: string; loaderId: string; request: ObservedRequest }
+    /**
+     * 2026-12-17 用户（有瑞数的都要有「导出这一轮」）：不是 412 的瑞数页面自己加载的脚本（r="m" 的那个不在里面，走 network-challenge-script）、看到的请求名。
+     * 第一次打开就返回 200 的只有这一段，业务脚本和接口请求都在这一页里。字段的意思同 round-stage2-*
+     */
+    | { kind: 'round-page-script'; loaderId: string; order: number; url: string; source?: string; dropped?: string; pending?: boolean }
+    | { kind: 'round-page-request'; loaderId: string; request: ObservedRequest }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[]; httpOnlyAt?: number[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

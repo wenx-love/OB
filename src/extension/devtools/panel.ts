@@ -81,8 +81,11 @@ import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, t
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, neverChanged, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
-import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundStage2 } from '../../core/ruishu-round.js';
-import { ROUND_FILE } from '../../core/round-target.js';
+import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundStage2, type Stage2Script } from '../../core/ruishu-round.js';
+import { observedRequest, type ObservedRequest } from '../../core/observed-request.js';
+import { ROUND_FILE, ONE_PAGE, PAGE_CAP_COUNT, PAGE_CAP_BYTES, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from '../../core/round-target.js';
+import { noHash } from '../../core/html-tags.js';
+import { riverRoundOf, riverSteps, cookiePairOf, type RiverPage, type RiverRound, type RiverStep } from './river-rounds.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
@@ -3100,9 +3103,43 @@ const pastLoads: NetworkRequestInfo[][] = [];
  */
 // 2026-12-06 同花顺：挑战页常用的状态码都存（401、403、412、429、503、202，见 cdp-client 的 CHALLENGE_STATUSES）；at：面板收到的时间
 // 2026-12-07 指令 B：round：配对用的 loaderId、返回头、Set-Cookie 的值、请求时的 UA（cdp-client 在挑战页上给；只在「导出这一轮」时用）
-interface ChallengePage { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts; at: number; round?: ChallengeRoundMeta | null }
+// 2026-12-17：prev：它是前面一轮的第 2 段自己打开的（见 river-rounds.ts）
+interface ChallengePage extends RiverPage { requestId: string; html: string; truncated?: boolean; facts: ChallengeFacts; at: number }
 const challengePages = new Map<string, ChallengePage>();
-/** 2026-12-07 指令 B：挑战页加载的外链脚本，按 loaderId + '|' + 地址（导出这一轮时按 loaderId 配对），最多 16 个 */
+/**
+ * 2026-12-17 用户：「瑞数这里只有华能电子商务才有导出这一轮吗？我要如果有瑞数的都要有导出这一轮」。
+ * 后台在 HTML 里认出是瑞数的页面（不看返回什么状态码），和返回 412 的；按 requestId，最多 24 个（页面里嵌的 iframe 也带瑞数时，一次打开就有好几个）。直接返回 200 的只放在这里：
+ * 也放进 challengePages 的话，下一次打开就会被当成「挑战页之后重新打开的」
+ */
+const riverPages = new Map<string, ChallengePage>();
+/**
+ * 不是 412 的瑞数页面自己加载的脚本、看到的请求名，按 loaderId，「导出这一轮」时交给 buildRound。一次加载最多 20 MB；
+ * 留最近 24 次、合起来 6000 万个字符，后面还留着第 2 段的先不扔（刷新之后导出的还是那一轮）
+ */
+const riverOwn = new Map<string, { scripts: Stage2Script[]; requests: ObservedRequest[] }>();
+/** 这次加载的那一份。脚本、请求比 HTML 先交来，文档自己就是第一个请求：HTML 到的时候一定已经有了 */
+function riverOwnOf(loaderId: string): { scripts: Stage2Script[]; requests: ObservedRequest[] } {
+  let own = riverOwn.get(loaderId);
+  if (!own) riverOwn.set(loaderId, (own = { scripts: [], requests: [] }));
+  const size = (): number => [...riverOwn.values()].reduce((n, o) => n + o.scripts.reduce((m, x) => m + (x.source?.length ?? 0), 0), 0);
+  while (riverOwn.size > 1 && (riverOwn.size > 24 || size() > 60_000_000)) {
+    const old = [...riverOwn.keys()].filter((k) => k !== loaderId);
+    riverOwn.delete(old.find((k) => !roundStage2.has(k)) ?? old[0]);
+  }
+  return own;
+}
+function onRoundPage(ev: Extract<import('../debugger/types.js').DebuggerPanelMessage['event'], { kind: `round-page-${string}` }>): void {
+  if (ev.kind === 'round-page-script') { putScript(riverOwnOf(ev.loaderId).scripts, ev); return; }
+  const own = riverOwnOf(ev.loaderId);
+  if (own.requests.length < 300) own.requests.push(ev.request);
+}
+/** 一段的脚本：同一个编号的换成新交来的（先说请求发出了，再给源码或没取的原因） */
+function putScript(list: Stage2Script[], ev: { order: number; url: string; source?: string; dropped?: string; pending?: boolean }): void {
+  const x = { order: ev.order, url: ev.url, ...(ev.source !== undefined ? { source: ev.source } : {}), ...(ev.dropped ? { dropped: ev.dropped } : {}), ...(ev.pending ? { pending: true } : {}) };
+  const i = list.findIndex((y) => y.order === ev.order);
+  if (i >= 0) list[i] = x; else list.push(x);
+}
+/** 2026-12-07 指令 B：挑战页加载的外链脚本，按 loaderId + '|' + 地址（导出这一轮时按 loaderId 配对），最多 32 个 */
 const roundBundles = new Map<string, RoundBundle>();
 /**
  * 2026-12-09 用户（瑞数导出改成两段）：412 之后同一次页面打开里接着那次加载（第 2 段：200 的 HTML、返回头、Cookie、它的脚本、请求名），
@@ -3122,9 +3159,7 @@ function onRoundStage2(ev: Extract<import('../debugger/types.js').DebuggerPanelM
   if (ev.kind === 'round-stage2-doc') {
     s.doc = { status: ev.status, mimeType: ev.mimeType, ...(ev.url ? { url: ev.url } : {}), ...(ev.html !== undefined ? { html: ev.html } : {}), ...(ev.truncated ? { truncated: true } : {}), ...(ev.meta ? { meta: ev.meta } : {}), ...(ev.why ? { why: ev.why } : {}) };
   } else if (ev.kind === 'round-stage2-script') {
-    const x = { order: ev.order, url: ev.url, ...(ev.source !== undefined ? { source: ev.source } : {}), ...(ev.dropped ? { dropped: ev.dropped } : {}), ...(ev.pending ? { pending: true } : {}) };
-    const i = s.scripts.findIndex((y) => y.order === ev.order);
-    if (i >= 0) s.scripts[i] = x; else s.scripts.push(x);
+    putScript(s.scripts, ev);
   } else if (ev.kind === 'round-stage2-request') {
     if (s.requests.length < 300) s.requests.push(ev.request);
   }
@@ -3150,8 +3185,42 @@ function challengeBefore(r: NetworkRequestInfo): { page: ChallengePage; req: Net
   // 挑战页要在页面里跑脚本（外链或内联）：没有脚本的 401、403 错误页，用户自己刷新一下不算
   return prev && page && (page.facts.scripts.length > 0 || page.facts.inline > 0) && r.time - prev.time < 120_000 ? { page, req: prev } : null;
 }
-/** 列表里列不列：设置里勾了这一类，或者是挑战页之后重新打开的文档（不论勾没勾「文档」：直接打开接口地址时页面里没有别的请求） */
-const listedOne = (r: NetworkRequestInfo): boolean => shownCat(r) || (r.type === 'Document' && !!challengeBefore(r));
+/** r 属于抓到的哪一轮瑞数（见 river-rounds.ts） */
+const riverRound = (r: NetworkRequestInfo): RiverRound<ChallengePage> | null => (riverPages.size ? riverRoundOf(r, [...riverPages.values()], roundStage2, riverAsStage2) : null);
+/** 挑战页之后的壳页又打开的那一页（www.189.cn 的 /web/），当挑战页的第 2 段用：它的 HTML、脚本（r="m" 的那个在最前面）、看到的请求名 */
+function riverAsStage2(p: ChallengePage): RoundStage2 | null {
+  const id = p.round?.loaderId, own = id ? riverOwn.get(id) : undefined;
+  if (!id || !own || !p.prev) return null;
+  const rm = p.facts.scripts.find((s) => s.rm)?.url;
+  const js = rm ? [...roundBundles.values()].filter((b) => b.loaderId === id && noHash(b.url) === noHash(rm)).pop() : undefined;
+  const why = (x: Stage2Script): Stage2Script => (x.dropped === PAGE_CAP_COUNT ? { ...x, dropped: STAGE2_CAP_COUNT } : x.dropped === PAGE_CAP_BYTES ? { ...x, dropped: STAGE2_CAP_BYTES } : x);
+  return {
+    from: p.prev.loaderId, loaderId: id, url: p.url, linked: true, initiatorType: p.prev.initiatorType, requestedAt: p.prev.requestedAt,
+    doc: { status: p.status, mimeType: 'text/html', html: p.html, url: p.url, ...(p.truncated ? { truncated: true } : {}), meta: p.round },
+    scripts: [...(rm ? [{ order: 0, url: rm, ...(js ? { source: js.source, ...(js.truncated ? { truncated: true } : {}) } : {}) }] : []), ...own.scripts.map(why)], requests: own.requests,
+  };
+}
+/** 这个文档就是瑞数的页面，或者是它接着自己重新打开的那一次（重定向之前的那几跳不算） */
+function riverDoc(r: NetworkRequestInfo): boolean {
+  if (r.type !== 'Document' || !riverPages.size) return false;
+  const p = riverPages.get(r.requestId);
+  if (p) return !!p.river && pageKeyOf(p.url) === pageKeyOf(r.url);
+  const x = r.loaderId ? [...roundStage2.values()].find((s) => s.linked && s.loaderId === r.loaderId) : undefined;
+  return !!x && pageKeyOf(x.doc?.url ?? x.url) === pageKeyOf(r.url) && [...riverPages.values()].some((y) => y.river && y.round?.loaderId === x.from);
+}
+/**
+ * 列表里列不列：设置里勾了这一类，或者是挑战页之后重新打开的文档（不论勾没勾「文档」：直接打开接口地址时页面里没有别的请求）。
+ * 2026-12-17：瑞数的页面也一样：页面里可能没有别的请求，得有一行能点开「瑞数」一节。它接着自己重新打开了的，列重新打开的那一次就够了
+ * （带着 Cookie 刷新、直接返回 200 的那一页，riverRound 给的是前面抓到的那一轮，那不是它自己重新打开的，照样列）
+ */
+function listedOne(r: NetworkRequestInfo): boolean {
+  if (shownCat(r)) return true;
+  if (r.type !== 'Document') return false;
+  if (challengeBefore(r)) return true;
+  if (!riverDoc(r)) return false;
+  const rd = riverRound(r);
+  return !(rd?.page.requestId === r.requestId && rd.stage2?.linked);
+}
 /**
  * 2026-12-06 同花顺：挑战页加载的脚本放进脚本列表（源码是返回时存下的）。挑战页接着重新打开同一页面，浏览器丢掉了这些脚本，
  * 新文档里也没有它们（直接打开接口地址：200 的页面一个脚本都没有，列表原来是空的）。
@@ -3493,6 +3562,14 @@ function renderRequestList(): void {
   }
   while (cur) { const next = cur.nextElementSibling; cur.remove(); cur = next; }
 }
+/** 瑞数的页面在列表里的标签 */
+function riverTag(): HTMLElement {
+  const k = document.createElement('span');
+  k.className = 'req-kind river';
+  k.textContent = '瑞数';
+  k.title = '这一页有瑞数的防护（点开看「瑞数」一节、导出这一轮）';
+  return k;
+}
 /** 一个请求在列表里的那一行：建一次一直用（见 renderRequestList） */
 const reqRowOf = new WeakMap<NetworkRequestInfo, HTMLElement>();
 function requestRow(r: NetworkRequestInfo): HTMLElement {
@@ -3512,6 +3589,7 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
     if (kind) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = kind; made.append(k); }
     // 2026-12-06 同花顺：挑战页之后重新打开的文档（没勾「文档」也列出，标出来为什么列着）
     if (r.type === 'Document' && challengeBefore(r)) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = '挑战后'; k.title = '打开这个地址时先返回了挑战页，这是之后重新打开的那一次（点开看挑战页）'; made.append(k); }
+    else if (riverDoc(r)) made.append(riverTag());
     made.append(u);
     made.addEventListener('click', () => {
       reqSelected = r.requestId;
@@ -6096,15 +6174,22 @@ function scriptCookieNames(): string[] {
 function riverMarkers(r: NetworkRequestInfo): { all: string[]; specific: number } {
   const out: string[] = [];
   let specific = 0;
+  // 2026-12-17：后台存下的 HTML 里看到的（第一次就返回 200 的网站，不开始「记录加密调用」时原来只认得出 $_ts 一个标志，整节都不出）
+  const page = riverRound(r)?.page;
+  if (page?.river) { out.push('页面的 HTML 里有 r="m" 的外链脚本（' + shortUrl(page.url) + '）'); specific++; }
   const setters = [...cookieSetters.entries()].flatMap(([name, l]) => l.map((s) => ({ name, ...s })));
   const doc412 = setters.find((s) => s.status === 412 && s.document);
   // 刷新前的页面加载里的也算（412 的挑战页之后页面会自己重新打开文档，挑战页那次在刷新前）
   const req412 = doc412 ? null : [...requests, ...pastLoads.flat()].find((x) => x.type === 'Document' && x.status === 412);
   if (doc412) out.push('页面文档返回 412，同时用 Set-Cookie 发了 ' + doc412.name + '（' + shortUrl(doc412.url) + '）');
   else if (req412) out.push('页面文档返回 412（' + shortUrl(req412.url) + '）');
-  const ts = riverScripts().ts;
+  const { ts, guard } = riverScripts();
   if (ts) { out.push('页面脚本给 $_ts.nsd / $_ts.cd 赋值（' + (ts.url ? shortUrl(ts.url) : '没有地址的脚本') + '）'); specific++; }
-  for (const n of scriptCookieNames()) {
+  else if (page?.river && page.facts.ts) { out.push('页面的 HTML 里给 $_ts 赋值'); specific++; }
+  if (ts && guard.length) out.push('外链脚本 ' + shortUrl(guard[0].url) + ' 读 $_ts');
+  const sent = cookiePairOf(r.httpOnlyCookies ?? [], (r.cookies ?? []).map((c) => c.name));
+  if (sent) out.push('请求带的 Cookie ' + sent.server + ' 和 ' + sent.script + ' 成对（名字只差最后一个字符）');
+  else for (const n of scriptCookieNames()) {
     const pair = [...cookieSetters.keys()].find((m) => m !== n && m.length === n.length && m.length >= 6 && m.slice(0, -1) === n.slice(0, -1));
     // 成对的 Cookie 自己写的防护也能照着起名（field-writers-06 复核：GUARDO / GUARDP），只算普通的标志
     if (pair) { out.push('页面脚本写的 Cookie ' + n + ' 和服务器用 Set-Cookie 发的 ' + pair + ' 成对（名字只差最后一个字符）'); break; }
@@ -6134,45 +6219,8 @@ function riverScripts(): { ts: { url: string } | null; guard: { url: string; siz
   riverScriptsKept = { key, ts, guard };
   return riverScriptsKept;
 }
-/**
- * 2026-12-09 用户（华能电商，参考自己整理的瑞数分析报告）：「插件的瑞数那一栏分析的不怎么清楚……重新改进瑞数那一栏的排版只要分析流程就行」
- * 「每一步要干什么，要怎么做，说清楚」；问了范围，用户选「流程替掉三层表，复现保留」（原来开头是挑战层 / 令牌层 / 运行时层的三层结构表）。
- * 分析流程按防护本身的先后分四步；每一步：标题，「干什么」（这一步防护在做什么），「怎么做」（在插件和 DevTools 里看哪里、点什么），
- * 再是这一步这次看到的（riverSection 里接在后面）。只是分析和展示：不生成 Cookie、不绕过。
- * 名称用 River Security（瑞数是别名，Skill river-security/PROVIDER.md）；Cookie 不写死 O/P，按「成对、名字只差最后一个字符」描述
- */
-const RIVER_STEPS: { title: string; what: string; how: string }[] = [
-  {
-    title: '挑战页：服务器先返回 412',
-    what: '第一次打开页面时，服务器先不给业务页面，返回 412 的挑战页，同时用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）。'
-      + '挑战页的 HTML 很短：内联脚本给 $_ts（nsd、cd）赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS。有的网站第一次就返回 200，$_ts 和保护脚本直接写在这一页里',
-    how: '看页面文档那次请求的状态码和 Set-Cookie 发的 Cookie；点开下面 412 返回的 HTML，找 $_ts 的赋值和 r="m" 脚本的地址'
-      + '（这个地址每一轮可能不同，要从当次的 HTML 里取）；点挑战 JS 那一行，在「文件」里打开它',
-  },
-  {
-    title: '挑战 JS 算出配对的 Cookie',
-    what: '挑战 JS 在浏览器里执行，读 $_ts，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；'
-      + '服务器凭这一对确认挑战确实在浏览器里执行过，这一对必须是同一轮的',
-    how: '看挑战页之后的请求带的 Cookie：服务器没有用 Set-Cookie 设过、名字和种子 Cookie 只差最后一个字符的那个，就是挑战 JS 算出来的；'
-      + '点上面「加密字段」里的它，看每次的值怎么变',
-  },
-  {
-    title: '带上这对 Cookie 重新打开页面',
-    what: '页面带上这对 Cookie 重新请求同一个地址（地址后面多了一个毫秒时间戳的参数），这次返回 200 的业务页面。'
-      + '业务页面里也有 $_ts 和第二段保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts',
-    how: '在「请求」里找挑战页之后的那次页面文档请求，看它的状态码、地址里多出的参数和带的 Cookie；点这一页的保护脚本，在「文件」里打开它',
-  },
-  {
-    title: '第二段保护脚本给每个接口请求现算参数',
-    what: '第二段保护脚本换掉了页面的 XMLHttpRequest。之后页面发的每个接口请求，发出前都被它加上一个参数（在地址里，有时请求头里还有一个，两个值不同），'
-      + '每个请求现算，旧值不能再用',
-    how: '看同一个网站的几个接口请求：每个都带、值每次都换的地址参数和请求头就是它加的；点上面「加密字段」里的它看值怎么变；'
-      + '开始「记录加密调用」再刷新页面，能看到是哪个函数在发出前加上的',
-  },
-];
-/** 第 n 步的标题和「干什么」「怎么做」两行 */
-function riverStep(n: number): HTMLElement[] {
-  const s = RIVER_STEPS[n - 1];
+/** 第 n 步的标题和「干什么」「怎么做」两行（几步、怎么写见 river-rounds.ts 的 riverSteps） */
+function riverStep(n: number, s: RiverStep): HTMLElement[] {
   const h = document.createElement('div');
   h.className = 'req-prov-line river-step';
   h.textContent = '第 ' + n + ' 步：' + s.title;
@@ -6198,14 +6246,22 @@ let pendingRound: import('../../core/ruishu-round.js').RoundExport | null = null
 let exportWin: Window | null = null;
 /**
  * 2026-12-07 用户（cf 审查后的修复）：拼的时候出错写进状态栏（低 9：原来按钮像没反应）；拼不成时已经开着的导出窗口也清掉上一轮（低 6）；
- * 窗口开着就直接把这一轮交过去，不重新加载它（低 5：重新加载会打断正在写的那一轮）
+ * 窗口开着就直接把这一轮交过去，不重新加载它（低 5：重新加载会打断正在写的那一轮）。
+ * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：rd 是点开的请求 from 所在的那一轮（没抓到是 null）；added：保护脚本给每个请求加的地址参数。
+ * 点开的是接口请求时，把它的名字（不带值）也写进 round.json：「生成采集器」按它认要采的是哪个接口
  */
-async function exportRound(page: ChallengePage): Promise<void> {
+async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRequestInfo, added: string[]): Promise<void> {
   let r: import('../../core/ruishu-round.js').RoundResult;
   try {
-    // 2026-12-09 用户：第 2 段（同一次页面打开里接着那次加载）一起交过去；没抓到就只导第 1 段，round.json 写 stage2.state="missing" 和原因
-    const stage2 = page.round?.loaderId ? roundStage2.get(page.round.loaderId) ?? null : null;
-    r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent, stage2);
+    if (!rd) r = { ok: false, why: '还没抓到这一页的 HTML 和脚本。刷新页面，等它加载完，再点一次「导出这一轮」' };
+    else {
+      // 2026-12-09 用户：第 2 段（同一次页面打开里接着那次加载）一起交过去；没抓到就只导第 1 段，round.json 写 stage2.state="missing" 和原因
+      const { page, stage2 } = rd;
+      const own = page.status !== 412 && page.round?.loaderId ? riverOwn.get(page.round.loaderId) ?? null : null;
+      const clicked = reqCatOf(from) === 'xhr' ? observedRequest({ method: from.method, type: from.type, url: from.url, headers: from.headers ?? [], body: from.postData ?? null }) : null;
+      r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null, own }, [...roundBundles.values()], navigator.userAgent, stage2,
+        { cookiePair: riverPair(from, rd), addedParams: added, clicked });
+    }
   } catch (e) {
     r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };
   }
@@ -6224,44 +6280,67 @@ async function exportRound(page: ChallengePage): Promise<void> {
     exportWin = window.open(chrome.runtime.getURL('ruishu-export.html'), 'ob-ruishu-export', 'popup,width=760,height=700');
     if (!exportWin) { pendingRound = null; setStatus('导出这一轮：浏览器没让打开导出窗口'); return; }
   }
-  const stale = r.round.json.seedCookies.some((c) => c.source === 'request');
+  // 直接返回 200 的：服务器认了请求带的值，不是陈旧的
+  const stale = r.round.json.status.stage1 !== 200 && r.round.json.seedCookies.some((c) => c.source === 'request');
   const s2 = r.round.json.stage2;
-  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」' + (s2.state === 'missing' ? '（只有第 1 段：' + s2.why + '）' : '（两段都有）') + (stale ? '（种子取自请求，可能是陈旧值，复放可能失败）' : ''));
+  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」' + (s2.state === 'missing' ? (s2.why === ONE_PAGE ? '' : '（只有第 1 段：' + s2.why + '）') : '（两段都有）') + (stale ? '（种子取自请求，可能是陈旧值，复放可能失败）' : ''));
 }
 // 种子 Cookie 的值只交给这里打开的那个导出窗口。窗口（重新）加载完来要：有这一轮就给，没有就告诉它
 window.addEventListener('message', (e: MessageEvent) => {
   if (e.origin !== location.origin || (e.data as { type?: string })?.type !== 'ob-ruishu-export-ready' || !exportWin || e.source !== exportWin) return;
   exportWin.postMessage(pendingRound ? { type: 'ob-ruishu-export-round', round: pendingRound } : { type: 'ob-ruishu-export-none', why: '面板里没有要导出的一轮：在「瑞数」一节再点一次「导出这一轮」' }, location.origin);
 });
+/** 这一轮成对的 Cookie 叫什么：先看点开的这个请求带了哪些，再看同一个网站别的请求（后发的先看），最后看第 2 段的文档请求 */
+function riverPair(r: NetworkRequestInfo, rd: RiverRound<ChallengePage> | null): { server: string; script: string } | null {
+  const of = (x: NetworkRequestInfo): ReturnType<typeof cookiePairOf> => cookiePairOf(x.httpOnlyCookies ?? [], (x.cookies ?? []).map((c) => c.name));
+  const host = hostOf(rd ? rd.page.url : r.url);
+  const sent = rd?.stage2?.doc?.meta?.requestCookies ?? [];
+  return of(r) ?? [...pastLoads.flat(), ...requests].reverse().filter((x) => hostOf(x.url) === host).map(of).find((p) => !!p)
+    ?? cookiePairOf(sent.filter((c) => c.httpOnly).map((c) => c.name), sent.filter((c) => !c.httpOnly).map((c) => c.name));
+}
 /**
  * 2026-12-06 用户（华能电商 ec.chng.com.cn）读了自己整理的「瑞数 Cookie 与 Token 生成流程」后：「瑞数这里还是不太行……再去改进一下插件」。
  * 那份流程是三层：服务器发种子 Cookie（412 挑战页，HttpOnly）→ 保护脚本算出脚本 Cookie、页面重新打开 → 之后每个接口请求现算一个参数。
  * 认出是瑞数（riverMarkers：两个以上标志、至少一个是它特有的）时，在请求详情里把这次看到的每一层写出来，每一行都是这次实际看到的：
  * 挑战页和它发的 Cookie（有效期）、重新打开的文档（带毫秒时间戳的参数）、这次请求带的成对 Cookie、每个请求都加、每个请求都换的参数和请求头。
- * 2026-12-09 用户：「只要分析流程」「每一步要干什么，要怎么做，说清楚」——按四步排（RIVER_STEPS）：每一步先写干什么、怎么做，
+ * 2026-12-09 用户：「只要分析流程」「每一步要干什么，要怎么做，说清楚」——按四步排（river-rounds.ts）：每一步先写干什么、怎么做，
  * 再接这一步这次看到的；末尾的「复现」照旧。
  * 2026-12-14 用户（截图）：「复制地址、源码这些的都不要显示，复现也不要显示了，再把导出这一轮变成一个按钮放在最后面」
+ * 2026-12-17 用户：「瑞数这里只有华能电子商务才有导出这一轮吗？我要如果有瑞数的都要有导出这一轮」：不再只认 412。后台在 HTML 里认出来的瑞数页面
+ * （先返回 404、202 的，直接返回 200 的），它发的请求、同一个网站的请求都列这一节，最后都有「导出这一轮」
  */
 function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   if (!r.url.startsWith('http')) return null;
   const mk = riverMarkers(r);
-  if (mk.all.length < 2 || mk.specific < 1) return null;
+  const mine = riverRound(r);
+  if (!mine?.page.river && (mk.all.length < 2 || mk.specific < 1)) return null;
+  // 按标志认出来、但不是瑞数的页面发的请求（页面里别的框架）：用现在打开着的那一页
+  const rd = mine ?? [...requests].reverse().filter((x) => x.type === 'Document').map(riverRound).find((x) => !!x) ?? null;
   const sec = reqSection('瑞数（River Security）', '瑞数的分析流程：每一步干什么、怎么做，和这次看到的');
-  const host = hostOf(r.url);
+  // 这一轮的第一页（后台存下了 HTML 的）和它所在的网站
+  const page = rd?.page;
+  const host = hostOf(page ? page.url : r.documentURL ?? r.url);
   const loads = [...pastLoads, requests];
   const docs = loads.flat().filter((x) => x.type === 'Document' && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
   const kids: HTMLElement[] = [];
   // 2026-12-09 用户：开头的三层结构表换成下面四步的分析流程（riverStep）。怎么认出来的不显示（怎么对上的不写），留在页面里
   kids.push(provEvidence('认出的依据（' + mk.all.length + ' 个互相独立的标志，其中 ' + mk.specific + ' 个是它特有的）：' + mk.all.join('；'), { hide: true }));
+  const steps = riverSteps(page ? page.status : null, !!rd?.stage2?.linked);
+  /** 这一步的标题和两行说明；这一轮没有这一步的（第一次就返回 200 的不重新打开）不写 */
+  const step = (kind: RiverStep['kind']): HTMLElement[] => { const i = steps.findIndex((x) => x.kind === kind); return i < 0 ? [] : riverStep(i + 1, steps[i]); };
   /** 一步下面这次看到了东西时，在它们前面加一行「这次看到的」 */
   const seen = (from: number): void => { if (kids.slice(from).some((k) => k.style.display !== 'none')) kids.splice(from, 0, provLine('info river-seen', '这次看到的：')); };
-  // ① 挑战页：412 的文档，和它用 Set-Cookie 发的 Cookie
-  const ch = docs.filter((x) => x.status === 412).pop();
-  const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x): x is { name: string; s: CookieSetter } => !!x.s);
+  // ① 挑战页：412 的文档，和它用 Set-Cookie 发的 Cookie。2026-12-17：第一页不一定返回 412（404、202，或者直接返回 200），按实际的写
+  const ch = page ? docs.filter((x) => x.requestId === page.requestId).pop() : docs.filter((x) => x.status === 412).pop();
+  const got = page ? page.status : 412, direct = got === 200;
+  const inPage = direct ? '这一页' : got + ' 页面';
+  const pair = riverPair(r, rd);
+  const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === got && hostOf(s.url) === host).pop() })).filter((x): x is { name: string; s: CookieSetter } => !!x.s)
+    // 业务页面还会发别的 Cookie（登录、负载均衡）：只写成对的那一个
+    .filter((x) => !direct || x.name === pair?.server);
   const rs = riverScripts();
   // 2026-12-06 用户：「这个案例插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址，这些流程里重要的步骤能加上吗」。
   // 412 返回时就存下的 HTML（challengePages）：挑战 JS 的地址、$_ts、meta、入口函数（他整理的流程的阶段 1），HTML 原文放在后面
-  const page = ch ? challengePages.get(ch.requestId) : undefined;
   const cf = page?.facts ?? null;
   const challengeJs = cf ? (cf.scripts.some((s) => s.rm) ? cf.scripts.filter((s) => s.rm) : cf.scripts).slice(0, 3) : [];
   /** 一个脚本：这次加载它的返回、调试器拿到的长度；在脚本列表里的，点一下打开 */
@@ -6278,32 +6357,34 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   /** 没有 412 时在「挑战页」下列过的保护脚本（第 3 步不再列） */
   const shownGuard: string[] = [];
   // ── 第 1 步：挑战页 ──
-  kids.push(...riverStep(1));
+  kids.push(...step('open'));
   const o1 = kids.length;
-  if (ch || seed.length) {
-    kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
+  if (page || ch || seed.length) {
+    const at = ch?.url ?? page?.url;
+    kids.push(provHead('ok', direct ? '页面' : '挑战页', (at ? '打开 ' + shortUrl(at) : '页面文档') + (direct ? ' 直接返回 200' : ' 返回 ' + got) + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
     if (page && cf) {
       if (seed.some((x) => x.s.httpOnly)) kids.push(provEvidence('HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
       // 存下的几次挑战页里挑战 JS 的地址不一样：写出来（复现时地址要从当次的 HTML 里取）
-      const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(' ')).filter(Boolean);
+      const seen = [...(direct ? riverPages : challengePages).values()].filter((p) => hostOf(p.url) === host && (!direct || (p.status === 200 && pageKeyOf(p.url) === pageKeyOf(page.url)))).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(' ')).filter(Boolean);
       const urls = new Set(seen);
-      const differ = urls.size < 2 ? '' : urls.size === seen.length ? '，这 ' + seen.length + ' 次挑战页的地址都不同' : '，这 ' + seen.length + ' 次挑战页里有 ' + urls.size + ' 个不同的地址';
+      const times = seen.length + (direct ? ' 次打开' : ' 次挑战页');
+      const differ = urls.size < 2 ? '' : urls.size === seen.length ? '，这 ' + times + '的地址都不同' : '，这 ' + times + '里有 ' + urls.size + ' 个不同的地址';
       // 2026-12-14 用户（截图圈出挑战 JS 下面的「复制地址」「复制源码」和 $_ts、meta 两行）：「这里全都不要显示」「复制地址、源码这些的都不要显示」。
       // 复制的几行不出（这一节里都不出，脚本和 HTML 在「导出这一轮」的目录里）；$_ts、meta 两行不显示（元素还在，核对脚本照样读得到）
-      for (const s of challengeJs) kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ));
+      for (const s of challengeJs) kids.push(scriptHead(direct ? '保护脚本' : '挑战 JS', s.url, inPage + (s.rm ? '里 r="m" 的外链脚本' : '里的外链脚本') + differ));
       if (cf.ts) {
         const other = cf.ts.keys.filter((k) => k !== 'nsd' && k !== 'cd');
-        kids.push(provEvidence('$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）', { hide: true }));
+        kids.push(provEvidence('$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（' + inPage + '里的内联脚本赋值）', { hide: true }));
       }
       for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provEvidence('meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符', { hide: true }));
       // 2026-12-07 用户（指令 C 修 2）：入口按 HTML 里怎么调用的写；HTML 里没有调用的，写明由保护脚本自己启动
       kids.push(provLine('info', cf.entry
-        ? '入口：412 页面' + (cf.entryHow === 'call' ? '调用 ' + cf.entry + '()（r="m" 的内联脚本里，不在末尾）' : '最后调用 ' + cf.entry + '()')
-        : '入口：该页面由 bundle 自行启动（412 页面里没有调用 _$xx()）'));
+        ? '入口：' + inPage + (cf.entryHow === 'call' ? '调用 ' + cf.entry + '()（r="m" 的内联脚本里，不在末尾）' : '最后调用 ' + cf.entry + '()')
+        : '入口：该页面由 bundle 自行启动（' + inPage + '里没有调用 _$xx()）'));
       if (page.html) {
-        kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
+        kids.push(provLine('info', (direct ? '这一页' : got + ' 返回') + '的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
         kids.push(bodyBlock(page.html, { plain: true }));
-      } else kids.push(provLine('warn', '412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
+      } else kids.push(provLine('warn', got + ' 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
       // 「导出这一轮」在这一节最后面（见末尾）
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
@@ -6314,20 +6395,23 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     const call = [...discoveredScripts.values()]
       .filter((d) => typeof d.source === 'string' && !d.isDynamic && (d.startLine > 0 || d.startColumn > 0) && hostOf(d.url) === host)
       .map((d) => lastEntryCall(String(d.source))).filter((x): x is string => !!x).pop();
-    kids.push(provHead('ok', '挑战页', '没有 412：' + (doc ? shortUrl(doc.url) + ' 直接返回 200' : '这一页直接返回 200') + '，$_ts 和保护脚本就在这一页里'));
+    // 一个文档都没见过：点「连接」之前就打开了，返回过什么不知道
+    kids.push(provHead('ok', '挑战页', (doc ? '没有 412：' + shortUrl(doc.url) + ' 直接返回 200' : '没看到，这一页在点「连接」之前就打开了') + '，$_ts 和保护脚本就在这一页里'));
     for (const g of rs.guard.slice(0, 2)) { kids.push(scriptHead('保护脚本', g.url, '读 $_ts 的外链脚本')); shownGuard.push(g.url); }
     kids.push(provLine('info', call ? '入口：这一页的内联脚本调用 ' + call + '()' : '入口：该页面由 bundle 自行启动（这一页的内联脚本里没有调用 _$xx()）'));
   }
   seen(o1);
   // 挑战页之后页面自己重新打开文档：地址里加了一个毫秒时间戳的参数
-  const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  const again = direct ? undefined : docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  // 地址里没加时间戳的（etax.chinatax.gov.cn 重新打开的就是原来的地址）：后台记下的、接着的那次加载
+  const next = !again && rd?.stage2?.linked ? rd.stage2 : null;
   // 重新打开的这一页的保护脚本（读 $_ts 的外链脚本；挑战页里的挑战 JS、上面没有 412 时列过的不再列）
   const known = new Set([...challengeJs.map((s) => s.url), ...shownGuard]);
   const guard2 = rs.guard.filter((g) => !known.has(g.url)).slice(0, 2);
   // 重新打开文档时带上的、服务器没有用 Set-Cookie 设过的 Cookie：挑战页上的脚本写的
   const written = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
   // ── 第 2 步：挑战 JS 算出配对的 Cookie ──
-  kids.push(...riverStep(2));
+  kids.push(...step('cookie'));
   const o2 = kids.length;
   // 这次请求带的成对 Cookie：服务器发的（HttpOnly）和页面脚本写的，名字只差最后一个字符
   const httpOnly = r.httpOnlyCookies ?? [];
@@ -6340,26 +6424,41 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     if (!cookieSetBy(p.c.name).length) kids.push(provEvidence(p.c.name + ' 服务器没有用 Set-Cookie 设过' + (lc.kind === 'per-request' ? '；这次页面加载的 ' + lc.n + ' 个请求带了 ' + lc.n + ' 个不同的值：发每个请求之前都重写了' : '')));
   }
   // 这次请求没带成对的（例如点的是挑战页那一次）：写重新打开页面时带上的、页面脚本写的那几个
+  if (!pairs.length && !written.length && pair) {
+    const os = cookieSetBy(pair.server).pop();
+    kids.push(provHead('ok', 'Cookie', pair.server + '（服务器发的' + (os ? '，' + cookieLifeText(os) : '') + '）和 ' + pair.script + '（页面脚本写的）成对'));
+  }
   if (!pairs.length && written.length) kids.push(provHead('ok', '页面脚本写的 Cookie', written.slice(0, 3).join('、') + '（重新打开页面时带上的，服务器没有用 Set-Cookie 设过）'));
   seen(o2);
   // ── 第 3 步：带上这对 Cookie 重新打开页面 ──
-  kids.push(...riverStep(3));
+  kids.push(...step('again'));
   const o3 = kids.length;
   if (again?.ts) {
     kids.push(provHead('ok', '重新打开文档', shortUrl(again.x.url) + (again.x.status ? '，返回 ' + again.x.status : '')));
     for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
     kids.push(provEvidence('参数 ' + again.ts.name + ' 的值是毫秒时间戳（离发出这个请求 ' + Math.abs(again.ts.delta) + ' 毫秒）'));
+  } else if (next) {
+    kids.push(provHead('ok', direct ? '下一页' : '重新打开文档', next.via ? shortUrl(next.via[0]) + '，返回 200' : shortUrl(next.doc?.url ?? next.url) + (next.doc?.status ? '，返回 ' + next.doc.status : '')));
+    if (!next.via) for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
+  }
+  // 页面自己又接着打开了别的页（www.189.cn：412 → 200 的壳页 → /web/）
+  const via = rd?.stage2?.linked ? rd.stage2.via : undefined;
+  if (via) {
+    for (const u of [...via.slice(1), rd!.stage2!.doc?.url ?? rd!.stage2!.url]) kids.push(provHead('ok', '接着打开', shortUrl(u) + '，返回 200'));
+    if (next) for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
   }
   seen(o3);
   // ── 第 4 步：第二段保护脚本给每个接口请求现算参数 ──
-  kids.push(...riverStep(4));
+  kids.push(...step('api'));
   const o4 = kids.length;
-  // 每个接口请求都带、每个请求都换的地址参数和请求头（名字相同的放在一起）
+  // 每个接口请求都带、每个请求都换的地址参数和请求头（名字相同的放在一起）。保护脚本只给发往这一页自己网站的请求加：点开的是页面文档、
+  // 别的网站的接口时（pro.ouyeel.com、gd.etax.chinatax.gov.cn，实测都没有），看这个网站最近的一个接口请求
   const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === 'xhr');
+  const api = xhrs.includes(r) ? r : xhrs[xhrs.length - 1] ?? r;
   const added = new Map<string, string[]>();
-  for (const g of wireFieldsOf(r).filter((g) => g.where === 'query' || g.where === 'header')) {
+  for (const g of wireFieldsOf(api).filter((g) => g.where === 'query' || g.where === 'header')) {
     const f: WireField = g;
-    const h = fieldHistory(r, f);
+    const h = fieldHistory(api, f);
     if (h.reqs < 2 || h.reqs < Math.min(xhrs.length, 3) || valueLifecycle(h.cur, []).kind !== 'per-request') continue;
     const k = g.where === 'header' ? g.field.toLowerCase() : g.field;
     const name = [...added.keys()].find((n) => n.toLowerCase() === k.toLowerCase()) ?? g.field;
@@ -6373,39 +6472,40 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   seen(o4);
   // 复现：看到了挑战页的 HTML 时按这次看到的顺序写（用户整理的流程第 7 节：挑战页 → 挑战 JS → 写 Cookie、重新打开 → 第二份保护脚本 → 每个请求现算）
   // 2026-12-06 用户决定保留这一节，照旧。2026-12-14 用户（截图圈出这一节）：「复现也不要显示了」——照旧写出来，不显示（元素还在，核对脚本照样读得到）
-  const steps: string[] = [];
-  if (ch && page) {
+  const repeat: string[] = [];
+  if (ch && page && !direct) {
     const w = written.slice(0, 2).join('、');
-    steps.push('请求 ' + ch.url + '：返回 412，留下 HTML 和 Set-Cookie 发的 ' + (seed.map((x) => x.name).join('、') || 'Cookie'));
-    if (challengeJs.length) steps.push('用同一个会话下载 HTML 里的挑战 JS（地址从当次的 HTML 里取）');
-    steps.push('在浏览器或补环境里加载这页 HTML' + (challengeJs.length ? ' 和挑战 JS' : '') + (w ? '：' + (challengeJs.length ? '挑战 JS ' : '页面脚本') + '写出 Cookie ' + w : '') + (again?.ts ? (w ? '，' : '：') + '再打开带 ' + again.ts.name + '=<毫秒时间戳> 的地址' : ''));
-    if (again?.ts) steps.push('带上 ' + [...seed.map((x) => x.name), ...written.slice(0, 2)].join('、') + ' 请求这个地址' + (again.x.status ? '，返回 ' + again.x.status : '') + (guard2.length ? '，再加载这一页的保护脚本' : ''));
-    if (added.size) steps.push('之后的接口请求都在这个环境里发出：保护脚本给每个请求现算 ' + [...added.keys()].join('、') + '（每个请求都换，旧值不能再用），用它改过的地址、请求头和 Cookie 去发');
+    repeat.push('请求 ' + ch.url + '：返回 ' + got + '，留下 HTML 和 Set-Cookie 发的 ' + (seed.map((x) => x.name).join('、') || 'Cookie'));
+    if (challengeJs.length) repeat.push('用同一个会话下载 HTML 里的挑战 JS（地址从当次的 HTML 里取）');
+    repeat.push('在浏览器或补环境里加载这页 HTML' + (challengeJs.length ? ' 和挑战 JS' : '') + (w ? '：' + (challengeJs.length ? '挑战 JS ' : '页面脚本') + '写出 Cookie ' + w : '') + (again?.ts ? (w ? '，' : '：') + '再打开带 ' + again.ts.name + '=<毫秒时间戳> 的地址' : ''));
+    if (again?.ts) repeat.push('带上 ' + [...seed.map((x) => x.name), ...written.slice(0, 2)].join('、') + ' 请求这个地址' + (again.x.status ? '，返回 ' + again.x.status : '') + (guard2.length ? '，再加载这一页的保护脚本' : ''));
+    if (added.size) repeat.push('之后的接口请求都在这个环境里发出：保护脚本给每个请求现算 ' + [...added.keys()].join('、') + '（每个请求都换，旧值不能再用），用它改过的地址、请求头和 Cookie 去发');
   }
   const repro: HTMLElement[] = [];
-  if (steps.length >= 3) {
+  if (repeat.length >= 3) {
     repro.push(provHead('info', '复现', '按这次看到的顺序'));
-    steps.forEach((s, i) => repro.push(provLine('info', (i + 1) + '. ' + s)));
+    repeat.forEach((s, i) => repro.push(provLine('info', (i + 1) + '. ' + s)));
   } else repro.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
   for (const e of repro) e.style.display = 'none';
   kids.push(...repro);
   // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
   // 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段，文件名见 ROUND_FILE
-  // 2026-12-14 用户：「再把导出这一轮变成一个按钮放在最后面」（原来是第 1 步里 412 的 HTML 下面一行蓝字）。存下了 412 的 HTML 才有
-  if (page && cf) {
-    const btn = document.createElement('button');
-    btn.className = 'btn btn-sm';
-    btn.dataset.role = 'action';
-    btn.textContent = '导出这一轮';
-    btn.title = '导出成一个目录：第 1 段 ' + ROUND_FILE.html + '、' + ROUND_FILE.header + '、001_<挑战 JS 的文件名>；第 2 段（同一次页面打开里接着来的 200）'
+  // 2026-12-14 用户：「再把导出这一轮变成一个按钮放在最后面」（原来是第 1 步里 412 的 HTML 下面一行蓝字）
+  // 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：认出是瑞数就有这个按钮。这一页的 HTML 没抓到的（点「连接」之前就打开了），点了说怎么办
+  const btn = document.createElement('button');
+  btn.className = 'btn btn-sm';
+  btn.dataset.role = 'action';
+  btn.textContent = '导出这一轮';
+  btn.title = got === 412 ? '导出成一个目录：第 1 段 ' + ROUND_FILE.html + '、' + ROUND_FILE.header + '、001_<挑战 JS 的文件名>；第 2 段（同一次页面打开里接着来的 200）'
       + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + '、它加载的脚本（002_ 起）；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret
-      + '：python main.py --round <目录>';
-    btn.addEventListener('click', () => { void exportRound(page); });
-    const row = document.createElement('div');
-    row.className = 'req-prov-line river-export';
-    row.appendChild(btn);
-    kids.push(row);
-  }
+      + '：python main.py --round <目录>'
+    : '导出成一个目录：这一页的 ' + ROUND_FILE.seedHtml + '、' + ROUND_FILE.seedHeader + ' 和它加载的脚本（001_ 是 r="m" 的那个）' + (direct ? '' : '；接着来的 200 的 ' + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + ' 和它加载的脚本')
+      + '；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret;
+  btn.addEventListener('click', () => { void exportRound(rd, r, [...added].filter(([, w]) => w.includes(WHERE_LABEL.query)).map(([n]) => n)); });
+  const row = document.createElement('div');
+  row.className = 'req-prov-line river-export';
+  row.appendChild(btn);
+  kids.push(row);
   sec.body.append(...kids);
   return sec.box;
 }
@@ -6565,7 +6665,8 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
     // 2026-12-06 field-writers-06 复核：412、换掉 XMLHttpRequest 的方法、解释器、成对的 Cookie，自己写的防护也会有；至少要有一个瑞数特有的（页面脚本里的 $_ts.nsd / cd）才写名字
     const mk = riverMarkers(r);
     // 依据和各层（挑战页、成对的 Cookie、每个请求都加的参数）写在请求详情的「瑞数」一节
-    if (mk.all.length >= 2 && mk.specific >= 1) lines.push(provLine('info', '这些做法与瑞数（River Security）的防护相符：依据和它的各层见这个请求的「瑞数（River Security）」一节'));
+    const at = riverRound(r)?.page;
+    if (mk.all.length >= 2 && mk.specific >= 1 && (!at || hostOf(at.url) === hostOf(r.url))) lines.push(provLine('info', '这些做法与瑞数（River Security）的防护相符：依据和它的各层见这个请求的「瑞数（River Security）」一节'));
   }
   return { lines, why, found };
 }
@@ -13244,11 +13345,17 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'network-document-html': {
-      challengePages.delete(ev.requestId);
-      // 只读一遍 HTML（几 KB），「瑞数」一节每次显示都用这一份
-      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url), at: Date.now(), round: ev.round ?? null });
-      while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
-      // 挑战页之后重新打开的文档要列出来（listedOne）
+      // 只读一遍 HTML，「瑞数」一节每次显示都用这一份（直接返回 200 的业务页面可能很长，用到时才读）
+      let facts: ChallengeFacts | null = null;
+      const page: ChallengePage = { requestId: ev.requestId, url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), get facts() { return (facts ??= challengeFacts(ev.html, ev.url)); }, at: Date.now(), round: ev.round ?? null, ...(ev.river ? { river: true } : {}), ...(ev.prev ? { prev: ev.prev } : {}) };
+      const keep = (m: Map<string, ChallengePage>, max: number): void => { m.delete(ev.requestId); m.set(ev.requestId, page); while (m.size > max) m.delete(m.keys().next().value as string); };
+      if (ev.status !== 200) keep(challengePages, 8);
+      if (ev.river || ev.status === 412) keep(riverPages, 24);
+      // 挑战页之后重新打开的文档、瑞数的页面要列出来（listedOne）。看过 HTML 才认得出，这一行可能已经有了：补上标签
+      if (ev.river) for (const x of requests) {
+        const row = x.requestId === ev.requestId && riverDoc(x) ? reqRowOf.get(x) : undefined;
+        if (row && !row.querySelector('.river') && !challengeBefore(x)) row.querySelector('.req-url')?.before(riverTag());
+      }
       scheduleRequests();
       break;
     }
@@ -13258,6 +13365,14 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'round-stage2-script':
     case 'round-stage2-request': {
       onRoundStage2(ev);
+      // 第一页接着重新打开了：列表改成列重新打开的那一次
+      if (ev.kind === 'round-stage2-start' || ev.kind === 'round-stage2-doc') scheduleRequests();
+      break;
+    }
+
+    case 'round-page-script':
+    case 'round-page-request': {
+      onRoundPage(ev);
       break;
     }
 
@@ -13268,7 +13383,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       // 2026-12-07 指令 B：按「这一次加载 + 地址」再留一份，导出这一轮时和挑战页按 loaderId 配对（同一个地址的后一轮不会顶掉前一轮）
       if (ev.loaderId) {
         roundBundles.set(ev.loaderId + '|' + ev.url, { url: ev.url, loaderId: ev.loaderId, source: ev.source, ...(ev.truncated ? { truncated: true } : {}) });
-        while (roundBundles.size > 16) roundBundles.delete(roundBundles.keys().next().value as string);
+        while (roundBundles.size > 32) roundBundles.delete(roundBundles.keys().next().value as string);
       }
       listChallengeScripts();
       break;

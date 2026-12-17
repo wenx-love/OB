@@ -8,6 +8,7 @@
  * 根因（同日查的，未证实，记 P1）：Chrome 用 File System Access 写完一个文件、关闭时，会给它打「来自网络」的标记（Zone.Identifier），
  * 这一步会让杀毒软件扫这个文件，扫完 close() 才返回。12-08 10:02 那次，Windows Defender 的云查询一直失败（10:03:38 起），
  * 导出停在了 challenge.js 之后。
+ * 2026-12-17 用户（有瑞数的都要有「导出这一轮」）：第 1 段不是 412 的，两个文件叫 seed.html、seed.headers.txt；它自己加载的脚本也从 002 起，没有第 2 段时也有。
  * 2026-12-08 ob-recover-7a 审查 3e0c449 的 5 条低（都不是假成功），这一版改了：
  *   ① 当场没删掉目录时，按目录里实际还有没有标记写提示（原来一律写「半截的、下次会删」）；
  *   ② 标记文件里记下写下的时间（浏览器的钟），清理时按它判断是不是 5 分钟前的，不用文件系统的修改时间（两边的钟可能不一样）；
@@ -22,15 +23,20 @@
  */
 import { writeOrder, ROUND_FILE, SCRIPT_FILE_RE } from './round-target.js';
 
-/** 每一步最多等多久（毫秒） */
+/** 每一步最多等多久（毫秒）。页面抓到的文件是同时写的，那一步按「这么久一个都没写完」算（见 writeTogether） */
 export const STEP_MS = 10_000;
 /**
- * 标记文件写下超过这么久（毫秒）才算没人在写了：一次导出最多 10 步、每步限时 10 秒，5 分钟内的可能是另一个导出窗口正在写，不碰
+ * 页面抓到的文件最多几个一起写（2026-12-17 真机，23 个文件）：全部一起写，后面的排队等浏览器的安全检查，一共 6～14 秒，单个最长 14 秒；
+ * 16 个一起，一共 6～7 秒，单个最长 5.5 秒。再少就慢了（4 个一起要 12～15 秒）
+ */
+export const WRITE_TOGETHER = 16;
+/**
+ * 标记文件写下超过这么久（毫秒）才算没人在写了：一次导出多半几秒，慢的几十秒，5 分钟内的可能是另一个导出窗口正在写，不碰
  */
 export const STALE_MS = 5 * 60_000;
 /** 写的过程中放在这一轮目录里的标记文件：写完、自检通过才删。下次导出时，带着它、而且写下超过 STALE_MS 的目录是半截的一轮，删掉 */
 export const WRITING_MARK = '.ob-writing';
-/** 一轮里每次都有的文件（用户定的目录契约，见 ROUND_FILE）；另有脚本（第 1 段的 001_…，第 2 段的 002_… 起）和第 2 段的两个文件 */
+/** 一轮里每次都有的文件（用户定的目录契约，见 ROUND_FILE）；另有脚本（第 1 段的 001_…，第 2 段的 002_… 起）和第 2 段的两个文件。第 1 段不是 412 的，前两个换成 seed.html、seed.headers.txt */
 export const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.meta, ROUND_FILE.secret, ROUND_FILE.readme] as const;
 
 /** 标记文件的内容：第一行是写下的时间（浏览器的 Date.now()，毫秒），清理时按它算过了多久 */
@@ -95,6 +101,37 @@ async function writeAndCheck(dir: WDir, f: RoundFileLike): Promise<boolean> {
   return buf.byteLength === f.bytes && (await sha256Hex(buf)) === f.sha256;
 }
 
+/**
+ * 同时写页面抓到的文件，按给的先后开始，最多 WRITE_TOGETHER 个一起。都写成、读回来都对返回 null；有不对的，按先后报第一个（出错、超时的抛出）。
+ * 限时按「ms 毫秒里一个都没写完」算，不按单个文件自己用了多久：浏览器写完一个 .js、.html 要等下载安全检查，连不上检查的服务器时
+ * （2026-12-17 实测：代理关着）每个都要等 9 秒多，它们在往前走，不是卡住；真卡住的，照旧过 ms 毫秒就停
+ */
+async function writeTogether(dir: WDir, files: RoundFileLike[], ms: number): Promise<string | null> {
+  const writing = new Set<number>(), failed = new Map<number, { error?: unknown }>();
+  let next = 0, moved = (): void => undefined;
+  for (;;) {
+    // 有一个不对就不再开始新的，等正在写的停下来（目录才删得掉）
+    while (!failed.size && next < files.length && writing.size < WRITE_TOGETHER) {
+      const i = next++;
+      writing.add(i);
+      void writeAndCheck(dir, files[i]).then((same) => { if (!same) failed.set(i, {}); }, (error) => { failed.set(i, { error }); })
+        .then(() => { writing.delete(i); moved(); });
+    }
+    if (!writing.size) break;
+    const stuck = await new Promise<boolean>((ok) => {
+      const t = setTimeout(() => ok(true), ms);
+      moved = () => { clearTimeout(t); ok(false); };
+    });
+    if (!stuck) continue;
+    for (const i of writing) failed.set(i, { error: new StepTimeout('写 ' + files[i].name, ms) });
+    break;
+  }
+  if (!failed.size) return null;
+  const first = Math.min(...failed.keys()), f = failed.get(first)!;
+  if ('error' in f) throw f.error;
+  return '写完读回来核对不上：' + files[first].name;
+}
+
 async function listNames(dir: WDir): Promise<string[]> {
   const out: string[] = [];
   for await (const [name] of dir.entries()) out.push(name);
@@ -103,19 +140,22 @@ async function listNames(dir: WDir): Promise<string[]> {
 
 /**
  * 交来的文件名不是一轮的样子时，说哪里不对；对的时候 null。一轮的样子：ROUND_FILES 都在；正好一个 001_ 开头的脚本（第 1 段）；
- * 200.html、200.headers.txt 要么都有、要么都没有；002_ 起的脚本只在有第 2 段时有，编号不重；别的名字一个都不收；不重名
+ * 200.html、200.headers.txt 要么都有、要么都没有；002_ 起的脚本只在有第 2 段时有，编号不重；别的名字一个都不收；不重名。
+ * 第 1 段不是 412 的一轮（2026-12-17）：seed.html、seed.headers.txt 换掉 412 的那两个（两套不混），002_ 起的脚本没有第 2 段时也可以有
  */
 export function notARound(files: RoundFileLike[]): string | null {
   const names = files.map((f) => f.name);
-  const fixed = [...ROUND_FILES, ROUND_FILE.html2, ROUND_FILE.header2] as string[];
+  const seed = !names.includes(ROUND_FILE.html) && !names.includes(ROUND_FILE.header) && (names.includes(ROUND_FILE.seedHtml) || names.includes(ROUND_FILE.seedHeader));
+  const always: string[] = seed ? [ROUND_FILE.seedHtml, ROUND_FILE.seedHeader, ...ROUND_FILES.slice(2)] : [...ROUND_FILES];
+  const fixed = [...always, ROUND_FILE.html2, ROUND_FILE.header2] as string[];
   const scripts = names.filter((n) => !fixed.includes(n) && SCRIPT_FILE_RE.test(n));
   const nums = scripts.map((n) => SCRIPT_FILE_RE.exec(n)![1]);
   const stage2 = [ROUND_FILE.html2, ROUND_FILE.header2].filter((n) => names.includes(n));
-  const missing: string[] = ROUND_FILES.filter((n) => !names.includes(n));
+  const missing: string[] = always.filter((n) => !names.includes(n));
   if (!nums.includes('001')) missing.push('第 1 段的脚本（001_…）');
   if (stage2.length === 1) missing.push(stage2[0] === ROUND_FILE.html2 ? ROUND_FILE.header2 : ROUND_FILE.html2);
   const extra = names.filter((n) => !fixed.includes(n) && !SCRIPT_FILE_RE.test(n));
-  if (!stage2.length) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)![1] !== '001'));
+  if (!stage2.length && !seed) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)![1] !== '001'));
   const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
   const dupNum = [...new Set(nums.filter((x, i) => nums.indexOf(x) !== i))].filter((x) => !dup.some((n) => n.startsWith(x + '_')));
   if (!missing.length && !extra.length && !dup.length && !dupNum.length) return null;
@@ -177,18 +217,12 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
     await step(writeText(out, WRITING_MARK, markText(now)), '写标记文件');
     // 2026-12-15 用户（截图圈出「导出到这个目录」）：「导出到本地这里很慢，改进」。浏览器在每个文件 close() 时做下载安全检查，
     // .html、.js 每个约 2 秒（Edge 实测：一个一个写这 14 个文件 19.3 秒，其中 close() 19.2 秒；同时写 3～4.5 秒）。
-    // 页面抓到的文件（HTML、返回头、脚本）同时写，每个照旧限时、读回来核对；有一个不对就按写的顺序报第一个，凭据、说明、round.json 不再写。
+    // 页面抓到的文件（HTML、返回头、脚本）同时写，每个读回来核对；有一个不对就按写的顺序报第一个，凭据、说明、round.json 不再写。
     // 都成了再一个一个写凭据、说明，round.json 最后（有 round.json 就说明别的都写好了）
     const order = writeOrder(files);
     const tail = new Set<string>([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
     const page = order.filter((f) => !tail.has(f.name));
-    const dir = out;
-    const done = await Promise.allSettled(page.map((f) => step(writeAndCheck(dir, f), '写 ' + f.name)));
-    for (let i = 0; i < done.length && !why; i++) {
-      const d = done[i];
-      if (d.status === 'rejected') throw d.reason;
-      if (!d.value) why = '写完读回来核对不上：' + page[i].name;
-    }
+    why = await writeTogether(out, page, stepMs);
     for (const f of order.filter((x) => tail.has(x.name))) {
       if (why) break;
       if (!(await step(writeAndCheck(out, f), '写 ' + f.name))) why = '写完读回来核对不上：' + f.name;
