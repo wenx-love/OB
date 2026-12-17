@@ -446,12 +446,12 @@ function functionAt(src, body) {
   if (k < 1) return -1;
   if (src[k] === ">" && src[k - 1] === "=") {
     const p = backTrivia(src, k - 1);
-    const first = src[p] === ")" ? openParen(src, p) : nameStart(src, p);
-    if (first < 0) return -1;
-    const a = backTrivia(src, first);
-    const lead = a >= 4 && src.slice(a - 4, a + 1) === "async" && !NAME_CHAR.test(src[a - 5] ?? "") && src[a - 5] !== "." && !/[\n\r]/.test(src.slice(a + 1, first)) ? a - 4 : first;
-    if (lead !== first && skipTrivia(src, lead + 5) !== first) return -1;
-    const pe = src[first] === "(" ? scan(src, first, "") : p + 1;
+    const first2 = src[p] === ")" ? openParen(src, p) : nameStart(src, p);
+    if (first2 < 0) return -1;
+    const a = backTrivia(src, first2);
+    const lead = a >= 4 && src.slice(a - 4, a + 1) === "async" && !NAME_CHAR.test(src[a - 5] ?? "") && src[a - 5] !== "." && !/[\n\r]/.test(src.slice(a + 1, first2)) ? a - 4 : first2;
+    if (lead !== first2 && skipTrivia(src, lead + 5) !== first2) return -1;
+    const pe = src[first2] === "(" ? scan(src, first2, "") : p + 1;
     if (pe !== p + 1 || skipTrivia(src, pe) !== k - 1) return -1;
     let j = skipTrivia(src, k + 1);
     if (brace < 0) while (j < body && src[j] === "(") j = skipTrivia(src, j + 1);
@@ -845,17 +845,17 @@ function statementEnd(code, k, depth = 0) {
 }
 const EACH_HEAD = /^for(?:\s+await)?\s*$/;
 function eachOf(head) {
-  let depth = 0, first = "";
+  let depth = 0, first2 = "";
   for (const m of head.matchAll(/[([{]|[)\]}]|;|(?<![\w$.\u0080-￿])(?:of|in)(?![\w$\u0080-￿])/g)) {
     const c = m[0];
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth--;
-    else if (depth || first) {
+    else if (depth || first2) {
       if (!depth && c === ";") return false;
     } else if (c === ";") return false;
-    else if (c === "in" || !/(?:^|(?<![\w$.\u0080-￿])(?:var|let|const|using))\s*$/.test(head.slice(0, m.index))) first = c;
+    else if (c === "in" || !/(?:^|(?<![\w$.\u0080-￿])(?:var|let|const|using))\s*$/.test(head.slice(0, m.index))) first2 = c;
   }
-  return first === "of";
+  return first2 === "of";
 }
 const BLOCK_HEAD = /(?<![\w$.])(?:if|for|while|switch|with|catch|await)\s*$/;
 function ownReturns(src, body, end) {
@@ -1128,15 +1128,15 @@ function movedTo(a, fn, body, end, b) {
   const text = a.slice(fn, endOf(a, fn, end)), name = nameBefore(a, fn);
   const is = (k) => functionAt(b, k + body - fn) === k && nameBefore(b, k) === name;
   const before = (s, k) => s.slice(Math.max(0, k - AROUND), k), after = (s, k) => s.slice(k + text.length, k + text.length + AROUND);
-  const first = b.indexOf(text), [x, y] = [before(a, fn), after(a, fn)];
+  const first2 = b.indexOf(text), [x, y] = [before(a, fn), after(a, fn)];
   let found = -1;
-  for (let k = first; k >= 0; k = b.indexOf(text, k + 1)) {
+  for (let k = first2; k >= 0; k = b.indexOf(text, k + 1)) {
     if (before(b, k) !== x && after(b, k) !== y || !is(k)) continue;
     if (found >= 0) return -2;
     found = k;
   }
-  if (found >= 0 || first < 0 || b.lastIndexOf(text) !== first || a.indexOf(text) !== a.lastIndexOf(text)) return found;
-  return (b.slice(0, AROUND) === a.slice(0, AROUND) || b.slice(-AROUND) === a.slice(-AROUND)) && is(first) ? first : -1;
+  if (found >= 0 || first2 < 0 || b.lastIndexOf(text) !== first2 || a.indexOf(text) !== a.lastIndexOf(text)) return found;
+  return (b.slice(0, AROUND) === a.slice(0, AROUND) || b.slice(-AROUND) === a.slice(-AROUND)) && is(first2) ? first2 : -1;
 }
 const MEM_TOKENS = String.raw`function (start, len) {
   var u8 = new Uint8Array(this.buffer), n = u8.length;
@@ -1300,6 +1300,8 @@ const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;f
 const STRINGS_LISTS_READER = 'function(){"use strict";var out=[],i,j,t,n,o,v;for(i=0;i<arguments.length;i++){t=arguments[i];o=[];n=t.length>>>0;if(n>40)n=40;for(j=0;j<n;j++){v=t[j];if(typeof v==="string"&&v.length<=20000)o.push(v)}out.push(o)}return out}';
 const ARGS_STRINGS = '(function(t){var o=[];if(t===null||(typeof t!=="object"&&typeof t!=="function"))return o;var n=t.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=t[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o})(arguments)';
 const WATCH_FRAMES = 8;
+const unless = (press) => '(() => { try { const g = globalThis; if (!g.document) return true; const back = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.type === "focus" || e.type === "focusin") && e.relatedTarget === null && e.sourceCapabilities === null && w.navigator.userActivation.isActive === false' + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : "") + " } catch { return false } }; if (back(g) || (g.parent !== g && back(g.parent)) || (g.top !== g.parent && back(g.top))) return false; for (let i = 0; i < g.length && i < 8; i++) if (back(g[i])) return false; return true } catch { return true } })()";
+const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true);
 function watchCondition(w) {
   const names = (w.names ?? []).filter((n) => n.length > 0 && n.length <= 200).slice(0, 12);
   if (w.what === "set-header" && names.length) {
@@ -1981,8 +1983,8 @@ class CallRecorder {
           if (r?.exceptionDetails || !o?.objectId || o.type !== "function") continue;
           const loc = await this.locationOf(o.objectId);
           if (doc !== this.docs) break;
-          const condition = watchCondition(w);
-          const bp = await this.put("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId, ...condition ? { condition } : {} });
+          const only = watchCondition(w), condition = only ? "(" + only + ") && " + UNLESS_REFOCUS : UNLESS_REFOCUS;
+          const bp = await this.put("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId, condition });
           const id = String(bp?.breakpointId ?? "");
           if (!id) continue;
           if (doc !== this.docs) break;
@@ -2053,8 +2055,8 @@ class CallRecorder {
       const locs = Array.isArray(got?.locations) ? got.locations : [];
       if (!locs.length) return { ok: false, error: "这个函数里没有可以停的位置" };
       const stops = locs.filter((l2) => l2?.type !== "return");
-      const first = s && from >= 0 && stops.length ? firstPlace(s.src, from, stops.map((l2) => scriptOffset(s, l2))) : { i: 0, sure: false, loop: false };
-      const entry = stops[first.i] ?? locs[0];
+      const first2 = s && from >= 0 && stops.length ? firstPlace(s.src, from, stops.map((l2) => scriptOffset(s, l2))) : { i: 0, sure: false, loop: false };
+      const entry = stops[first2.i] ?? locs[0];
       let rets = p.kind === "core" ? [] : capReturns(locs);
       if (bare && rets.length) {
         const inner = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: p.scriptId, ...p.start }, restrictToFunction: true }).catch(() => null);
@@ -2062,17 +2064,17 @@ class CallRecorder {
       }
       const early = bare && rets.length > 0 && !await this.endsInArrow(p.scriptId, s, from, locs);
       const single = rets.some((r) => samePlace(entry, r));
-      const sure = !!s && !single && first.sure;
+      const sure = !!s && !single && first2.sure;
       const waits = !s || fn < 0 || suspends(s.src, fn) !== false;
       if (doc !== this.docs) return left;
       if (this.hasPoint(index, p, entry)) return { ok: false, error: "这个函数已经在记录了" };
-      if (s && from >= 0) this.planned.set(index, { text: s, end: scriptOffset(s, p.end), fn, sid: String(p.scriptId), hash: this.hashOf(p.scriptId), entry: scriptOffset(s, entry), nth: first.i, rets: rets.map((r) => scriptOffset(s, r)), early, body: from, loop: first.loop, waits, gen: waits && !asyncOnly(s.src, fn), back: waits && first.loop && comesBack(s.src, from, scriptOffset(s, entry), scriptOffset(s, p.end)) });
+      if (s && from >= 0) this.planned.set(index, { text: s, end: scriptOffset(s, p.end), fn, sid: String(p.scriptId), hash: this.hashOf(p.scriptId), entry: scriptOffset(s, entry), nth: first2.i, rets: rets.map((r) => scriptOffset(s, r)), early, body: from, loop: first2.loop, waits, gen: waits && !asyncOnly(s.src, fn), back: waits && first2.loop && comesBack(s.src, from, scriptOffset(s, entry), scriptOffset(s, p.end)) });
       const moves = (r) => bare || !!s && /\s/.test(s.src[scriptOffset(s, r)] ?? "");
       const own = sure ? rets : !p.url && p.hash ? rets.filter(moves) : [];
       const l = s && !single && rets.length ? { entry, rets: own, ins: /* @__PURE__ */ new Map(), sure, entered: false, waits, early } : null;
       if (l) this.late.set(index, l);
       const mine = { ...p, doc }, put = single ? null : this.setAt(index, mine, entry, "entry").catch(() => null);
-      if (put && first.loop) void this.settleEntry(index + " ", put);
+      if (put && first2.loop) void this.settleEntry(index + " ", put);
       const at = await put;
       const here = doc === this.docs;
       if (here) for (const sid of [String(p.scriptId), ...at ?? []]) this.copies.add(sid);
@@ -2358,7 +2360,7 @@ class CallRecorder {
     if (!byUrl) this.dropSite(placeKey({ scriptId: p.scriptId, ...pos }));
     let r, via;
     try {
-      r = byUrl ? await this.put("Debugger.setBreakpointByUrl", { ...p.url ? how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url } : { scriptHash: p.hash }, ...pos }) : await this.put("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos } });
+      r = byUrl ? await this.put("Debugger.setBreakpointByUrl", { ...p.url ? how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url } : { scriptHash: p.hash }, ...pos, ...this.stopWhen(index) }) : await this.put("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos }, ...this.stopWhen(index) });
     } catch (e) {
       via = byUrl || role !== "return" ? void 0 : this.mateAt(index, p.scriptId, at, !!how.early);
       if (!via) throw e;
@@ -2380,6 +2382,10 @@ class CallRecorder {
     const there = byUrl ? placed.map((x) => String(x?.scriptId ?? "")).filter(Boolean) : [p.scriptId];
     this.bps.set(via ? via + " + " + index : id, { point: index, role, byUrl, at, ...via ? { via } : {}, ...how.early ? { early: true } : {}, ...how.exact ? { exact: true } : {}, ...how.extra ? { extra: true } : {}, ...byUrl ? { old: there } : {}, in: byUrl ? placed.filter((x) => doc === this.docs && samePlace(x, at)).map((x) => String(x?.scriptId ?? "")) : [p.scriptId] });
     return there;
+  }
+  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_PRESS）：肯定不会停在半路的才加条件，看不出来的每次都停 */
+  stopWhen(index) {
+    return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) ? UNLESS_PRESS : UNLESS_REFOCUS } : {};
   }
   /**
    * V8 在同一处只让下一个按编号的断点。往上找到的调用者（见 climb）本来就是要记的函数时，返回处两边都要：一边记参数和返回值，一边告诉面板、接着往里追它调用的函数。
@@ -4048,7 +4054,7 @@ class CallRecorder {
     const put = (await Promise.all(off.map(async ([id, b]) => {
       b.off = false;
       if (!b.byUrl) this.dropSite(placeKey({ scriptId: b.in?.[0], ...b.at }));
-      const r = await (b.byUrl ? this.send("Debugger.setBreakpointByUrl", { ...p.url ? { url: p.url } : { scriptHash: p.hash }, ...b.at }) : this.send("Debugger.setBreakpoint", { location: { scriptId: b.in?.[0] ?? "", ...b.at } })).catch(() => null);
+      const r = await (b.byUrl ? this.send("Debugger.setBreakpointByUrl", { ...p.url ? { url: p.url } : { scriptHash: p.hash }, ...b.at, ...this.stopWhen(index) }) : this.send("Debugger.setBreakpoint", { location: { scriptId: b.in?.[0] ?? "", ...b.at }, ...this.stopWhen(index) })).catch(() => null);
       const now = String(r?.breakpointId ?? id);
       if (doc !== this.docs) {
         if (!b.byUrl) {
@@ -4351,6 +4357,7 @@ class CallRecorder {
           const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at2), locs);
           let ok = false;
           this.climbedIdx.add(idx);
+          this.mayWait(idx, fr);
           for (const r of [...rets, ...extra]) if (await this.setReturn(idx, { ...point, doc }, r, !tail && !!end && samePlace(r, end), !!t && /\s/.test(t.src[scriptOffset(t, r)] ?? ""), extra.includes(r))) ok = true;
           if (!this.active) break;
           if (this.past(gen)) {
@@ -4850,6 +4857,70 @@ class CallRecorder {
     this.hooks.emit({ kind: "call-record-stopped", reason, total: this.seq });
   }
 }
+const isTinyAnonymous = (p) => !p.url && (typeof p.length === "number" ? p.length < 500 : p.endLine === p.startLine && p.endColumn - p.startColumn < 500);
+const tinyKey = (p) => (p.hash || p.scriptId) + ":" + (p.length ?? "");
+class RecentTiny {
+  constructor(copies = 200, total = 2e4) {
+    this.copies = copies;
+    this.total = total;
+  }
+  keyOf = /* @__PURE__ */ new Map();
+  idsOf = /* @__PURE__ */ new Map();
+  add(key, id) {
+    if (this.keyOf.has(id)) return [];
+    const ids = this.idsOf.get(key) ?? /* @__PURE__ */ new Set(), gone = [];
+    this.idsOf.set(key, ids);
+    ids.add(id);
+    this.keyOf.set(id, key);
+    if (ids.size > this.copies) gone.push(this.drop(first(ids)));
+    if (this.keyOf.size > this.total) gone.push(this.drop(first(this.keyOf)));
+    return gone;
+  }
+  drop(id) {
+    const key = this.keyOf.get(id), ids = this.idsOf.get(key);
+    this.keyOf.delete(id);
+    ids.delete(id);
+    if (!ids.size) this.idsOf.delete(key);
+    return id;
+  }
+}
+const first = (x) => x.keys().next().value;
+class TinyForward {
+  constructor(send, now = 50, ms = 500, max = 4e3) {
+    this.send = send;
+    this.now = now;
+    this.ms = ms;
+    this.max = max;
+  }
+  held = /* @__PURE__ */ new Map();
+  sent = 0;
+  timer = null;
+  push(key, m) {
+    this.timer ??= setTimeout(() => {
+      this.timer = null;
+      this.sent = 0;
+      this.flush();
+    }, this.ms);
+    if (this.sent < this.now) {
+      this.sent++;
+      this.send(m);
+      return;
+    }
+    this.held.delete(key);
+    this.held.set(key, m);
+    if (this.held.size > this.max) this.held.delete(this.held.keys().next().value);
+  }
+  /** 攒着的现在就转（页面停下来之前：面板要先知道这些脚本） */
+  flush() {
+    const all = [...this.held.values()];
+    this.held.clear();
+    for (const m of all) this.send(m);
+  }
+  /** 攒着的不要了（页面换了） */
+  clear() {
+    this.held.clear();
+  }
+}
 const CHALLENGE_STATUSES = /* @__PURE__ */ new Set([202, 401, 403, 412, 429, 503]);
 const REDIRECTS = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
 const CHALLENGE_SCRIPT_MAX = 3e6;
@@ -4932,9 +5003,9 @@ function createRoundCapture(deps) {
       if (l.held.length < 3e3) l.held.push(f);
     } else if (l.first && l.doc?.status !== 412) f();
   }
-  function settle(l, first, rm = []) {
+  function settle(l, first2, rm = []) {
     if (l.first !== null) return;
-    l.first = first;
+    l.first = first2;
     l.rm = new Set(rm.map(noHash));
     const held = l.held, waiting = l.waiting;
     l.held = [];
@@ -5319,6 +5390,18 @@ const skipDebuggerOff = /* @__PURE__ */ new Set();
 const scriptMeta = /* @__PURE__ */ new Map();
 const childMeta = /* @__PURE__ */ new Map();
 const tk = (tabId, sid) => tabId + "|" + sid;
+const recentTiny = /* @__PURE__ */ new WeakMap();
+function noteMeta(metas, params) {
+  const id = String(params.scriptId);
+  metas.set(id, { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  if (!isTinyAnonymous(params)) return;
+  let r = recentTiny.get(metas);
+  if (!r) {
+    r = new RecentTiny();
+    recentTiny.set(metas, r);
+  }
+  for (const old of r.add(tinyKey(params), id)) metas.delete(old);
+}
 function metaOf(tabId, sid, scriptId) {
   return sid ? childMeta.get(tk(tabId, sid))?.get(scriptId) : scriptMeta.get(tabId)?.get(scriptId);
 }
@@ -5553,7 +5636,7 @@ function handleChildEvent(tabId, sid, method, params) {
       m = /* @__PURE__ */ new Map();
       childMeta.set(tk(tabId, sid), m);
     }
-    m.set(String(params.scriptId), { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+    noteMeta(m, params);
     guardMutedStorm(tabId, sid, params.hash);
   } else if (method === "Debugger.paused") {
     const p = params;
@@ -6007,7 +6090,7 @@ function handleScriptParsed(tabId, params) {
     metas = /* @__PURE__ */ new Map();
     scriptMeta.set(tabId, metas);
   }
-  metas.set(String(params.scriptId), { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  noteMeta(metas, params);
   guardMutedStorm(tabId, "", params.hash);
   const info = {
     scriptId: params.scriptId,
@@ -6054,6 +6137,10 @@ class ScriptCollector {
     };
     this.scripts.set(info.scriptId, script);
     return script;
+  }
+  /** 忘掉一个没取过源码的脚本（很短的匿名脚本太多时的旧副本，见 tiny-scripts.ts） */
+  forget(scriptId) {
+    if (this.scripts.get(scriptId)?.source === null) this.scripts.delete(scriptId);
   }
   /**
    * 设置脚本源码（来自 Debugger.getScriptSource）
@@ -7455,6 +7542,22 @@ class VmTracer {
 }
 const panelPorts = /* @__PURE__ */ new Map();
 const scriptCollectors = /* @__PURE__ */ new Map();
+const tinyScripts = /* @__PURE__ */ new Map();
+function tinyOf(tabId) {
+  let t = tinyScripts.get(tabId);
+  if (!t) {
+    t = { recent: new RecentTiny(), forward: new TinyForward((m) => {
+      if (forwardChain.has(tabId)) queueForward(tabId, async () => postPanel(tabId, m));
+      else postPanel(tabId, m);
+    }) };
+    tinyScripts.set(tabId, t);
+  }
+  return t;
+}
+function forgetTiny(tabId) {
+  tinyScripts.get(tabId)?.forward.clear();
+  tinyScripts.delete(tabId);
+}
 function getOrCreateCollector(tabId) {
   if (!scriptCollectors.has(tabId)) {
     scriptCollectors.set(tabId, new ScriptCollector());
@@ -7588,6 +7691,7 @@ setHooks({
   },
   onReset: (tabId, reason) => {
     if (reason.startsWith("page")) scriptCollectors.get(tabId)?.clear();
+    forgetTiny(tabId);
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转，记录结束" : "调试器断开，记录结束");
     callRecorders.get(tabId)?.reset(reason);
@@ -7598,6 +7702,7 @@ setHooks({
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   scriptCollectors.delete(tabId);
+  forgetTiny(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
   vmTracers.get(tabId)?.reset("标签页已关闭");
@@ -7642,8 +7747,14 @@ addEventListener((tabId, msg) => {
     } catch {
     }
     const info = msg.event.info;
-    const tiny = !!script && info.url === "" && (typeof info.length === "number" ? info.length < 500 : info.endLine === info.startLine && info.endColumn - info.startColumn < 500);
-    if (script && !tiny) {
+    const tiny = isTinyAnonymous(info);
+    if (tiny) {
+      const t = tinyOf(tabId), key = tinyKey(info);
+      for (const old of t.recent.add(key, info.scriptId)) collector.forget(old);
+      t.forward.push(key, msg);
+      return;
+    }
+    if (script) {
       getScriptSource(tabId, script.scriptId).then((source) => {
         collector.setScriptSource(script.scriptId, source);
         script.source = source;
@@ -7660,6 +7771,7 @@ addEventListener((tabId, msg) => {
     }
   }
   if (msg.type === "debugger-event" && msg.event.kind === "paused") {
+    tinyScripts.get(tabId)?.forward.flush();
     const top = msg.event.info.callFrames[0];
     const collector = getOrCreateCollector(tabId);
     const s = top ? collector.getScript(top.location.scriptId) : void 0;

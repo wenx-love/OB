@@ -1,3 +1,22 @@
+function _mergeNamespaces(n, m) {
+  for (var i = 0; i < m.length; i++) {
+    const e = m[i];
+    if (typeof e !== "string" && !Array.isArray(e)) {
+      for (const k in e) {
+        if (k !== "default" && !(k in n)) {
+          const d = Object.getOwnPropertyDescriptor(e, k);
+          if (d) {
+            Object.defineProperty(n, k, d.get ? d : {
+              enumerable: true,
+              get: () => e[k]
+            });
+          }
+        }
+      }
+    }
+  }
+  return Object.freeze(Object.defineProperty(n, Symbol.toStringTag, { value: "Module" }));
+}
 var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
 function getDefaultExportFromCjs(x) {
   return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, "default") ? x["default"] : x;
@@ -12,21 +31,21 @@ function requireLib$7() {
   });
   function _objectWithoutPropertiesLoose(r, e) {
     if (null == r) return {};
-    var t = {};
+    var t2 = {};
     for (var n in r) if ({}.hasOwnProperty.call(r, n)) {
       if (-1 !== e.indexOf(n)) continue;
-      t[n] = r[n];
+      t2[n] = r[n];
     }
-    return t;
+    return t2;
   }
   class Position {
-    constructor(line, col, index) {
+    constructor(line, col, index2) {
       this.line = void 0;
       this.column = void 0;
       this.index = void 0;
       this.line = line;
       this.column = col;
-      this.index = index;
+      this.index = index2;
     }
   }
   class SourceLocation {
@@ -43,9 +62,9 @@ function requireLib$7() {
     const {
       line,
       column,
-      index
+      index: index2
     } = position;
-    return new Position(line, column + columnOffset, index + columnOffset);
+    return new Position(line, column + columnOffset, index2 + columnOffset);
   }
   const code = "BABEL_PARSER_SOURCETYPE_MODULE_REQUIRED";
   var ModuleErrors = {
@@ -388,9 +407,9 @@ function requireLib$7() {
         const {
           line,
           column,
-          index
+          index: index2
         } = (_overrides$loc = overrides.loc) != null ? _overrides$loc : loc;
-        return constructor(new Position(line, column, index), Object.assign({}, details, overrides.details));
+        return constructor(new Position(line, column, index2), Object.assign({}, details, overrides.details));
       });
       defineHidden(error, "details", details);
       Object.defineProperty(error, "message", {
@@ -6567,11 +6586,11 @@ function requireLib$7() {
     }
     recordStrictModeErrors(toParseError, at) {
       if (this.isLookahead) return;
-      const index = at.index;
-      if (this.state.strict && !this.state.strictErrors.has(index)) {
+      const index2 = at.index;
+      if (this.state.strict && !this.state.strictErrors.has(index2)) {
         this.raise(toParseError, at);
       } else {
-        this.state.strictErrors.set(index, [toParseError, at]);
+        this.state.strictErrors.set(index2, [toParseError, at]);
       }
     }
     readWord1(firstCode) {
@@ -6597,12 +6616,12 @@ function requireLib$7() {
             continue;
           }
           ++this.state.pos;
-          const esc = this.readCodePoint(true);
-          if (esc !== null) {
-            if (!identifierCheck(esc)) {
+          const esc2 = this.readCodePoint(true);
+          if (esc2 !== null) {
+            if (!identifierCheck(esc2)) {
               this.raise(Errors.EscapedCharNotAnIdentifier, escStart);
             }
-            word += String.fromCodePoint(esc);
+            word += String.fromCodePoint(esc2);
           }
           chunkStart = this.state.pos;
         } else {
@@ -6775,11 +6794,11 @@ function requireLib$7() {
       this.declarationErrors = /* @__PURE__ */ new Map();
     }
     recordDeclarationError(ParsingErrorClass, at) {
-      const index = at.index;
-      this.declarationErrors.set(index, [ParsingErrorClass, at]);
+      const index2 = at.index;
+      this.declarationErrors.set(index2, [ParsingErrorClass, at]);
     }
-    clearDeclarationError(index) {
-      this.declarationErrors.delete(index);
+    clearDeclarationError(index2) {
+      this.declarationErrors.delete(index2);
     }
     iterateErrors(iterator) {
       this.declarationErrors.forEach(iterator);
@@ -7376,8 +7395,8 @@ function requireLib$7() {
         }
       }
     }
-    toAssignableListItem(exprList, index, isLHS) {
-      const node2 = exprList[index];
+    toAssignableListItem(exprList, index2, isLHS) {
+      const node2 = exprList[index2];
       if (node2.type === "SpreadElement") {
         this.castNodeTo(node2, "RestElement");
         const arg = node2.argument;
@@ -12463,7 +12482,7 @@ function requireLib$7() {
     }
     tsParseTypeOrTypePredicateAnnotation(returnToken) {
       return this.tsInType(() => {
-        const t = this.startNode();
+        const t2 = this.startNode();
         this.expect(returnToken);
         const node2 = this.startNode();
         const asserts = !!this.tsTryParse(this.tsParseTypePredicateAsserts.bind(this));
@@ -12478,26 +12497,26 @@ function requireLib$7() {
             this.resetStartLocationFromNode(thisTypePredicate, node2);
             thisTypePredicate.asserts = true;
           }
-          t.typeAnnotation = thisTypePredicate;
-          return this.finishNode(t, "TSTypeAnnotation");
+          t2.typeAnnotation = thisTypePredicate;
+          return this.finishNode(t2, "TSTypeAnnotation");
         }
         const typePredicateVariable = this.tsIsIdentifier() && this.tsTryParse(this.tsParseTypePredicatePrefix.bind(this));
         if (!typePredicateVariable) {
           if (!asserts) {
-            return this.tsParseTypeAnnotation(false, t);
+            return this.tsParseTypeAnnotation(false, t2);
           }
           node2.parameterName = this.parseIdentifier();
           node2.asserts = asserts;
           node2.typeAnnotation = null;
-          t.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
-          return this.finishNode(t, "TSTypeAnnotation");
+          t2.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
+          return this.finishNode(t2, "TSTypeAnnotation");
         }
         const type = this.tsParseTypeAnnotation(false);
         node2.parameterName = typePredicateVariable;
         node2.typeAnnotation = type;
         node2.asserts = asserts;
-        t.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
-        return this.finishNode(t, "TSTypeAnnotation");
+        t2.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
+        return this.finishNode(t2, "TSTypeAnnotation");
       });
     }
     tsTryParseTypeOrTypePredicateAnnotation() {
@@ -12536,12 +12555,12 @@ function requireLib$7() {
       }
       return true;
     }
-    tsParseTypeAnnotation(eatColon = true, t = this.startNode()) {
+    tsParseTypeAnnotation(eatColon = true, t2 = this.startNode()) {
       this.tsInType(() => {
         if (eatColon) this.expect(14);
-        t.typeAnnotation = this.tsParseType();
+        t2.typeAnnotation = this.tsParseType();
       });
-      return this.finishNode(t, "TSTypeAnnotation");
+      return this.finishNode(t2, "TSTypeAnnotation");
     }
     tsParseType() {
       assert(this.state.inType);
@@ -13859,12 +13878,12 @@ function requireLib$7() {
       }
       return type;
     }
-    toAssignableListItem(exprList, index, isLHS) {
-      const node2 = exprList[index];
+    toAssignableListItem(exprList, index2, isLHS) {
+      const node2 = exprList[index2];
       if (node2.type === "TSTypeCastExpression") {
-        exprList[index] = this.typeCastToParameter(node2);
+        exprList[index2] = this.typeCastToParameter(node2);
       }
-      super.toAssignableListItem(exprList, index, isLHS);
+      super.toAssignableListItem(exprList, index2, isLHS);
     }
     typeCastToParameter(node2) {
       node2.expression.typeAnnotation = node2.typeAnnotation;
@@ -14532,7 +14551,7 @@ function requireLib$7() {
         }
         const topicToken = pluginsMap.get("pipelineOperator").topicToken;
         if (!TOPIC_TOKENS.includes(topicToken)) {
-          const tokenList = TOPIC_TOKENS.map((t) => `"${t}"`).join(", ");
+          const tokenList = TOPIC_TOKENS.map((t2) => `"${t2}"`).join(", ");
           throw new Error(`"pipelineOperator" in "proposal": "hack" mode also requires a "topicToken" option whose value must be one of: ${tokenList}.`);
         }
         if (topicToken === "#" && ((_pluginsMap$get = pluginsMap.get("recordAndTuple")) == null ? void 0 : _pluginsMap$get.syntaxType) === "hash") {
@@ -14969,18 +14988,18 @@ function requireCommon() {
         if (typeof args[0] !== "string") {
           args.unshift("%O");
         }
-        let index = 0;
+        let index2 = 0;
         args[0] = args[0].replace(/%([a-zA-Z%])/g, (match, format) => {
           if (match === "%%") {
             return "%";
           }
-          index++;
+          index2++;
           const formatter = createDebug.formatters[format];
           if (typeof formatter === "function") {
-            const val = args[index];
+            const val = args[index2];
             match = formatter.call(self2, val);
-            args.splice(index, 1);
-            index--;
+            args.splice(index2, 1);
+            index2--;
           }
           return match;
         });
@@ -15217,15 +15236,15 @@ function requireBrowser() {
       }
       const c = "color: " + this.color;
       args.splice(1, 0, c, "color: inherit");
-      let index = 0;
+      let index2 = 0;
       let lastC = 0;
       args[0].replace(/%[a-zA-Z%]/g, (match) => {
         if (match === "%%") {
           return;
         }
-        index++;
+        index2++;
         if (match === "%c") {
-          lastC = index;
+          lastC = index2;
         }
       });
       args.splice(lastC, 0, c);
@@ -19871,8 +19890,8 @@ function requireCore() {
     validate: define_process_env_default.BABEL_TYPES_8_BREAKING ? function(parent, key) {
       const match = /(\w+)\[(\d+)\]/.exec(key.toString());
       if (!match) throw new Error("Internal Babel error: malformed key.");
-      const [, listKey, index] = match;
-      if (parent[listKey].length > +index + 1) {
+      const [, listKey, index2] = match;
+      if (parent[listKey].length > +index2 + 1) {
         throw new TypeError(`RestElement must be last element of ${listKey}`);
       }
     } : void 0
@@ -28310,15 +28329,15 @@ function requireGetFunctionName() {
   }
   return getFunctionName;
 }
-var traverse$4 = {};
+var traverse$5 = {};
 var hasRequiredTraverse;
 function requireTraverse() {
-  if (hasRequiredTraverse) return traverse$4;
+  if (hasRequiredTraverse) return traverse$5;
   hasRequiredTraverse = 1;
-  Object.defineProperty(traverse$4, "__esModule", {
+  Object.defineProperty(traverse$5, "__esModule", {
     value: true
   });
-  traverse$4.default = traverse2;
+  traverse$5.default = traverse2;
   var _index = requireDefinitions();
   function traverse2(node2, handlers, state) {
     if (typeof handlers === "function") {
@@ -28361,7 +28380,7 @@ function requireTraverse() {
     }
     if (exit) exit(node2, ancestors, state);
   }
-  return traverse$4;
+  return traverse$5;
 }
 var isBinding = {};
 var hasRequiredIsBinding;
@@ -29785,8 +29804,8 @@ function requireRenamer() {
     value: true
   });
   renamer.default = void 0;
-  var t = requireLib$4();
-  var _t = t;
+  var t2 = requireLib$4();
+  var _t = t2;
   var _traverseNode = requireTraverseNode();
   var _visitors = requireVisitors();
   var _context = requireContext();
@@ -29852,7 +29871,7 @@ function requireRenamer() {
         const {
           declaration
         } = maybeExportDeclar.node;
-        if (t.isDeclaration(declaration) && !declaration.id) {
+        if (t2.isDeclaration(declaration) && !declaration.id) {
           return;
         }
       }
@@ -29888,11 +29907,11 @@ function requireRenamer() {
       const skipKeys = {
         discriminant: true
       };
-      if (t.isMethod(blockToTraverse)) {
+      if (t2.isMethod(blockToTraverse)) {
         if (blockToTraverse.computed) {
           skipKeys.key = true;
         }
-        if (!t.isObjectMethod(blockToTraverse)) {
+        if (!t2.isObjectMethod(blockToTraverse)) {
           skipKeys.decorators = true;
         }
       }
@@ -30186,7 +30205,7 @@ function requireScope() {
   requireTraverseForScope();
   var _binding = requireBinding();
   var _t = requireLib$4();
-  var t = _t;
+  var t2 = _t;
   var _cache = requireCache();
   const globalsBuiltinLower = require$$6, globalsBuiltinUpper = require$$7;
   const {
@@ -30391,7 +30410,7 @@ function requireScope() {
       parent.registerDeclaration(path2);
     },
     ReferencedIdentifier(path2, state) {
-      if (t.isTSQualifiedName(path2.parent) && path2.parent.right === path2.node) {
+      if (t2.isTSQualifiedName(path2.parent) && path2.parent.right === path2.node) {
         return;
       }
       if (path2.parentPath.isTSImportEqualsDeclaration()) return;
@@ -30811,7 +30830,7 @@ function requireScope() {
       } else if (isCallExpression(node2)) {
         return matchesPattern2(node2.callee, "Symbol.for") && !this.hasBinding("Symbol", {
           noGlobals: true
-        }) && node2.arguments.length === 1 && t.isStringLiteral(node2.arguments[0]);
+        }) && node2.arguments.length === 1 && t2.isStringLiteral(node2.arguments[0]);
       } else {
         return isPureish(node2);
       }
@@ -31375,10 +31394,10 @@ function requireSourcemapCodec_umd() {
         }
         return writer.flush();
       }
-      function _encodeOriginalScopes(scopes, index, writer, state) {
-        const scope2 = scopes[index];
+      function _encodeOriginalScopes(scopes, index2, writer, state) {
+        const scope2 = scopes[index2];
         const { 0: startLine, 1: startColumn, 2: endLine, 3: endColumn, 4: kind, vars } = scope2;
-        if (index > 0) writer.write(comma);
+        if (index2 > 0) writer.write(comma);
         encodeInteger(writer, encodeSign(startLine - state[0]));
         state[0] = startLine;
         encodeInteger(writer, encodeSign(startColumn));
@@ -31389,19 +31408,19 @@ function requireSourcemapCodec_umd() {
         for (const v of vars) {
           encodeInteger(writer, encodeSign(v));
         }
-        for (index++; index < scopes.length; ) {
-          const next = scopes[index];
+        for (index2++; index2 < scopes.length; ) {
+          const next = scopes[index2];
           const { 0: l, 1: c } = next;
           if (l > endLine || l === endLine && c >= endColumn) {
             break;
           }
-          index = _encodeOriginalScopes(scopes, index, writer, state);
+          index2 = _encodeOriginalScopes(scopes, index2, writer, state);
         }
         writer.write(comma);
         encodeInteger(writer, encodeSign(endLine - state[0]));
         state[0] = endLine;
         encodeInteger(writer, encodeSign(endColumn));
-        return index;
+        return index2;
       }
       function decodeGeneratedRanges(input) {
         const { length } = input;
@@ -31492,8 +31511,8 @@ function requireSourcemapCodec_umd() {
         }
         return writer.flush();
       }
-      function _encodeGeneratedRanges(ranges, index, writer, state) {
-        const range = ranges[index];
+      function _encodeGeneratedRanges(ranges, index2, writer, state) {
+        const range = ranges[index2];
         const {
           0: startLine,
           1: startColumn,
@@ -31507,7 +31526,7 @@ function requireSourcemapCodec_umd() {
           catchupLine(writer, state[0], startLine);
           state[0] = startLine;
           state[1] = 0;
-        } else if (index > 0) {
+        } else if (index2 > 0) {
           writer.write(comma);
         }
         encodeInteger(writer, encodeSign(range[1] - state[1]));
@@ -31556,13 +31575,13 @@ function requireSourcemapCodec_umd() {
             }
           }
         }
-        for (index++; index < ranges.length; ) {
-          const next = ranges[index];
+        for (index2++; index2 < ranges.length; ) {
+          const next = ranges[index2];
           const { 0: l, 1: c } = next;
           if (l > endLine || l === endLine && c >= endColumn) {
             break;
           }
-          index = _encodeGeneratedRanges(ranges, index, writer, state);
+          index2 = _encodeGeneratedRanges(ranges, index2, writer, state);
         }
         if (state[0] < endLine) {
           catchupLine(writer, state[0], endLine);
@@ -31573,7 +31592,7 @@ function requireSourcemapCodec_umd() {
         }
         encodeInteger(writer, encodeSign(endColumn - state[1]));
         state[1] = endColumn;
-        return index;
+        return index2;
       }
       function catchupLine(writer, lastLine, line) {
         do {
@@ -31587,10 +31606,10 @@ function requireSourcemapCodec_umd() {
         do {
           const semi = reader.indexOf(";");
           const indices = [];
-          let index = 0;
+          let index2 = 0;
           while (reader.pos < semi) {
-            index += decodeInteger(reader);
-            indices.push(index);
+            index2 += decodeInteger(reader);
+            indices.push(index2);
           }
           rangeMappings.push(indices);
           reader.pos = semi + 1;
@@ -31603,11 +31622,11 @@ function requireSourcemapCodec_umd() {
         for (let i = 0; i < decoded.length; i++) {
           const indices = decoded[i];
           if (i > 0) writer.write(semicolon);
-          let index = 0;
+          let index2 = 0;
           for (let j = 0; j < indices.length; j++) {
             const offset = indices[j];
-            encodeInteger(writer, offset - index);
-            index = offset;
+            encodeInteger(writer, offset - index2);
+            index2 = offset;
           }
         }
         return writer.flush();
@@ -31771,8 +31790,8 @@ function requireResolveUri_umd() {
       function stripPathFilename(path2) {
         if (path2.endsWith("/.."))
           return path2;
-        const index = path2.lastIndexOf("/");
-        return path2.slice(0, index + 1);
+        const index2 = path2.lastIndexOf("/");
+        return path2.slice(0, index2 + 1);
       }
       function mergePaths(url, base2) {
         normalizePath(base2, base2.type);
@@ -31957,8 +31976,8 @@ function requireTraceMapping_umd() {
       var import_resolve_uri = __toESM(require_resolve_uri());
       function stripFilename(path2) {
         if (!path2) return "";
-        const index = path2.lastIndexOf("/");
-        return path2.slice(0, index + 1);
+        const index2 = path2.lastIndexOf("/");
+        return path2.slice(0, index2 + 1);
       }
       function resolver(mapUrl, sourceRoot) {
         const from = stripFilename(mapUrl);
@@ -32044,17 +32063,17 @@ function requireTraceMapping_umd() {
         found = false;
         return low - 1;
       }
-      function upperBound(haystack, needle, index) {
-        for (let i = index + 1; i < haystack.length; index = i++) {
+      function upperBound(haystack, needle, index2) {
+        for (let i = index2 + 1; i < haystack.length; index2 = i++) {
           if (haystack[i][COLUMN] !== needle) break;
         }
-        return index;
+        return index2;
       }
-      function lowerBound(haystack, needle, index) {
-        for (let i = index - 1; i >= 0; index = i--) {
+      function lowerBound(haystack, needle, index2) {
+        for (let i = index2 - 1; i >= 0; index2 = i--) {
           if (haystack[i][COLUMN] !== needle) break;
         }
-        return index;
+        return index2;
       }
       function memoizedState() {
         return {
@@ -32188,9 +32207,9 @@ function requireTraceMapping_umd() {
       function append(arr, other) {
         for (let i = 0; i < other.length; i++) arr.push(other[i]);
       }
-      function getLine(arr, index) {
-        for (let i = arr.length; i <= index; i++) arr[i] = [];
-        return arr[index];
+      function getLine(arr, index2) {
+        for (let i = arr.length; i <= index2; i++) arr[i] = [];
+        return arr[index2];
       }
       var LINE_GTR_ZERO = "`line` must be greater than 0 (lines start at line 1)";
       var COL_GTR_EQ_ZERO = "`column` must be greater than or equal to 0 (columns start at column 0)";
@@ -32243,14 +32262,14 @@ function requireTraceMapping_umd() {
         const decoded = decodedMappings(map);
         if (line >= decoded.length) return null;
         const segments = decoded[line];
-        const index = traceSegmentInternal(
+        const index2 = traceSegmentInternal(
           segments,
           cast(map)._decodedMemo,
           line,
           column,
           GREATEST_LOWER_BOUND
         );
-        return index === -1 ? null : segments[index];
+        return index2 === -1 ? null : segments[index2];
       }
       function originalPositionFor(map, needle) {
         let { line, column, bias } = needle;
@@ -32260,15 +32279,15 @@ function requireTraceMapping_umd() {
         const decoded = decodedMappings(map);
         if (line >= decoded.length) return OMapping(null, null, null, null);
         const segments = decoded[line];
-        const index = traceSegmentInternal(
+        const index2 = traceSegmentInternal(
           segments,
           cast(map)._decodedMemo,
           line,
           column,
           bias || GREATEST_LOWER_BOUND
         );
-        if (index === -1) return OMapping(null, null, null, null);
-        const segment = segments[index];
+        if (index2 === -1) return OMapping(null, null, null, null);
+        const segment = segments[index2];
         if (segment.length === 1) return OMapping(null, null, null, null);
         const { names, resolvedSources } = map;
         return OMapping(
@@ -32318,21 +32337,21 @@ function requireTraceMapping_umd() {
       }
       function sourceIndex(map, source) {
         const { sources, resolvedSources } = map;
-        let index = sources.indexOf(source);
-        if (index === -1) index = resolvedSources.indexOf(source);
-        return index;
+        let index2 = sources.indexOf(source);
+        if (index2 === -1) index2 = resolvedSources.indexOf(source);
+        return index2;
       }
       function sourceContentFor(map, source) {
         const { sourcesContent } = map;
         if (sourcesContent == null) return null;
-        const index = sourceIndex(map, source);
-        return index === -1 ? null : sourcesContent[index];
+        const index2 = sourceIndex(map, source);
+        return index2 === -1 ? null : sourcesContent[index2];
       }
       function isIgnored(map, source) {
         const { ignoreList } = map;
         if (ignoreList == null) return false;
-        const index = sourceIndex(map, source);
-        return index === -1 ? false : ignoreList.includes(index);
+        const index2 = sourceIndex(map, source);
+        return index2 === -1 ? false : ignoreList.includes(index2);
       }
       function presortedDecodedMap(map, mapUrl) {
         const tracer = new TraceMap(clone2(map, []), mapUrl);
@@ -32364,12 +32383,12 @@ function requireTraceMapping_umd() {
         return { line, column };
       }
       function traceSegmentInternal(segments, memo, line, column, bias) {
-        let index = memoizedBinarySearch(segments, column, memo, line);
+        let index2 = memoizedBinarySearch(segments, column, memo, line);
         if (found) {
-          index = (bias === LEAST_UPPER_BOUND ? upperBound : lowerBound)(segments, column, index);
-        } else if (bias === LEAST_UPPER_BOUND) index++;
-        if (index === -1 || index === segments.length) return -1;
-        return index;
+          index2 = (bias === LEAST_UPPER_BOUND ? upperBound : lowerBound)(segments, column, index2);
+        } else if (bias === LEAST_UPPER_BOUND) index2++;
+        if (index2 === -1 || index2 === segments.length) return -1;
+        return index2;
       }
       function sliceGeneratedPositions(segments, memo, line, column, bias) {
         let min = traceSegmentInternal(segments, memo, line, column, GREATEST_LOWER_BOUND);
@@ -32400,9 +32419,9 @@ function requireTraceMapping_umd() {
         if (segments == null) return all ? [] : GMapping(null, null);
         const memo = bySourceMemos[sourceIndex2];
         if (all) return sliceGeneratedPositions(segments, memo, line, column, bias);
-        const index = traceSegmentInternal(segments, memo, line, column, bias);
-        if (index === -1) return GMapping(null, null);
-        const segment = segments[index];
+        const index2 = traceSegmentInternal(segments, memo, line, column, bias);
+        if (index2 === -1) return GMapping(null, null);
+        const segment = segments[index2];
         return GMapping(segment[REV_GENERATED_LINE] + 1, segment[REV_GENERATED_COLUMN]);
       }
     }));
@@ -32492,17 +32511,17 @@ function requireGenMapping_umd() {
         return cast(setarr)._indexes[key];
       }
       function put(setarr, key) {
-        const index = get(setarr, key);
-        if (index !== void 0) return index;
+        const index2 = get(setarr, key);
+        if (index2 !== void 0) return index2;
         const { array, _indexes: indexes } = cast(setarr);
         const length = array.push(key);
         return indexes[key] = length - 1;
       }
       function remove(setarr, key) {
-        const index = get(setarr, key);
-        if (index === void 0) return;
+        const index2 = get(setarr, key);
+        if (index2 === void 0) return;
         const { array, _indexes: indexes } = cast(setarr);
-        for (let i = index + 1; i < array.length; i++) {
+        for (let i = index2 + 1; i < array.length; i++) {
           const k = array[i];
           array[i - 1] = k;
           indexes[k]--;
@@ -32570,8 +32589,8 @@ function requireGenMapping_umd() {
           _sourcesContent: sourcesContent
           // _originalScopes: originalScopes,
         } = cast2(map);
-        const index = put(sources, source);
-        sourcesContent[index] = content;
+        const index2 = put(sources, source);
+        sourcesContent[index2] = content;
       }
       function setIgnore(map, source, ignore = true) {
         const {
@@ -32580,10 +32599,10 @@ function requireGenMapping_umd() {
           _ignoreList: ignoreList
           // _originalScopes: originalScopes,
         } = cast2(map);
-        const index = put(sources, source);
-        if (index === sourcesContent.length) sourcesContent[index] = null;
-        if (ignore) put(ignoreList, index);
-        else remove(ignoreList, index);
+        const index2 = put(sources, source);
+        if (index2 === sourcesContent.length) sourcesContent[index2] = null;
+        if (ignore) put(ignoreList, index2);
+        else remove(ignoreList, index2);
       }
       function toDecodedMap(map) {
         const {
@@ -32657,42 +32676,42 @@ function requireGenMapping_umd() {
           // _originalScopes: originalScopes,
         } = cast2(map);
         const line = getIndex(mappings, genLine);
-        const index = getColumnIndex(line, genColumn);
+        const index2 = getColumnIndex(line, genColumn);
         if (!source) {
-          if (skipable && skipSourceless(line, index)) return;
-          return insert(line, index, [genColumn]);
+          if (skipable && skipSourceless(line, index2)) return;
+          return insert(line, index2, [genColumn]);
         }
         const sourcesIndex = put(sources, source);
         const namesIndex = name ? put(names, name) : NO_NAME;
         if (sourcesIndex === sourcesContent.length) sourcesContent[sourcesIndex] = content != null ? content : null;
-        if (skipable && skipSource(line, index, sourcesIndex, sourceLine, sourceColumn, namesIndex)) {
+        if (skipable && skipSource(line, index2, sourcesIndex, sourceLine, sourceColumn, namesIndex)) {
           return;
         }
         return insert(
           line,
-          index,
+          index2,
           name ? [genColumn, sourcesIndex, sourceLine, sourceColumn, namesIndex] : [genColumn, sourcesIndex, sourceLine, sourceColumn]
         );
       }
-      function getIndex(arr, index) {
-        for (let i = arr.length; i <= index; i++) {
+      function getIndex(arr, index2) {
+        for (let i = arr.length; i <= index2; i++) {
           arr[i] = [];
         }
-        return arr[index];
+        return arr[index2];
       }
       function getColumnIndex(line, genColumn) {
-        let index = line.length;
-        for (let i = index - 1; i >= 0; index = i--) {
+        let index2 = line.length;
+        for (let i = index2 - 1; i >= 0; index2 = i--) {
           const current = line[i];
           if (genColumn >= current[COLUMN]) break;
         }
-        return index;
+        return index2;
       }
-      function insert(array, index, value) {
-        for (let i = array.length; i > index; i--) {
+      function insert(array, index2, value) {
+        for (let i = array.length; i > index2; i--) {
           array[i] = array[i - 1];
         }
-        array[index] = value;
+        array[index2] = value;
       }
       function removeEmptyFinalLines(mappings) {
         const { length } = mappings;
@@ -32705,14 +32724,14 @@ function requireGenMapping_umd() {
       function putAll(setarr, array) {
         for (let i = 0; i < array.length; i++) put(setarr, array[i]);
       }
-      function skipSourceless(line, index) {
-        if (index === 0) return true;
-        const prev = line[index - 1];
+      function skipSourceless(line, index2) {
+        if (index2 === 0) return true;
+        const prev = line[index2 - 1];
         return prev.length === 1;
       }
-      function skipSource(line, index, sourcesIndex, sourceLine, sourceColumn, namesIndex) {
-        if (index === 0) return false;
-        const prev = line[index - 1];
+      function skipSource(line, index2, sourcesIndex, sourceLine, sourceColumn, namesIndex) {
+        if (index2 === 0) return false;
+        const prev = line[index2 - 1];
         if (prev.length === 1) return false;
         return sourcesIndex === prev[SOURCES_INDEX] && sourceLine === prev[SOURCE_LINE] && sourceColumn === prev[SOURCE_COLUMN] && namesIndex === (prev.length === 5 ? prev[NAMES_INDEX] : NO_NAME);
       }
@@ -34350,7 +34369,7 @@ function requireTypescript() {
     this.tokenChar(60);
     let printTrailingSeparator = parent.type === "ArrowFunctionExpression" && node2.params.length === 1;
     if (this.tokenMap && node2.start != null && node2.end != null) {
-      printTrailingSeparator && (printTrailingSeparator = !!this.tokenMap.find(node2, (t) => this.tokenMap.matchesOriginal(t, ",")));
+      printTrailingSeparator && (printTrailingSeparator = !!this.tokenMap.find(node2, (t2) => this.tokenMap.matchesOriginal(t2, ",")));
       printTrailingSeparator || (printTrailingSeparator = this.shouldPrintTrailingComma(">"));
     }
     this.printList(node2.params, printTrailingSeparator);
@@ -35332,9 +35351,9 @@ function requireJsesc() {
   };
   const forEach = (array, callback) => {
     const length = array.length;
-    let index = -1;
-    while (++index < length) {
-      callback(array[index]);
+    let index2 = -1;
+    while (++index2 < length) {
+      callback(array[index2]);
     }
   };
   const fourHexEscape = (hex2) => {
@@ -35532,7 +35551,7 @@ function requireJsesc() {
       }
     }
     const regex = options2.escapeEverything ? escapeEverythingRegex : escapeNonAsciiRegex;
-    result = argument.replace(regex, (char, pair, lone, quoteChar, index, string2) => {
+    result = argument.replace(regex, (char, pair, lone, quoteChar, index2, string2) => {
       if (pair) {
         if (options2.minimal) return pair;
         const first = pair.charCodeAt(0);
@@ -35547,7 +35566,7 @@ function requireJsesc() {
       if (lone) {
         return fourHexEscape(hexadecimal(lone.charCodeAt(0), lowercaseHex));
       }
-      if (char == "\0" && !json && !regexDigit.test(string2.charAt(index + 1))) {
+      if (char == "\0" && !json && !regexDigit.test(string2.charAt(index2 + 1))) {
         return "\\0";
       }
       if (quoteChar) {
@@ -37088,13 +37107,13 @@ function requireNodes() {
   var generatorFunctions = requireGenerators();
   var deprecatedGeneratorFunctions = requireDeprecated();
   const generatorInfosMap = nodes.generatorInfosMap = /* @__PURE__ */ new Map();
-  let index = 0;
+  let index2 = 0;
   for (const key of Object.keys(generatorFunctions).sort()) {
     if (key.startsWith("_")) continue;
-    generatorInfosMap.set(key, [generatorFunctions[key], index++, void 0]);
+    generatorInfosMap.set(key, [generatorFunctions[key], index2++, void 0]);
   }
   for (const key of Object.keys(deprecatedGeneratorFunctions)) {
-    generatorInfosMap.set(key, [deprecatedGeneratorFunctions[key], index++, void 0]);
+    generatorInfosMap.set(key, [deprecatedGeneratorFunctions[key], index2++, void 0]);
   }
   return nodes;
 }
@@ -37261,9 +37280,9 @@ function requireTokenMap() {
       const indexes = this._nodesToTokenIndexes.get(node2);
       if (indexes) {
         for (let k = 0; k < indexes.length; k++) {
-          const index = indexes[k];
-          const tok = this._tokens[index];
-          if (condition(tok, index)) return tok;
+          const index2 = indexes[k];
+          const tok = this._tokens[index2];
+          if (condition(tok, index2)) return tok;
         }
       }
       return null;
@@ -37272,9 +37291,9 @@ function requireTokenMap() {
       const indexes = this._nodesToTokenIndexes.get(node2);
       if (indexes) {
         for (let k = indexes.length - 1; k >= 0; k--) {
-          const index = indexes[k];
-          const tok = this._tokens[index];
-          if (condition(tok, index)) return index;
+          const index2 = indexes[k];
+          const tok = this._tokens[index2];
+          if (condition(tok, index2)) return index2;
         }
       }
       return -1;
@@ -37749,7 +37768,7 @@ function requirePrinter() {
     _catchUpTo({
       line,
       column,
-      index
+      index: index2
     }) {
       const count = line - this._buf.getCurrentLine();
       if (count > 0 && this._noLineTerminator) {
@@ -37760,7 +37779,7 @@ function requirePrinter() {
       }
       const spacesCount = count > 0 ? column : column - this._buf.getCurrentColumn();
       if (spacesCount > 0) {
-        const spaces = this._originalCode ? this._originalCode.slice(index - spacesCount, index).replace(/[^\t\x0B\f \xA0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]/gu, " ") : " ".repeat(spacesCount);
+        const spaces = this._originalCode ? this._originalCode.slice(index2 - spacesCount, index2).replace(/[^\t\x0B\f \xA0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]/gu, " ") : " ".repeat(spacesCount);
         this._buf.append(spaces, false, true);
         this._buf.setSourcePosition(line, column);
         this.setLastChar(32);
@@ -39206,8 +39225,8 @@ function requireLib$2() {
     const hasColumns = loc.start && typeof loc.start.column === "number";
     const numberMaxWidth = String(end + startLineBaseZero).length;
     const highlightedLines = shouldHighlight ? highlight(rawLines) : rawLines;
-    let frame = highlightedLines.split(NEWLINE, end).slice(start, end).map((line, index2) => {
-      const number = start + 1 + index2;
+    let frame = highlightedLines.split(NEWLINE, end).slice(start, end).map((line, index22) => {
+      const number = start + 1 + index22;
       const paddedNumber = ` ${number + startLineBaseZero}`.slice(-numberMaxWidth);
       const gutter = ` ${paddedNumber} |`;
       const hasMarker = markerLines[number];
@@ -39237,7 +39256,7 @@ ${frame}`;
       return frame;
     }
   }
-  function index(rawLines, lineNumber, colNumber, opts = {}) {
+  function index2(rawLines, lineNumber, colNumber, opts = {}) {
     if (!deprecationWarningShown) {
       deprecationWarningShown = true;
       const message = "Passing lineNumber and colNumber is deprecated to @babel/code-frame. Please use `codeFrameColumns`.";
@@ -39259,7 +39278,7 @@ ${frame}`;
     return codeFrameColumns(rawLines, location, opts);
   }
   lib$1.codeFrameColumns = codeFrameColumns;
-  lib$1.default = index;
+  lib$1.default = index2;
   lib$1.highlight = highlight;
   return lib$1;
 }
@@ -39323,7 +39342,7 @@ function requireRemoval() {
   var _cache = requireCache();
   var _replacement = requireReplacement();
   var _index = requirePath();
-  var t = requireLib$4();
+  var t2 = requireLib$4();
   var _modification = requireModification();
   var _context = requireContext();
   function remove() {
@@ -39342,7 +39361,7 @@ function requireRemoval() {
     _markRemoved.call(this);
   }
   function _removeFromScope() {
-    const bindings = t.getBindingIdentifiers(this.node, false, false, true);
+    const bindings = t2.getBindingIdentifiers(this.node, false, false, true);
     Object.keys(bindings).forEach((name) => this.scope.removeBinding(name));
   }
   function _callRemovalHooks() {
@@ -40514,12 +40533,12 @@ function requireOptions() {
   const _excluded = ["placeholderWhitelist", "placeholderPattern", "preserveComments", "syntacticPlaceholders"];
   function _objectWithoutPropertiesLoose(r, e) {
     if (null == r) return {};
-    var t = {};
+    var t2 = {};
     for (var n in r) if ({}.hasOwnProperty.call(r, n)) {
       if (-1 !== e.indexOf(n)) continue;
-      t[n] = r[n];
+      t2[n] = r[n];
     }
-    return t;
+    return t2;
   }
   function merge(a, b) {
     const {
@@ -40701,22 +40720,22 @@ function requireParse() {
     for (let i = 0; i < ancestors.length - 1; i++) {
       const {
         key: key2,
-        index: index2
+        index: index3
       } = ancestors[i];
-      if (index2 === void 0) {
+      if (index3 === void 0) {
         parent = parent[key2];
       } else {
-        parent = parent[key2][index2];
+        parent = parent[key2][index3];
       }
     }
     const {
       key,
-      index
+      index: index2
     } = ancestors[ancestors.length - 1];
     return {
       parent,
       key,
-      index
+      index: index2
     };
   }
   function parseWithCodeFrame(code, parserOpts, syntacticPlaceholders) {
@@ -40810,7 +40829,7 @@ function requirePopulate() {
     const {
       parent,
       key,
-      index
+      index: index2
     } = placeholder.resolve(ast);
     if (placeholder.type === "string") {
       if (typeof replacement2 === "string") {
@@ -40820,7 +40839,7 @@ function requirePopulate() {
         throw new Error("Expected string substitution");
       }
     } else if (placeholder.type === "statement") {
-      if (index === void 0) {
+      if (index2 === void 0) {
         if (!replacement2) {
           replacement2 = emptyStatement();
         } else if (Array.isArray(replacement2)) {
@@ -40844,7 +40863,7 @@ function requirePopulate() {
       if (typeof replacement2 === "string") {
         replacement2 = identifier2(replacement2);
       }
-      if (index === void 0) throw new Error("Assertion failure.");
+      if (index2 === void 0) throw new Error("Assertion failure.");
     } else {
       if (typeof replacement2 === "string") {
         replacement2 = identifier2(replacement2);
@@ -40868,21 +40887,21 @@ function requirePopulate() {
         }
       }
     }
-    if (index === void 0) {
+    if (index2 === void 0) {
       validate2(parent, key, replacement2);
       set(parent, key, replacement2);
     } else {
       const items = parent[key].slice();
       if (placeholder.type === "statement" || placeholder.type === "param") {
         if (replacement2 == null) {
-          items.splice(index, 1);
+          items.splice(index2, 1);
         } else if (Array.isArray(replacement2)) {
-          items.splice(index, 1, ...replacement2);
+          items.splice(index2, 1, ...replacement2);
         } else {
-          set(items, index, replacement2);
+          set(items, index2, replacement2);
         }
       } else {
-        set(items, index, replacement2);
+        set(items, index2, replacement2);
       }
       validate2(parent, key, items);
       parent[key] = items;
@@ -42509,7 +42528,7 @@ function requirePath() {
   var _index = requireLib();
   var _index2 = requireScope();
   var _t = requireLib$4();
-  var t = _t;
+  var t2 = _t;
   var cache2 = requireCache();
   var _generator = requireLib$3();
   var NodePath_ancestry = requireAncestry();
@@ -42770,9 +42789,9 @@ function requirePath() {
     _getKey: NodePath_family._getKey,
     _getPattern: NodePath_family._getPattern
   });
-  for (const type of t.TYPES) {
+  for (const type of t2.TYPES) {
     const typeKey = `is${type}`;
-    const fn = t[typeKey];
+    const fn = t2[typeKey];
     NodePath_Final.prototype[typeKey] = function(opts) {
       return fn(this.node, opts);
     };
@@ -42785,7 +42804,7 @@ function requirePath() {
   Object.assign(NodePath_Final.prototype, NodePath_virtual_types_validator);
   for (const type of Object.keys(virtualTypes2)) {
     if (type.startsWith("_")) continue;
-    if (!t.TYPES.includes(type)) t.TYPES.push(type);
+    if (!t2.TYPES.includes(type)) t2.TYPES.push(type);
   }
   return path;
 }
@@ -43005,7 +43024,7 @@ function requireContext() {
   var _traverseNode = requireTraverseNode();
   var _index = requirePath();
   var _removal = requireRemoval();
-  var t = requireLib$4();
+  var t2 = requireLib$4();
   function call(key) {
     const opts = this.opts;
     this.debug(key);
@@ -43208,7 +43227,7 @@ function requireContext() {
       context: context2,
       node: node2
     } = this;
-    if (!t.isPrivate(node2) && node2.computed) {
+    if (!t2.isPrivate(node2) && node2.computed) {
       context2.maybeQueue(this.get("key"));
     }
     if (node2.decorators) {
@@ -43323,7 +43342,12 @@ function requireLib() {
 var libExports$2 = requireLib();
 const _traverse = /* @__PURE__ */ getDefaultExportFromCjs(libExports$2);
 var libExports$1 = requireLib$4();
-const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
+const index = /* @__PURE__ */ getDefaultExportFromCjs(libExports$1);
+const t = /* @__PURE__ */ _mergeNamespaces({
+  __proto__: null,
+  default: index
+}, [libExports$1]);
+const traverse$4 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function entryPositionOf(fn) {
   if (!libExports$1.isBlockStatement(fn.body) || !fn.body.loc) return null;
   const end = fn.body.loc.end;
@@ -43337,7 +43361,7 @@ function findFunctionPathsByEntry(ast, entry) {
   let idx = functionIndex.get(ast);
   if (!idx) {
     const built2 = /* @__PURE__ */ new Map();
-    traverse$3(ast, {
+    traverse$4(ast, {
       Function(path2) {
         const p = entryPositionOf(path2.node);
         if (!p) return;
@@ -43383,7 +43407,7 @@ function findCallPathsAtRaw(ast, pos) {
       if (list) list.push(hit);
       else built2.set(k, [hit]);
     };
-    traverse$3(ast, {
+    traverse$4(ast, {
       CallExpression(path2) {
         const n = path2.node;
         const s0 = n.loc?.start;
@@ -44349,6 +44373,227 @@ function checkArg(node2, rt, i) {
   }
   return { ok: true };
 }
+const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
+const KEYS = libExports$1.VISITOR_KEYS;
+const tracked = /* @__PURE__ */ new WeakMap();
+function trackScopes(ast) {
+  const s = { version: 0, built: -1 };
+  tracked.set(ast, s);
+  return { changed: () => {
+    s.version++;
+  } };
+}
+function freshScopes(ast) {
+  const s = tracked.get(ast);
+  if (s && s.built === s.version) return;
+  traverse$3.cache?.clear?.();
+  if (s) s.built = s.version;
+}
+function walk(root, visit) {
+  if (!root) return;
+  const keys = KEYS[root.type];
+  if (!keys) return;
+  visit(root);
+  for (let i = 0; i < keys.length; i++) {
+    const v = root[keys[i]];
+    if (!v) continue;
+    if (Array.isArray(v)) {
+      for (let k = 0; k < v.length; k++) if (v[k]) walk(v[k], visit);
+    } else walk(v, visit);
+  }
+}
+function walkUp(root, visit, parent = void 0, grand = void 0) {
+  const keys = KEYS[root.type];
+  if (!keys) return;
+  visit(root, parent, grand);
+  for (let i = 0; i < keys.length; i++) {
+    const v = root[keys[i]];
+    if (!v) continue;
+    if (Array.isArray(v)) {
+      for (let k = 0; k < v.length; k++) if (v[k]) walkUp(v[k], visit, root, parent);
+    } else walkUp(v, visit, root, parent);
+  }
+}
+function someNode(root, test) {
+  if (!root) return false;
+  const keys = KEYS[root.type];
+  if (!keys) return false;
+  if (test(root)) return true;
+  for (let i = 0; i < keys.length; i++) {
+    const v = root[keys[i]];
+    if (!v) continue;
+    if (Array.isArray(v)) {
+      for (let k = 0; k < v.length; k++) if (v[k] && someNode(v[k], test)) return true;
+    } else if (someNode(v, test)) return true;
+  }
+  return false;
+}
+function traverseWhere(ast, wanted, visitor) {
+  const shouldSkip = skipDull(ast, wanted);
+  if (!shouldSkip) return false;
+  const opts = { ...visitor, shouldSkip };
+  try {
+    traverse$3(ast, opts);
+  } finally {
+    if (opts.noScope) opts.noScope = false;
+  }
+  return true;
+}
+function skipDull(root, wanted) {
+  const dull = /* @__PURE__ */ new Set();
+  const keep = (n) => {
+    const keys = KEYS[n.type];
+    if (!keys) return false;
+    let yes = wanted(n), skipped = null;
+    for (let i = 0; i < keys.length; i++) {
+      const v = n[keys[i]];
+      if (!v) continue;
+      if (Array.isArray(v)) {
+        for (let k = 0; k < v.length; k++) {
+          const c = v[k];
+          if (c) {
+            if (keep(c)) yes = true;
+            else (skipped ??= []).push(c);
+          }
+        }
+      } else if (keep(v)) yes = true;
+      else (skipped ??= []).push(v);
+    }
+    if (yes && skipped) for (const c of skipped) dull.add(c);
+    return yes;
+  };
+  return keep(root) ? (p) => dull.has(p.node) : null;
+}
+class NeedScope extends Error {
+}
+const compiled = /* @__PURE__ */ new WeakMap();
+function compile(v) {
+  const had = compiled.get(v);
+  if (had) return had;
+  const out = /* @__PURE__ */ Object.create(null);
+  for (const [names, fn] of Object.entries(v)) for (const name of names.split("|")) for (const type of libExports$1.FLIPPED_ALIAS_KEYS[name] ?? [name]) {
+    const h = out[type] ??= { enter: [], exit: [] };
+    if (typeof fn === "function") h.enter.push(fn);
+    else {
+      const o = fn;
+      if (o.enter) h.enter.push(o.enter);
+      if (o.exit) h.exit.push(o.exit);
+    }
+  }
+  compiled.set(v, out);
+  return out;
+}
+class LightPath {
+  constructor(node2, parentPath, key, listKey) {
+    this.node = node2;
+    this.parentPath = parentPath;
+    this.key = key;
+    this.listKey = listKey;
+  }
+  skipped = false;
+  get parent() {
+    return this.parentPath?.node;
+  }
+  get scope() {
+    throw new NeedScope();
+  }
+  getFunctionParent() {
+    for (let p = this.parentPath; p; p = p.parentPath) if (libExports$1.isFunction(p.node)) return p;
+    return null;
+  }
+  isReferencedIdentifier() {
+    return libExports$1.isIdentifier(this.node) && libExports$1.isReferenced(this.node, this.parent, this.parentPath?.parent);
+  }
+  skip() {
+    this.skipped = true;
+  }
+  traverse(visitor) {
+    under(this, compile(visitor));
+  }
+}
+for (const type of libExports$1.TYPES) LightPath.prototype["is" + type] ??= function(opts) {
+  return t["is" + type](this.node, opts);
+};
+function visitLight(node2, up, key, listKey, h) {
+  const keys = KEYS[node2.type];
+  if (!keys) return;
+  const f = h[node2.type];
+  if (!f && !keys.length) return;
+  const p = new LightPath(node2, up, key, listKey);
+  if (f) for (const fn of f.enter) {
+    fn(p);
+    if (p.skipped) return;
+  }
+  under(p, h);
+  if (f) for (const fn of f.exit) fn(p);
+}
+function under(p, h) {
+  const n = p.node, keys = KEYS[n.type] ?? [];
+  for (let i = 0; i < keys.length; i++) {
+    const v = n[keys[i]];
+    if (!v) continue;
+    if (Array.isArray(v)) {
+      for (let k = 0; k < v.length; k++) if (v[k]) visitLight(v[k], p, k, keys[i], h);
+    } else visitLight(v, p, keys[i], null, h);
+  }
+}
+function traverseLight(ast, visitor) {
+  new LightPath(ast, null, null, null).traverse(visitor);
+}
+function lightPathsTo(ast, wanted) {
+  const out = /* @__PURE__ */ new Map(), spans = [...wanted].filter((n) => n.start != null && n.end != null).map((n) => [n.start, n.end]);
+  const look = (p, all) => {
+    const n = p.node;
+    if (wanted.has(n)) out.set(n, p);
+    const keys = KEYS[n.type] ?? [];
+    const go = (c, key, listKey) => {
+      if (!c || !all && c.start != null && c.end != null && !spans.some(([a, b]) => a >= c.start && b <= c.end)) return;
+      look(new LightPath(c, p, key, listKey), all);
+    };
+    for (let i = 0; i < keys.length; i++) {
+      const v = n[keys[i]];
+      if (Array.isArray(v)) for (let k = 0; k < v.length; k++) go(v[k], k, keys[i]);
+      else go(v, keys[i], null);
+    }
+  };
+  look(new LightPath(ast, null, null, null), false);
+  if (out.size < wanted.size) look(new LightPath(ast, null, null, null), true);
+  return out;
+}
+const varsIn = /* @__PURE__ */ new WeakMap();
+function varNames(fn) {
+  let names = varsIn.get(fn);
+  if (names) return names;
+  varsIn.set(fn, names = /* @__PURE__ */ new Set());
+  const add = names, look = (n) => {
+    if (n.type === "VariableDeclaration" && n.kind === "var") for (const k of Object.keys(libExports$1.getBindingIdentifiers(n))) add.add(k);
+    for (const key of KEYS[n.type] ?? []) for (const c of Array.isArray(n[key]) ? n[key] : [n[key]]) if (c && !libExports$1.isFunction(c) && c.type !== "StaticBlock") look(c);
+  };
+  for (const key of KEYS[fn.type] ?? []) for (const c of Array.isArray(fn[key]) ? fn[key] : [fn[key]]) if (c && !libExports$1.isFunction(c)) look(c);
+  return names;
+}
+const lexical = (list, name) => list.some((s) => {
+  const d = libExports$1.isExportNamedDeclaration(s) || libExports$1.isExportDefaultDeclaration(s) ? s.declaration : s;
+  return libExports$1.isFunctionDeclaration(d) || libExports$1.isClassDeclaration(d) ? d.id?.name === name : libExports$1.isVariableDeclaration(d) && d.kind !== "var" && name in libExports$1.getBindingIdentifiers(d);
+});
+function boundInside(p, name, f) {
+  let inner = false;
+  let last = null;
+  for (let q = p; q && q.node !== f; q = q.parentPath) if (libExports$1.isFunction(q.node)) last = q;
+  if (!last) return false;
+  for (let q = p; q && !inner; q = q.parentPath) {
+    const n = q.node;
+    if (libExports$1.isFunction(n)) inner = n.params.some((x) => name in libExports$1.getBindingIdentifiers(x)) || libExports$1.isFunctionExpression(n) && n.id?.name === name || varNames(n).has(name);
+    else if (libExports$1.isBlockStatement(n) || libExports$1.isStaticBlock(n)) inner = lexical(n.body, name);
+    else if (libExports$1.isSwitchStatement(n)) inner = n.cases.some((c) => lexical(c.consequent, name));
+    else if (libExports$1.isForStatement(n)) inner = !!n.init && lexical([n.init], name);
+    else if (libExports$1.isForXStatement(n)) inner = lexical([n.left], name);
+    else if (libExports$1.isCatchClause(n)) inner = !!n.param && name in libExports$1.getBindingIdentifiers(n.param);
+    else if (libExports$1.isClass(n)) inner = n.id?.name === name;
+    if (q === last) break;
+  }
+  return inner;
+}
 const TABLE_GLOBALS = /* @__PURE__ */ new Set([
   "window",
   "self",
@@ -44482,21 +44727,21 @@ function blockFunctionNames(fn) {
   let names = annexCache.get(fn);
   if (names) return names;
   const out = /* @__PURE__ */ new Set();
-  const walk = (n, direct) => {
+  const walk2 = (n, direct) => {
     if (libExports$1.isFunctionDeclaration(n) && !direct && n.id) out.add(n.id.name);
     for (const key of libExports$1.VISITOR_KEYS[n.type] ?? []) {
       const v = n[key];
       const childDirect = libExports$1.isFunction(n) && key === "body";
       if (Array.isArray(v)) {
-        for (const c of v) if (c && typeof c.type === "string") walk(c, false);
+        for (const c of v) if (c && typeof c.type === "string") walk2(c, false);
       } else if (v && typeof v.type === "string") {
         if (childDirect && libExports$1.isBlockStatement(v)) {
-          for (const st of v.body) walk(st, true);
-        } else walk(v, false);
+          for (const st of v.body) walk2(st, true);
+        } else walk2(v, false);
       }
     }
   };
-  walk(fn, false);
+  walk2(fn, false);
   annexCache.set(fn, out);
   return out;
 }
@@ -44541,7 +44786,7 @@ function usesReadOnly(b, pf, depth) {
 }
 function bodyProblem(fn) {
   let bad = false;
-  const walk = (n, own) => {
+  const walk2 = (n, own) => {
     if (bad) return;
     if (libExports$1.isWithStatement(n)) {
       bad = true;
@@ -44561,12 +44806,12 @@ function bodyProblem(fn) {
       if (key === skip) continue;
       const v = n[key];
       if (Array.isArray(v)) {
-        for (const c of v) if (c && typeof c.type === "string") walk(c, ownNext);
-      } else if (v && typeof v.type === "string") walk(v, ownNext);
+        for (const c of v) if (c && typeof c.type === "string") walk2(c, ownNext);
+      } else if (v && typeof v.type === "string") walk2(v, ownNext);
     }
   };
-  walk(fn.body, !libExports$1.isArrowFunctionExpression(fn));
-  for (const p of fn.params) walk(p, !libExports$1.isArrowFunctionExpression(fn));
+  walk2(fn.body, !libExports$1.isArrowFunctionExpression(fn));
+  for (const p of fn.params) walk2(p, !libExports$1.isArrowFunctionExpression(fn));
   return bad;
 }
 function proveCall(call, tables) {
@@ -44596,18 +44841,15 @@ function proveCall(call, tables) {
 }
 const REFLECTIVE = /* @__PURE__ */ new Set(["arguments", "caller"]);
 function scanReflective(program) {
-  let hit = false;
-  libExports$1.traverseFast(program, (n) => {
-    if (hit) return;
+  return someNode(program, (n) => {
     let name = null;
     if (libExports$1.isStringLiteral(n)) name = n.value;
     else if (libExports$1.isTemplateLiteral(n) && n.expressions.length === 0 && n.quasis.length === 1) name = n.quasis[0].value.cooked;
     else if ((libExports$1.isMemberExpression(n) || libExports$1.isOptionalMemberExpression(n)) && !n.computed && libExports$1.isIdentifier(n.property)) name = n.property.name;
     else if (libExports$1.isObjectProperty(n) && !n.computed && libExports$1.isIdentifier(n.key)) name = n.key.name;
-    else if (libExports$1.isWithStatement(n)) hit = true;
-    if (typeof name === "string" && REFLECTIVE.has(name)) hit = true;
+    else if (libExports$1.isWithStatement(n)) return true;
+    return typeof name === "string" && REFLECTIVE.has(name);
   });
-  return hit;
 }
 const reflectiveCache = /* @__PURE__ */ new WeakMap();
 function reflectiveIn(program) {
@@ -44622,7 +44864,7 @@ function build(program) {
   const out = /* @__PURE__ */ new Map();
   if (reflectiveIn(program.node)) return { reads: out, tables: [] };
   const calls = /* @__PURE__ */ new Set();
-  libExports$1.traverseFast(program.node, (n) => {
+  walk(program.node, (n) => {
     if (libExports$1.isCallExpression(n) && (libExports$1.isFunctionExpression(n.callee) || libExports$1.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => libExports$1.isArrayExpression(a))) calls.add(n);
   });
   if (calls.size === 0) return { reads: out, tables: [] };
@@ -44630,7 +44872,8 @@ function build(program) {
   program.traverse({
     CallExpression(p) {
       if (calls.has(p.node)) proveCall(p, tables);
-    }
+    },
+    shouldSkip: skipDull(program.node, (n) => calls.has(n))
   });
   const pending = [];
   for (const tb of tables) for (const r of tb.reads) pending.push({ tb, r });
@@ -46733,8 +46976,9 @@ function outerNameOf(q) {
   }
   return name;
 }
+const evalOfString = (n) => n.type === "CallExpression" && libExports$1.isIdentifier(n.callee, { name: "eval" }) && n.arguments.length === 1 && libExports$1.isStringLiteral(n.arguments[0]);
 function eachEval(ast, visit) {
-  traverse(ast, {
+  traverseWhere(ast, evalOfString, {
     CallExpression(p) {
       const n = p.node;
       if (!libExports$1.isIdentifier(n.callee, { name: "eval" }) || p.scope.getBinding("eval")) return;
@@ -46869,6 +47113,7 @@ function listEvalDecoderCalls(ast) {
 }
 const END = "*/";
 function annotateEvalStrings(ast, candidates, extra = []) {
+  if (!someNode(ast, evalOfString)) return [];
   const ids = /* @__PURE__ */ new Map();
   const idOf = (b) => {
     const k = b.path.node;
@@ -47097,13 +47342,13 @@ function extractWireFields(req) {
       }
     }
     if (json !== void 0) {
-      const walk = (v, path2, field, depth) => {
+      const walk2 = (v, path2, field, depth) => {
         if (depth > 6 || out.length >= MAX_FIELDS) return;
-        if (Array.isArray(v)) v.forEach((x, i) => walk(x, path2 + "[" + i + "]", field, depth + 1));
-        else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path2 ? path2 + "." + k : k, k, depth + 1);
+        if (Array.isArray(v)) v.forEach((x, i) => walk2(x, path2 + "[" + i + "]", field, depth + 1));
+        else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk2(x, path2 ? path2 + "." + k : k, k, depth + 1);
         else if (path2) add("body", path2, field, v);
       };
-      walk(json, "", "", 0);
+      walk2(json, "", "", 0);
     } else if (!encodedBodyNotForm(trimmed) && (/x-www-form-urlencoded/i.test(pd?.mimeType ?? "") || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed))) {
       try {
         new URLSearchParams(trimmed).forEach((v, k) => add("form", k, k, v));
@@ -47413,15 +47658,20 @@ function evalBlocks(scopePath, name, newName) {
 }
 function applySemanticNames(ast, plan, toOriginal) {
   if (plan.length === 0) return [];
+  if (!plan.length) return [];
   const want = /* @__PURE__ */ new Map();
   for (const p of plan) want.set(p.declStart, p);
   const found = /* @__PURE__ */ new Map();
   const used = /* @__PURE__ */ new Set();
-  traverse(ast, {
-    // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
-    Identifier(p) {
-      if (p.isReferencedIdentifier() || p.isBindingIdentifier()) used.add(p.node.name);
-    },
+  walkUp(ast, (n, parent, grand) => {
+    if (n.type === "Identifier" && (libExports$1.isReferenced(n, parent, grand) || libExports$1.isBinding(n, parent, grand))) used.add(n.name);
+  });
+  const declared = (n) => {
+    if (n.type !== "Identifier" || typeof n.start !== "number") return false;
+    const o = toOriginal(n.start);
+    return o.exact && want.has(o.offset);
+  };
+  traverseWhere(ast, declared, {
     Scope(p) {
       for (const b of Object.values(p.scope.bindings)) {
         const s = b.identifier.start;
@@ -47583,7 +47833,7 @@ function fnName(f) {
   if ((f.isObjectMethod() || f.isClassMethod()) && libExports$1.isIdentifier(n.key)) return n.key.name;
   return "";
 }
-function publishedNames(ast) {
+function publishedNames(ast, want = () => true) {
   const out = /* @__PURE__ */ new Map();
   const fnOf = (p, name) => {
     const b = p.scope.getBinding(name);
@@ -47602,25 +47852,27 @@ function publishedNames(ast) {
     out.set(f.start, l);
   };
   const keyOf2 = (k, computed) => !computed && libExports$1.isIdentifier(k) ? k.name : libExports$1.isStringLiteral(k) ? k.value : null;
-  traverse(ast, {
+  const other = (key, name) => !!key && key !== name && want(key);
+  const wanted = (n) => n.type === "ObjectProperty" ? libExports$1.isIdentifier(n.value) && other(keyOf2(n.key, n.computed), n.value.name) : n.type === "AssignmentExpression" ? n.operator === "=" && libExports$1.isMemberExpression(n.left) && libExports$1.isIdentifier(n.right) && other(keyOf2(n.left.property, n.left.computed), n.right.name) : n.type === "ExportSpecifier" && other(libExports$1.isIdentifier(n.exported) ? n.exported.name : n.exported.value, n.local.name);
+  traverseWhere(ast, wanted, {
     // { encrypt: A }：简写的 { decrypt } 函数自己就叫这个名字，不用再记
     ObjectProperty(p) {
       const n = p.node;
       const key = keyOf2(n.key, n.computed);
-      if (key && libExports$1.isIdentifier(n.value) && n.value.name !== key) add(fnOf(p, n.value.name), key);
+      if (key && libExports$1.isIdentifier(n.value) && other(key, n.value.name)) add(fnOf(p, n.value.name), key);
     },
     // x.decrypt = k、exports["decrypt"] = k
     AssignmentExpression(p) {
       const n = p.node;
       if (n.operator !== "=" || !libExports$1.isMemberExpression(n.left) || !libExports$1.isIdentifier(n.right)) return;
       const key = keyOf2(n.left.property, n.left.computed);
-      if (key && key !== n.right.name) add(fnOf(p, n.right.name), key);
+      if (key && other(key, n.right.name)) add(fnOf(p, n.right.name), key);
     },
     // export { k as decrypt }
     ExportSpecifier(p) {
       const n = p.node;
       const name = libExports$1.isIdentifier(n.exported) ? n.exported.name : n.exported.value;
-      if (name !== n.local.name) add(fnOf(p, n.local.name), name);
+      if (other(name, n.local.name)) add(fnOf(p, n.local.name), name);
     }
   });
   return out;
@@ -47641,6 +47893,7 @@ function wideValue(p) {
   const raw = typeof p.node.extra?.raw === "string" ? p.node.extra.raw : String(v);
   return { value: (neg ? 4294967296 - m : m) % 4294967296, node: neg ? p.parentPath.node : p.node, text: (neg ? "-" : "") + raw };
 }
+const SMALL = new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0).filter((v) => v < 65536));
 const KNOWN = () => new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0));
 function byPosition(g, hits, spare, missing, taken) {
   const idx = new Map(g.values.map((v, i) => [v >>> 0, i]));
@@ -47671,12 +47924,23 @@ function detectCryptoConstants(ast) {
   const lits = [];
   const arrays = [];
   const strings = [];
+  const homes = /* @__PURE__ */ new Map();
   const fnOf = (p) => {
-    const f = p.getFunctionParent();
-    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f), ...f.node.body.start != null ? { body: f.node.body.start } : {} } } : { key: -1, fn: null };
+    const f = p.getFunctionParent(), had = f ? homes.get(f.node) : void 0;
+    if (had) return had;
+    const r = f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f), ...f.node.body.start != null ? { body: f.node.body.start } : {} } } : { key: -1, fn: null };
+    if (f) homes.set(f.node, r);
+    return r;
   };
-  traverse(ast, {
+  const numbers = (n) => {
+    if (n.type !== "ArrayExpression" || n.elements.length < 64 || n.start == null) return null;
+    const vals = n.elements.map((e) => libExports$1.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null);
+    return vals.filter((v) => v !== null).length < 64 ? null : vals;
+  };
+  traverseLight(ast, {
     NumericLiteral(p) {
+      const v = p.node.value;
+      if (v < 65536 && !SMALL.has(v) && !p.parentPath.isUnaryExpression({ operator: "-" })) return;
       const iv = intValue(p);
       if (!iv) {
         const w = wideValue(p);
@@ -47690,11 +47954,15 @@ function detectCryptoConstants(ast) {
       const { key, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
     },
+    StringLiteral(p) {
+      const v = p.node.value;
+      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+    }
+  });
+  traverseWhere(ast, (n) => numbers(n) !== null, {
     ArrayExpression(p) {
-      const els = p.node.elements;
-      if (els.length < 64 || p.node.start == null) return;
-      const vals = els.map((e) => libExports$1.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null);
-      if (vals.filter((v) => v !== null).length < 64) return;
+      const vals = numbers(p.node);
+      if (!vals || p.node.start == null) return;
       const usedIn = [];
       try {
         const par = p.parentPath;
@@ -47707,10 +47975,6 @@ function detectCryptoConstants(ast) {
       } catch {
       }
       arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn, usedIn });
-    },
-    StringLiteral(p) {
-      const v = p.node.value;
-      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
     }
   });
   const byFn = /* @__PURE__ */ new Map();
@@ -47881,8 +48145,12 @@ const NAME_ALGO = [
 const CRYPTOJS_HASH = { MD5: "MD5", SHA1: "SHA-1", SHA224: "SHA-224", SHA256: "SHA-256", SHA512: "SHA-512" };
 function hashCandidates(ast) {
   const out = [];
-  const seenCjs = /* @__PURE__ */ new Set();
-  traverse(ast, {
+  const seenCjs = /* @__PURE__ */ new Set(), named = /* @__PURE__ */ new Set();
+  traverseLight(ast, { Function(p) {
+    const name = fnName(p);
+    if (name && NAME_ALGO.some(([re]) => re.test(name))) named.add(p.node);
+  } });
+  traverseWhere(ast, (n) => named.has(n) || n.type === "MemberExpression" && libExports$1.isIdentifier(n.object, { name: "CryptoJS" }), {
     Function(p) {
       const name = fnName(p);
       const hit = NAME_ALGO.find(([re]) => re.test(name));
@@ -47993,7 +48261,7 @@ function hasDirectEval(block, cache2) {
   let r = cache2.get(block);
   if (r !== void 0) return r;
   r = false;
-  const walk = (n, top) => {
+  const walk2 = (n, top) => {
     if (r || !n || typeof n.type !== "string") return;
     if (!top && libExports$1.isFunction(n)) return;
     if (libExports$1.isCallExpression(n) && libExports$1.isIdentifier(n.callee, { name: "eval" })) {
@@ -48003,11 +48271,11 @@ function hasDirectEval(block, cache2) {
     for (const k of libExports$1.VISITOR_KEYS[n.type] ?? []) {
       const c = n[k];
       if (Array.isArray(c)) {
-        for (const x of c) walk(x, false);
-      } else walk(c, false);
+        for (const x of c) walk2(x, false);
+      } else walk2(c, false);
     }
   };
-  walk(block, true);
+  walk2(block, true);
   cache2.set(block, r);
   return r;
 }
@@ -48246,17 +48514,17 @@ function readAt(n, sub) {
 }
 function readsIn(n, sub) {
   const out = [];
-  const walk = (x) => {
+  const walk2 = (x) => {
     if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
     const r = readAt(x, sub);
     if (r) out.push(r);
     for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
       const v = x[k];
-      if (Array.isArray(v)) v.forEach(walk);
-      else walk(v);
+      if (Array.isArray(v)) v.forEach(walk2);
+      else walk2(v);
     }
   };
-  walk(n);
+  walk2(n);
   return out;
 }
 function pcUpdated(loop, pcKey, read) {
@@ -48264,7 +48532,7 @@ function pcUpdated(loop, pcKey, read) {
   if (libExports$1.isMemberExpression(idx) && libExports$1.isUpdateExpression(idx.property)) return true;
   if (libExports$1.isCallExpression(idx) && libExports$1.isUpdateExpression(idx.arguments[0])) return true;
   let found = false;
-  const walk = (x) => {
+  const walk2 = (x) => {
     if (found || !x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
     if (libExports$1.isUpdateExpression(x) && keyOf(x.argument) === pcKey) {
       found = true;
@@ -48276,11 +48544,11 @@ function pcUpdated(loop, pcKey, read) {
     }
     for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
       const v = x[k];
-      if (Array.isArray(v)) v.forEach(walk);
-      else walk(v);
+      if (Array.isArray(v)) v.forEach(walk2);
+      else walk2(v);
     }
   };
-  walk(loop);
+  walk2(loop);
   return found;
 }
 function definitionBefore(stmt, name) {
@@ -48307,16 +48575,16 @@ function resolveFetch(value, stmt, loop, depth = 0) {
   if (direct) return { read: direct, fetchStmt: stmt, opcode: neutral(value) };
   if (depth >= 3) return null;
   const names = /* @__PURE__ */ new Set();
-  const walk = (x, parent, key) => {
+  const walk2 = (x, parent, key) => {
     if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
     if (libExports$1.isIdentifier(x) && !(libExports$1.isMemberExpression(parent) && key === "property" && !parent.computed)) names.add(x.name);
     for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
       const v = x[k];
-      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k));
-      else walk(v, x, k);
+      if (Array.isArray(v)) v.forEach((e) => walk2(e, x, k));
+      else walk2(v, x, k);
     }
   };
-  walk(value, null, "");
+  walk2(value, null, "");
   for (const name of names) {
     const def = definitionBefore(stmt, name);
     if (!def) continue;
@@ -48368,15 +48636,15 @@ function ifTreeHandlers(root, v) {
   };
   const exactLabels = (lo, hi, excl) => {
     const res = [];
-    const span = (a, b) => {
+    const span2 = (a, b) => {
       if (a <= b) res.push(a === b ? a : a + "–" + b);
     };
     let from = lo;
     for (const x of [...new Set(excl)].filter((y) => y >= lo && y <= hi).sort((y, z) => y - z)) {
-      span(from, x - 1);
+      span2(from, x - 1);
       from = x + 1;
     }
-    if (Number.isFinite(hi)) span(from, hi);
+    if (Number.isFinite(hi)) span2(from, hi);
     else res.push(from);
     return res;
   };
@@ -48460,18 +48728,18 @@ function tableHandlers(call, stateBase) {
 }
 const STACK_METHODS = /* @__PURE__ */ new Set(["push", "pop", "splice", "shift", "unshift"]);
 function eachNode(h, fn) {
-  const walk = (x, parent, key, anc) => {
+  const walk2 = (x, parent, key, anc) => {
     if (!x || typeof x.type !== "string") return;
     fn(x, parent, key, anc);
     if (libExports$1.isFunction(x)) return;
     const next = [...anc, x];
     for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
       const v = x[k];
-      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k, next));
-      else walk(v, x, k, next);
+      if (Array.isArray(v)) v.forEach((e) => walk2(e, x, k, next));
+      else walk2(v, x, k, next);
     }
   };
-  for (const s of h.stmts) walk(s.node, null, "", []);
+  for (const s of h.stmts) walk2(s.node, null, "", []);
 }
 const DUAL_STREAM_MIN_HANDLERS = 64;
 const DUAL_STREAM_MIN_JUMP_BRANCHES = 2;
@@ -48565,17 +48833,17 @@ function helperReads(h, level, accept) {
     let reads = cache2.get(ret);
     if (!reads) {
       const got = [];
-      const walk = (x, parent, key) => {
+      const walk2 = (x, parent, key) => {
         if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
         const r = readAt(x);
         if (r && !isWriteTarget(parent, key)) got.push(r);
         for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
           const v = x[k];
-          if (Array.isArray(v)) v.forEach((e) => walk(e, x, k));
-          else walk(v, x, k);
+          if (Array.isArray(v)) v.forEach((e) => walk2(e, x, k));
+          else walk2(v, x, k);
         }
       };
-      walk(ret, null, "");
+      walk2(ret, null, "");
       cache2.set(ret, reads = got);
     }
     if (reads.length) out.push({ name: c.callee.name, reads, call: c });
@@ -48611,7 +48879,7 @@ function factsOf(h, programKey, pcKey, sub, level) {
   const dataTemps = /* @__PURE__ */ new Set();
   const fromData = (v) => {
     let hit = false;
-    const walk = (y) => {
+    const walk2 = (y) => {
       if (hit || !y || typeof y.type !== "string" || libExports$1.isFunction(y)) return;
       const r = readAt(y, sub);
       if (r && r.programKey !== programKey && advances(r) || getterCalls.has(y) || libExports$1.isIdentifier(y) && dataTemps.has(y.name)) {
@@ -48620,11 +48888,11 @@ function factsOf(h, programKey, pcKey, sub, level) {
       }
       for (const k of libExports$1.VISITOR_KEYS[y.type] ?? []) {
         const c = y[k];
-        if (Array.isArray(c)) c.forEach(walk);
-        else walk(c);
+        if (Array.isArray(c)) c.forEach(walk2);
+        else walk2(c);
       }
     };
-    walk(v);
+    walk2(v);
     return hit;
   };
   if (level) {
@@ -48695,7 +48963,7 @@ function classify(h, ctx) {
   const temps = /* @__PURE__ */ new Set();
   const fromStack = (x) => {
     let hit = false;
-    const walk = (y) => {
+    const walk2 = (y) => {
       if (hit || !y || typeof y.type !== "string" || libExports$1.isFunction(y)) return;
       if (isStackExpr(y) || isRegRead(y) || libExports$1.isIdentifier(y) && temps.has(y.name)) {
         hit = true;
@@ -48703,11 +48971,11 @@ function classify(h, ctx) {
       }
       for (const k of libExports$1.VISITOR_KEYS[y.type] ?? []) {
         const v = y[k];
-        if (Array.isArray(v)) v.forEach(walk);
-        else walk(v);
+        if (Array.isArray(v)) v.forEach(walk2);
+        else walk2(v);
       }
     };
-    walk(x);
+    walk2(x);
     return hit;
   };
   for (let round = 0; round < 2; round++) {
@@ -48721,7 +48989,7 @@ function classify(h, ctx) {
   const hasGetterCall = (y) => {
     if (!ctx.getters.size) return false;
     let hit = false;
-    const walk = (z) => {
+    const walk2 = (z) => {
       if (hit || !z || typeof z.type !== "string" || libExports$1.isFunction(z)) return;
       if (isGetterCall(z)) {
         hit = true;
@@ -48729,11 +48997,11 @@ function classify(h, ctx) {
       }
       for (const k of libExports$1.VISITOR_KEYS[z.type] ?? []) {
         const v = z[k];
-        if (Array.isArray(v)) v.forEach(walk);
-        else walk(v);
+        if (Array.isArray(v)) v.forEach(walk2);
+        else walk2(v);
       }
     };
-    walk(y);
+    walk2(y);
     return hit;
   };
   let operandRead = false;
@@ -48979,9 +49247,10 @@ function looksLikeFlatteningOrder(read, at) {
   if (libExports$1.isArrayExpression(init) && init.elements.length > 0 && init.elements.every((e) => libExports$1.isStringLiteral(e))) return true;
   return false;
 }
+const countedLoop = (n) => n.type === "WhileStatement" || n.type === "ForStatement" || n.type === "DoWhileStatement";
 function mightHaveInterpreter(ast) {
   const tables = /* @__PURE__ */ new Set();
-  libExports$1.traverseFast(ast, (n) => {
+  walk(ast, (n) => {
     if (!libExports$1.isVariableDeclarator(n) || !libExports$1.isIdentifier(n.id)) return;
     const init = n.init;
     const fns = libExports$1.isArrayExpression(init) ? init.elements.filter((e) => libExports$1.isFunction(e) || libExports$1.isIdentifier(e)).length : libExports$1.isObjectExpression(init) ? init.properties.filter((p) => libExports$1.isObjectMethod(p) || libExports$1.isObjectProperty(p) && (libExports$1.isFunction(p.value) || libExports$1.isIdentifier(p.value))).length : 0;
@@ -49003,7 +49272,7 @@ function mightHaveInterpreter(ast) {
   const opcodeLike = (k) => libExports$1.isIdentifier(k) || libExports$1.isMemberExpression(k) && k.computed || libExports$1.isBinaryExpression(k) || libExports$1.isCallExpression(k) && libExports$1.isMemberExpression(k.callee) && libExports$1.isIdentifier(k.callee.property) && /^(charCodeAt|codePointAt)$/.test(k.callee.property.name);
   const callsTable = (s) => {
     let hit = false;
-    const walk = (x) => {
+    const walk2 = (x) => {
       if (hit || !x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
       if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && x.callee.computed && libExports$1.isIdentifier(x.callee.object) && tables.has(x.callee.object.name) && opcodeLike(x.callee.property)) {
         hit = true;
@@ -49011,41 +49280,31 @@ function mightHaveInterpreter(ast) {
       }
       for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
         const v = x[k];
-        if (Array.isArray(v)) v.forEach(walk);
-        else walk(v);
+        if (Array.isArray(v)) v.forEach(walk2);
+        else walk2(v);
       }
     };
-    walk(s);
+    walk2(s);
     return hit;
   };
-  let found = false;
-  libExports$1.traverseFast(ast, (n) => {
-    if (found || !libExports$1.isLoop(n) || libExports$1.isForInStatement(n) || libExports$1.isForOfStatement(n)) return;
+  return someNode(ast, (n) => {
+    if (!countedLoop(n)) return false;
     for (const s of tops(n.body, [])) {
-      if (libExports$1.isSwitchStatement(s) && s.cases.length >= 10 && !libExports$1.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => libExports$1.isNumericLiteral(c.test) || libExports$1.isUnaryExpression(c.test)).length * 2 > s.cases.length) {
-        found = true;
-        return;
-      }
+      if (libExports$1.isSwitchStatement(s) && s.cases.length >= 10 && !libExports$1.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => libExports$1.isNumericLiteral(c.test) || libExports$1.isUnaryExpression(c.test)).length * 2 > s.cases.length) return true;
       if (libExports$1.isIfStatement(s)) {
         const v = cmpVar(s);
-        if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) {
-          found = true;
-          return;
-        }
+        if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) return true;
       }
-      if (tables.size && callsTable(s)) {
-        found = true;
-        return;
-      }
+      if (tables.size && callsTable(s)) return true;
     }
+    return false;
   });
-  return found;
 }
 function detectInterpreters(ast) {
   const out = [];
   if (!mightHaveInterpreter(ast)) return out;
   const seenFetch = /* @__PURE__ */ new Set();
-  traverse(ast, {
+  traverseWhere(ast, countedLoop, {
     Loop(lp) {
       if (lp.isForInStatement() || lp.isForOfStatement()) return;
       const loop = lp.node;
@@ -49065,7 +49324,7 @@ function detectInterpreters(ast) {
           if (v && (nested(s.node.consequent) || nested(s.node.alternate))) cands.push({ kind: "if-tree", value: v, stmt: s, build: () => ifTreeHandlers(s, v.name) });
         }
         let tableHit = false;
-        const walk = (x) => {
+        const walk2 = (x) => {
           if (tableHit || !x || typeof x.type !== "string" || libExports$1.isFunction(x) || libExports$1.isLoop(x) && x !== s.node) return;
           if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && x.callee.computed && libExports$1.isIdentifier(x.callee.object)) {
             const b = lp.scope.getBinding(x.callee.object.name);
@@ -49075,11 +49334,11 @@ function detectInterpreters(ast) {
           }
           for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
             const v = x[k];
-            if (Array.isArray(v)) v.forEach(walk);
-            else walk(v);
+            if (Array.isArray(v)) v.forEach(walk2);
+            else walk2(v);
           }
         };
-        walk(s.node);
+        walk2(s.node);
         if (tableHit) s.traverse({
           Function(p) {
             p.skip();
@@ -49513,7 +49772,7 @@ function vmReturnChain(ast, fnStart, vms = detectInterpreters(ast)) {
     return defs && defs.length === 1 ? defs : [];
   };
   const seen2 = /* @__PURE__ */ new Set();
-  const walk = (f, path2) => {
+  const walk2 = (f, path2) => {
     if (seen2.has(f.node)) return null;
     seen2.add(f.node);
     const steps = [...path2, { name: fnNameOf(f) ?? methodNameOf(f) ?? "(匿名函数)", start: f.node.start ?? 0, end: f.node.end ?? 0 }];
@@ -49521,12 +49780,12 @@ function vmReturnChain(ast, fnStart, vms = detectInterpreters(ast)) {
     if (vm) return { steps, vm };
     if (steps.length > 4) return null;
     for (const c of returnedCalls(f)) for (const g of targetsOf(c, f)) {
-      const r = walk(g, steps);
+      const r = walk2(g, steps);
       if (r) return r;
     }
     return null;
   };
-  return walk(from, []);
+  return walk2(from, []);
 }
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
@@ -49598,6 +49857,226 @@ function generateCodeWithLineOrigins(ast, input, options2 = {}) {
   }
   return { code, lineOrigins, positions: positions.slice(0, n) };
 }
+const KEYWORDS = /* @__PURE__ */ new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "extends",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "return",
+  "super",
+  "switch",
+  "throw",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "let",
+  "static",
+  "async",
+  "await",
+  "of",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "this",
+  "get",
+  "set"
+]);
+const REGEX_AFTER_KEYWORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const span = (cls, text2) => text2 ? '<span class="' + cls + '">' + esc(text2) + "</span>" : "";
+const isIdStart = (c) => /[A-Za-z_$\u0080-￿]/.test(c);
+const isIdPart = (c) => /[A-Za-z0-9_$\u0080-￿]/.test(c);
+const LONG_STRING = 80;
+const HIGHLIGHT_START = { mode: "code", prevEndsExpr: false, prevWasDot: false };
+const CODE_CHUNK_ROWS = 200;
+const HIGHLIGHT_MAX_LINES = 2e4;
+const MODES = ["code", "block-comment", "template", "string-dq", "string-sq"];
+const packState = (s) => MODES.indexOf(s.mode) * 4 + (s.prevEndsExpr ? 2 : 0) + (s.prevWasDot ? 1 : 0);
+const unpackState = (n) => ({ mode: MODES[n >> 2] ?? "code", prevEndsExpr: (n & 2) !== 0, prevWasDot: (n & 1) !== 0 });
+function chunkStates(code) {
+  const lines = code.split("\n");
+  if (lines.length <= HIGHLIGHT_MAX_LINES) return void 0;
+  const out = new Uint8Array(Math.ceil(lines.length / CODE_CHUNK_ROWS));
+  let state = HIGHLIGHT_START;
+  for (let c = 0; c < out.length; c++) {
+    out[c] = packState(state);
+    state = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state).state;
+  }
+  return out;
+}
+function highlightLines(lines) {
+  return highlightLinesFrom(lines, HIGHLIGHT_START).html;
+}
+function highlightLinesFrom(lines, start) {
+  const out = [];
+  let mode = start.mode;
+  let prevEndsExpr = start.prevEndsExpr;
+  let prevWasDot = start.prevWasDot;
+  for (const line of lines) {
+    let html = "";
+    let i = 0;
+    let strFrom = -1;
+    const n = line.length;
+    while (i < n) {
+      if (mode === "block-comment") {
+        const end = line.indexOf("*/", i);
+        const stop = end < 0 ? n : end + 2;
+        html += span("tk-com", line.slice(i, stop));
+        i = stop;
+        if (end >= 0) mode = "code";
+        continue;
+      }
+      if (mode === "template" || mode === "string-dq" || mode === "string-sq") {
+        const q = mode === "template" ? "`" : mode === "string-dq" ? '"' : "'";
+        let j = i;
+        let closed = false;
+        while (j < n) {
+          const c2 = line[j];
+          if (c2 === "\\") {
+            j += 2;
+            continue;
+          }
+          if (c2 === q) {
+            j++;
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        const tok = line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n));
+        if (closed && strFrom >= 0 && mode !== "template" && tok.length > LONG_STRING) html += '<span class="tk-str tk-long" title="太长的字符串已收起（' + (tok.length - 2) + ' 个字符），点一下展开；复制时是完整的值">' + esc(tok.slice(0, -1)) + "</span>" + span("tk-str", tok.slice(-1));
+        else html += span("tk-str", tok);
+        strFrom = -1;
+        i = Math.min(j, n);
+        if (closed) {
+          mode = "code";
+          prevEndsExpr = true;
+          prevWasDot = false;
+        } else if (mode !== "template" && !line.endsWith("\\")) mode = "code";
+        continue;
+      }
+      const c = line[i];
+      if (c === " " || c === "	" || c === "\r") {
+        let j = i + 1;
+        while (j < n && (line[j] === " " || line[j] === "	" || line[j] === "\r")) j++;
+        html += esc(line.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "/") {
+        html += span("tk-com", line.slice(i));
+        i = n;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "*") {
+        mode = "block-comment";
+        html += span("tk-com", "/*");
+        i += 2;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") {
+        mode = c === "`" ? "template" : c === '"' ? "string-dq" : "string-sq";
+        strFrom = i;
+        i++;
+        continue;
+      }
+      if (c === "/" && !prevEndsExpr) {
+        let j = i + 1;
+        let inClass = false;
+        let ok = false;
+        while (j < n) {
+          const d = line[j];
+          if (d === "\\") {
+            j += 2;
+            continue;
+          }
+          if (d === "[") inClass = true;
+          else if (d === "]") inClass = false;
+          else if (d === "/" && !inClass) {
+            ok = true;
+            j++;
+            break;
+          }
+          j++;
+        }
+        if (ok) {
+          while (j < n && /[a-z]/i.test(line[j])) j++;
+          html += span("tk-re", line.slice(i, j));
+          i = j;
+          prevEndsExpr = true;
+          prevWasDot = false;
+          continue;
+        }
+      }
+      if (/[0-9]/.test(c) || c === "." && /[0-9]/.test(line[i + 1] ?? "")) {
+        const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*)?\.?[0-9_]*(?:[eE][+-]?[0-9_]+)?)n?/.exec(line.slice(i));
+        const len = m && m[0].length > 0 ? m[0].length : 1;
+        html += span("tk-num", line.slice(i, i + len));
+        i += len;
+        prevEndsExpr = true;
+        prevWasDot = false;
+        continue;
+      }
+      if (isIdStart(c)) {
+        let j = i + 1;
+        while (j < n && isIdPart(line[j])) j++;
+        const word = line.slice(i, j);
+        let k = j;
+        while (k < n && (line[k] === " " || line[k] === "	")) k++;
+        const callNext = line[k] === "(";
+        let cls = "";
+        if (prevWasDot) cls = callNext ? "tk-fn" : "tk-prop";
+        else if (KEYWORDS.has(word)) cls = "tk-kw";
+        else if (callNext) cls = "tk-fn";
+        html += cls ? span(cls, word) : esc(word);
+        i = j;
+        prevEndsExpr = !(KEYWORDS.has(word) && !prevWasDot && REGEX_AFTER_KEYWORD.has(word));
+        prevWasDot = false;
+        continue;
+      }
+      html += esc(c);
+      if (c === ".") {
+        prevWasDot = true;
+        prevEndsExpr = false;
+      } else {
+        prevWasDot = false;
+        prevEndsExpr = c === ")" || c === "]" || c === "}";
+      }
+      i++;
+    }
+    if (strFrom >= 0) {
+      html += span("tk-str", line.slice(strFrom));
+      strFrom = -1;
+    }
+    if (mode === "string-dq" || mode === "string-sq") {
+      if (!line.endsWith("\\")) mode = "code";
+    }
+    out.push(html);
+  }
+  return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
+}
 const OBSERVED_MIN_PAUSES = 1;
 function recordFieldObservations(acc, pause, values) {
   for (const v of values) {
@@ -49636,88 +50115,107 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  wrapperInnerCallOf as $,
-  addLineNote as A,
-  detectCryptoConstants as B,
-  findingNote as C,
-  interpreterNote as D,
-  handlerNote as E,
-  handlerKindText as F,
-  kindCounts as G,
-  hashCandidates as H,
-  generateCodeWithLineOrigins as I,
-  moveNotesToLineEndMapped as J,
-  sha256 as K,
-  replacementOf as L,
-  findFunctionPathsByEntry as M,
-  analyzeFunctionFeatures as N,
-  helperReportFor as O,
-  resolveCalleeIdentity as P,
-  resolveWrappedCall as Q,
-  argsCallee as R,
+  hasConstMemberArgs as $,
+  attachEvalAnnotations as A,
+  writtenGlobals as B,
+  readsFreeGlobal as C,
+  detectInterpreters as D,
+  applySemanticNames as E,
+  fieldValueText as F,
+  addLineNote as G,
+  detectCryptoConstants as H,
+  findingNote as I,
+  interpreterNote as J,
+  handlerNote as K,
+  handlerKindText as L,
+  kindCounts as M,
+  hashCandidates as N,
+  generateCodeWithLineOrigins as O,
+  moveNotesToLineEndMapped as P,
+  chunkStates as Q,
+  sha256 as R,
   STANDARD_VECTORS as S,
-  hasConstMemberArgs as T,
-  callArgValues as U,
-  checkArgValues as V,
-  checkArg as W,
-  functionOfBinding as X,
-  MAX_HELPER_DEPTH as Y,
-  resolveFunctionName as Z,
+  replacementOf as T,
+  findFunctionPathsByEntry as U,
+  analyzeFunctionFeatures as V,
+  helperReportFor as W,
+  resolveCalleeIdentity as X,
+  resolveWrappedCall as Y,
+  argsCallee as Z,
   _traverse as _,
   analyzeCallDeterminism as a,
-  isSelfReplacementOf as a0,
-  applyPrivateCache as a1,
-  cacheShapeRecipe as a2,
-  arrayTables as a3,
-  tableElementText as a4,
-  globalIdiomRefs as a5,
-  GLOBAL_IDIOM_NAMES as a6,
-  libExports$3 as a7,
-  guessByShape as a8,
-  publishedNames as a9,
-  standardVectorMatch as aa,
-  freeGlobalReads as ab,
-  globalValuesExpression as ac,
-  parseGlobalValues as ad,
-  resolvePauseBindings as ae,
-  informative as af,
-  structuralNamesAt as ag,
-  listEvalDecoderCalls as ah,
-  pausedFunctionRange as ai,
-  VM_KIND_TEXT as aj,
-  fnName as ak,
-  extractWireFields as al,
-  vmReturnChain as am,
-  requestLabel as an,
-  matchPauseValues as ao,
-  lineStartOffsets as ap,
-  validateCaptures as aq,
-  planSemanticNames as ar,
-  observedConstantFields as as,
-  recordFieldObservations as at,
-  generateCode as b,
-  computeScriptHash as c,
-  getScriptAst as d,
-  replacementParentProblem as e,
-  findCallPathsAt as f,
+  callArgValues as a0,
+  checkArgValues as a1,
+  checkArg as a2,
+  functionOfBinding as a3,
+  MAX_HELPER_DEPTH as a4,
+  resolveFunctionName as a5,
+  wrapperInnerCallOf as a6,
+  isSelfReplacementOf as a7,
+  applyPrivateCache as a8,
+  cacheShapeRecipe as a9,
+  requestLabel as aA,
+  matchPauseValues as aB,
+  lineStartOffsets as aC,
+  validateCaptures as aD,
+  HIGHLIGHT_MAX_LINES as aE,
+  CODE_CHUNK_ROWS as aF,
+  highlightLines as aG,
+  planSemanticNames as aH,
+  highlightLinesFrom as aI,
+  unpackState as aJ,
+  observedConstantFields as aK,
+  HIGHLIGHT_START as aL,
+  recordFieldObservations as aM,
+  arrayTables as aa,
+  tableElementText as ab,
+  globalIdiomRefs as ac,
+  GLOBAL_IDIOM_NAMES as ad,
+  libExports$3 as ae,
+  guessByShape as af,
+  publishedNames as ag,
+  walkUp as ah,
+  standardVectorMatch as ai,
+  freeGlobalReads as aj,
+  globalValuesExpression as ak,
+  parseGlobalValues as al,
+  resolvePauseBindings as am,
+  informative as an,
+  structuralNamesAt as ao,
+  listEvalDecoderCalls as ap,
+  pausedFunctionRange as aq,
+  VM_KIND_TEXT as ar,
+  fnName as as,
+  extractWireFields as at,
+  lightPathsTo as au,
+  NeedScope as av,
+  traverseLight as aw,
+  LightPath as ax,
+  boundInside as ay,
+  vmReturnChain as az,
+  traverseWhere as b,
+  generateCode as c,
+  computeScriptHash as d,
+  getScriptAst as e,
+  freshScopes as f,
   generate$1 as g,
-  literalTextOf as h,
+  findCallPathsAt as h,
   isStaticValue as i,
-  libExports as j,
-  arrayTableReads as k,
+  replacementParentProblem as j,
+  literalTextOf as k,
   libExports$1 as l,
-  itemMayYield as m,
-  memberName$1 as n,
-  isDirectEvalCall as o,
+  libExports as m,
+  reflectiveIn as n,
+  arrayTableReads as o,
   parseCode as p,
-  evalStringInfo as q,
+  itemMayYield as q,
   rec as r,
-  annotateEvalStrings as s,
+  someNode as s,
   traverse as t,
-  attachEvalAnnotations as u,
-  readsFreeGlobal as v,
-  writtenGlobals as w,
-  detectInterpreters as x,
-  applySemanticNames as y,
-  fieldValueText as z
+  memberName$1 as u,
+  isDirectEvalCall as v,
+  walk as w,
+  evalStringInfo as x,
+  trackScopes as y,
+  annotateEvalStrings as z
 };

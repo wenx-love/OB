@@ -6596,12 +6596,12 @@ function requireLib$4() {
             continue;
           }
           ++this.state.pos;
-          const esc = this.readCodePoint(true);
-          if (esc !== null) {
-            if (!identifierCheck(esc)) {
+          const esc2 = this.readCodePoint(true);
+          if (esc2 !== null) {
+            if (!identifierCheck(esc2)) {
               this.raise(Errors.EscapedCharNotAnIdentifier, escStart);
             }
-            word += String.fromCodePoint(esc);
+            word += String.fromCodePoint(esc2);
           }
           chunkStart = this.state.pos;
         } else {
@@ -36134,6 +36134,222 @@ function generateCodeWithLineOrigins(ast, input, options = {}) {
   }
   return { code, lineOrigins, positions: positions.slice(0, n) };
 }
+const KEYWORDS = /* @__PURE__ */ new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "extends",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "return",
+  "super",
+  "switch",
+  "throw",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "let",
+  "static",
+  "async",
+  "await",
+  "of",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "this",
+  "get",
+  "set"
+]);
+const REGEX_AFTER_KEYWORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const span = (cls, text) => text ? '<span class="' + cls + '">' + esc(text) + "</span>" : "";
+const isIdStart = (c) => /[A-Za-z_$\u0080-￿]/.test(c);
+const isIdPart = (c) => /[A-Za-z0-9_$\u0080-￿]/.test(c);
+const LONG_STRING = 80;
+const HIGHLIGHT_START = { mode: "code", prevEndsExpr: false, prevWasDot: false };
+const CODE_CHUNK_ROWS = 200;
+const HIGHLIGHT_MAX_LINES = 2e4;
+const MODES = ["code", "block-comment", "template", "string-dq", "string-sq"];
+const packState = (s) => MODES.indexOf(s.mode) * 4 + (s.prevEndsExpr ? 2 : 0) + (s.prevWasDot ? 1 : 0);
+function chunkStates(code) {
+  const lines = code.split("\n");
+  if (lines.length <= HIGHLIGHT_MAX_LINES) return void 0;
+  const out = new Uint8Array(Math.ceil(lines.length / CODE_CHUNK_ROWS));
+  let state = HIGHLIGHT_START;
+  for (let c = 0; c < out.length; c++) {
+    out[c] = packState(state);
+    state = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state).state;
+  }
+  return out;
+}
+function highlightLinesFrom(lines, start) {
+  const out = [];
+  let mode = start.mode;
+  let prevEndsExpr = start.prevEndsExpr;
+  let prevWasDot = start.prevWasDot;
+  for (const line of lines) {
+    let html = "";
+    let i = 0;
+    let strFrom = -1;
+    const n = line.length;
+    while (i < n) {
+      if (mode === "block-comment") {
+        const end = line.indexOf("*/", i);
+        const stop = end < 0 ? n : end + 2;
+        html += span("tk-com", line.slice(i, stop));
+        i = stop;
+        if (end >= 0) mode = "code";
+        continue;
+      }
+      if (mode === "template" || mode === "string-dq" || mode === "string-sq") {
+        const q = mode === "template" ? "`" : mode === "string-dq" ? '"' : "'";
+        let j = i;
+        let closed = false;
+        while (j < n) {
+          const c2 = line[j];
+          if (c2 === "\\") {
+            j += 2;
+            continue;
+          }
+          if (c2 === q) {
+            j++;
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        const tok = line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n));
+        if (closed && strFrom >= 0 && mode !== "template" && tok.length > LONG_STRING) html += '<span class="tk-str tk-long" title="太长的字符串已收起（' + (tok.length - 2) + ' 个字符），点一下展开；复制时是完整的值">' + esc(tok.slice(0, -1)) + "</span>" + span("tk-str", tok.slice(-1));
+        else html += span("tk-str", tok);
+        strFrom = -1;
+        i = Math.min(j, n);
+        if (closed) {
+          mode = "code";
+          prevEndsExpr = true;
+          prevWasDot = false;
+        } else if (mode !== "template" && !line.endsWith("\\")) mode = "code";
+        continue;
+      }
+      const c = line[i];
+      if (c === " " || c === "	" || c === "\r") {
+        let j = i + 1;
+        while (j < n && (line[j] === " " || line[j] === "	" || line[j] === "\r")) j++;
+        html += esc(line.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "/") {
+        html += span("tk-com", line.slice(i));
+        i = n;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "*") {
+        mode = "block-comment";
+        html += span("tk-com", "/*");
+        i += 2;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") {
+        mode = c === "`" ? "template" : c === '"' ? "string-dq" : "string-sq";
+        strFrom = i;
+        i++;
+        continue;
+      }
+      if (c === "/" && !prevEndsExpr) {
+        let j = i + 1;
+        let inClass = false;
+        let ok = false;
+        while (j < n) {
+          const d = line[j];
+          if (d === "\\") {
+            j += 2;
+            continue;
+          }
+          if (d === "[") inClass = true;
+          else if (d === "]") inClass = false;
+          else if (d === "/" && !inClass) {
+            ok = true;
+            j++;
+            break;
+          }
+          j++;
+        }
+        if (ok) {
+          while (j < n && /[a-z]/i.test(line[j])) j++;
+          html += span("tk-re", line.slice(i, j));
+          i = j;
+          prevEndsExpr = true;
+          prevWasDot = false;
+          continue;
+        }
+      }
+      if (/[0-9]/.test(c) || c === "." && /[0-9]/.test(line[i + 1] ?? "")) {
+        const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*)?\.?[0-9_]*(?:[eE][+-]?[0-9_]+)?)n?/.exec(line.slice(i));
+        const len = m && m[0].length > 0 ? m[0].length : 1;
+        html += span("tk-num", line.slice(i, i + len));
+        i += len;
+        prevEndsExpr = true;
+        prevWasDot = false;
+        continue;
+      }
+      if (isIdStart(c)) {
+        let j = i + 1;
+        while (j < n && isIdPart(line[j])) j++;
+        const word = line.slice(i, j);
+        let k = j;
+        while (k < n && (line[k] === " " || line[k] === "	")) k++;
+        const callNext = line[k] === "(";
+        let cls = "";
+        if (prevWasDot) cls = callNext ? "tk-fn" : "tk-prop";
+        else if (KEYWORDS.has(word)) cls = "tk-kw";
+        else if (callNext) cls = "tk-fn";
+        html += cls ? span(cls, word) : esc(word);
+        i = j;
+        prevEndsExpr = !(KEYWORDS.has(word) && !prevWasDot && REGEX_AFTER_KEYWORD.has(word));
+        prevWasDot = false;
+        continue;
+      }
+      html += esc(c);
+      if (c === ".") {
+        prevWasDot = true;
+        prevEndsExpr = false;
+      } else {
+        prevWasDot = false;
+        prevEndsExpr = c === ")" || c === "]" || c === "}";
+      }
+      i++;
+    }
+    if (strFrom >= 0) {
+      html += span("tk-str", line.slice(strFrom));
+      strFrom = -1;
+    }
+    if (mode === "string-dq" || mode === "string-sq") {
+      if (!line.endsWith("\\")) mode = "code";
+    }
+    out.push(html);
+  }
+  return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
+}
 self.onmessage = (ev) => {
   const port = ev.data?.port;
   if (!port) return;
@@ -36142,7 +36358,7 @@ self.onmessage = (ev) => {
     const code = String(e.data?.source ?? "");
     try {
       const f = generateCodeWithLineOrigins(parseCode(code), code, { indent: "    " });
-      port.postMessage({ id, ok: true, result: { code: f.code, lineOrigins: f.lineOrigins, posMap: f.positions } }, [f.positions.buffer]);
+      port.postMessage({ id, ok: true, result: { code: f.code, lineOrigins: f.lineOrigins, posMap: f.positions, hl: chunkStates(f.code) } }, [f.positions.buffer]);
     } catch (err) {
       port.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
     }

@@ -1,7 +1,11 @@
 const REC_CHANNEL = "ob-recover-rec";
 if (new URLSearchParams(location.search).get("pane") === "rec") recPane();
 else {
-  chrome.devtools.panels.create("OB-Recover", "icon16.png", "panel.html");
+  chrome.devtools.panels.create("OB-Recover", "icon16.png", "panel.html", (panel) => {
+    panel.onShown.addListener((w) => {
+      w.__obShown?.();
+    });
+  });
   chrome.devtools.panels.sources?.createSidebarPane?.("OB-Recover 记录", (pane) => {
     pane.setPage("devtools.html?pane=rec");
   });

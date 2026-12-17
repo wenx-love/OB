@@ -168,7 +168,7 @@
               <button id='btn-refresh-discovery' class='btn btn-sm'>刷新</button>
             </div>
             <div id='decoder-list' class='decoder-list'>
-              <div class='empty-state'>点「连接」后自动发现解码函数...</div>
+              <div class='empty-state'>连接后自动发现解码函数...</div>
             </div>
           </section>
 
@@ -210,7 +210,7 @@
                   <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
                   <button id='btn-req-collapse' class='icon-btn' title='收起请求列表'>«</button>
                 </div>
-                <div id='req-list' class='req-list'><div class='empty-state'>点「连接」后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
+                <div id='req-list' class='req-list'><div class='empty-state'>连接后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
               </div>
               <!-- 2026-12-05 用户：请求列表像文件列表那样可以收起来。收起后只留这一条窄栏，点它展开 -->
               <button id='req-list-rail' class='req-list-rail' title='展开请求列表' hidden><span class='req-rail-arrow'>»</span><span class='req-rail-label'>请求</span><span class='req-rail-count' id='req-rail-count'></span></button>
@@ -343,7 +343,7 @@
     </div>
   </div>
 
-  <!-- 先执行的小脚本：主脚本（连同语法分析库 2.3 MB）执行完之前点的「连接」由它记下（见 panel-early.ts） -->
+  <!-- 先执行的小脚本：主脚本（连同语法分析库 2.3 MB）执行完之前先显示「连接中...」（见 panel-early.ts） -->
   <script type='module' src='panel-early.js'></script>
   <script type='module' src='panel.js'></script>
 </body>

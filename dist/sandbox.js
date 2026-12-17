@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as memberName, o as isDirectEvalCall, q as evalStringInfo, s as annotateEvalStrings, u as attachEvalAnnotations, w as writtenGlobals, v as readsFreeGlobal, x as detectInterpreters, y as applySemanticNames, z as fieldValueText, A as addLineNote, B as detectCryptoConstants, C as findingNote, D as interpreterNote, E as handlerNote, F as handlerKindText, G as kindCounts, H as hashCandidates, S as STANDARD_VECTORS, I as generateCodeWithLineOrigins, J as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BwraXXOv.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, f as freshScopes, b as traverseWhere, p as parseCode, c as generateCode, d as computeScriptHash, e as getScriptAst, h as findCallPathsAt, j as replacementParentProblem, k as literalTextOf, m as libExports$1, w as walk$1, n as reflectiveIn, o as arrayTableReads, s as someNode, q as itemMayYield, u as memberName, v as isDirectEvalCall, x as evalStringInfo, y as trackScopes, z as annotateEvalStrings, A as attachEvalAnnotations, B as writtenGlobals, C as readsFreeGlobal, D as detectInterpreters, E as applySemanticNames, F as fieldValueText, G as addLineNote, H as detectCryptoConstants, I as findingNote, J as interpreterNote, K as handlerNote, L as handlerKindText, M as kindCounts, N as hashCandidates, S as STANDARD_VECTORS, O as generateCodeWithLineOrigins, P as moveNotesToLineEndMapped, Q as chunkStates } from "./chunks/__vite-browser-external-Dyow0xiy.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -1060,8 +1060,15 @@ function apply(plan) {
   }
   return record2;
 }
+function dispatchOf(loop) {
+  if (!libExports.isBlockStatement(loop.body)) return null;
+  const sw = loop.body.body.find((s) => libExports.isSwitchStatement(s));
+  const disc = sw?.discriminant;
+  if (!sw || !libExports.isMemberExpression(disc) || !disc.computed || !libExports.isIdentifier(disc.object) || !libExports.isUpdateExpression(disc.property)) return null;
+  return { sw, disc };
+}
 function unflattenFixedDispatchers(ast) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
   const applied = [];
   const rejected = [];
   const seen = /* @__PURE__ */ new WeakSet();
@@ -1069,19 +1076,16 @@ function unflattenFixedDispatchers(ast) {
     const loop = path.node;
     if (seen.has(loop)) return;
     seen.add(loop);
-    if (!libExports.isBlockStatement(loop.body)) return;
-    const sw = loop.body.body.find((s) => libExports.isSwitchStatement(s));
-    if (!sw) return;
-    const disc = sw.discriminant;
-    if (!libExports.isMemberExpression(disc) || !disc.computed || !libExports.isIdentifier(disc.object) || !libExports.isUpdateExpression(disc.property)) return;
+    const d = dispatchOf(loop);
+    if (!d) return;
     try {
-      applied.push(apply(analyse(path, sw, disc)));
+      applied.push(apply(analyse(path, d.sw, d.disc)));
     } catch (e) {
       if (!(e instanceof Reject$1)) throw e;
       rejected.push({ loop: range$1(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
     }
   };
-  traverse$3(ast, {
+  traverseWhere(ast, (n) => (n.type === "WhileStatement" || n.type === "ForStatement") && dispatchOf(n) !== null, {
     WhileStatement: { exit: onLoop },
     ForStatement: { exit: onLoop }
   });
@@ -1960,6 +1964,7 @@ function inertValue(n) {
   if (libExports.isLogicalExpression(n)) return inertValue(n.left) && inertValue(n.right);
   return false;
 }
+const objectInit = (n) => n.type === "VariableDeclarator" && libExports.isIdentifier(n.id) && libExports.isObjectExpression(n.init);
 function assemblyKey(a, name) {
   if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name })) return null;
   const m = a.left;
@@ -1968,7 +1973,18 @@ function assemblyKey(a, name) {
 }
 function foldObjectAssembly(ast) {
   const plans = [];
-  traverse$3(ast, {
+  const empties = /* @__PURE__ */ new Set();
+  walk$1(ast, (n) => {
+    if (n.type !== "BlockStatement") return;
+    const l = n.body;
+    for (let i = 0; i + 1 < l.length; i++) {
+      const d = l[i], next = l[i + 1];
+      if (!libExports.isVariableDeclaration(d) || !libExports.isExpressionStatement(next)) continue;
+      const x = d.declarations[d.declarations.length - 1], to = libExports.isSequenceExpression(next.expression) ? next.expression.expressions : [next.expression];
+      if (objectInit(x) && x.init.properties.length === 0 && to.every((a) => assemblyKey(a, x.id.name) !== null)) empties.add(x);
+    }
+  });
+  traverseWhere(ast, (n) => empties.has(n), {
     VariableDeclarator(dp) {
       const id = dp.node.id;
       const init = dp.node.init;
@@ -2044,15 +2060,23 @@ function foldObjectAssembly(ast) {
   return out;
 }
 function inlineReadOnlyObjects(ast) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
   const applied = [...foldObjectAssembly(ast)];
   if (applied.length) traverse$3.cache?.clear?.();
   const rejected = [];
   const proven = [];
   const candidates = [];
-  traverse$3(ast, {
+  const used = /* @__PURE__ */ new Set();
+  walk$1(ast, (n) => {
+    if (n.type === "MemberExpression" && libExports.isIdentifier(n.object)) {
+      const k = staticKey(n);
+      if (k !== null) used.add(n.object.name + "." + k);
+    }
+  });
+  const inUse = (n) => objectInit(n) && n.init.properties.some((p) => libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) ? used.has(n.id.name + "." + p.key.name) : libExports.isStringLiteral(p.key) && used.has(n.id.name + "." + p.key.value)));
+  traverseWhere(ast, inUse, {
     VariableDeclarator(p) {
-      if (libExports.isIdentifier(p.node.id) && libExports.isObjectExpression(p.node.init)) candidates.push(p);
+      if (inUse(p.node)) candidates.push(p);
     }
   });
   for (const declPath of candidates) {
@@ -2148,16 +2172,11 @@ function valueNode(v, scope) {
   return libExports.numericLiteral(v);
 }
 function hasCandidate$2(ast) {
-  let found = false;
-  libExports.traverseFast(ast.program, (n) => {
-    if (found || !libExports.isCallExpression(n) || !(libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee))) return;
-    found = n.arguments.some((a) => libExports.isArrayExpression(a) && a.elements.some(itemMayYield));
-  });
-  return found;
+  return someNode(ast.program, (n) => n.type === "CallExpression" && (libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => libExports.isArrayExpression(a) && a.elements.some(itemMayYield)));
 }
 function inlineArrayConstants(ast) {
-  if (!hasCandidate$2(ast)) return [];
-  traverse$3.cache?.clear?.();
+  if (!hasCandidate$2(ast) || reflectiveIn(ast.program)) return [];
+  freshScopes(ast);
   let program = null;
   traverse$3(ast, { Program(p) {
     program = p;
@@ -2379,7 +2398,8 @@ function apiRoleNames(ast, toOriginal) {
     }
     if (b) record2(b, fname, fact);
   };
-  traverse$3(ast, {
+  const jsencrypt = someNode(ast, (n) => n.type === "Identifier" && n.name === "JSEncrypt");
+  traverseWhere(ast, (n) => n.type === "CallExpression" && libExports.isMemberExpression(n.callee) && (jsencrypt || rootOf(n.callee)?.name === "CryptoJS"), {
     CallExpression(q) {
       const cp = pathOf(q.node.callee);
       if (!cp) return;
@@ -2477,14 +2497,13 @@ function attached$1(p) {
 }
 const isValueLiteral = (n) => libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n);
 function inlineDecodedLocals(ast, isDecoded) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
   const out = [];
   const decls = [];
-  traverse$3(ast, {
-    VariableDeclarator(p) {
-      if (libExports.isIdentifier(p.node.id) && isValueLiteral(p.node.init) && isDecoded(p.node.init)) decls.push(p);
-    }
-  });
+  const decoded = (n) => n.type === "VariableDeclarator" && libExports.isIdentifier(n.id) && isValueLiteral(n.init) && isDecoded(n.init);
+  traverseWhere(ast, decoded, { VariableDeclarator(p) {
+    if (decoded(p.node)) decls.push(p);
+  } });
   for (const p of decls) {
     const id = p.node.id;
     const init = p.node.init;
@@ -3190,19 +3209,77 @@ function argumentOf(p) {
   }
   return constantArgument(p);
 }
-function hasCandidate$1(ast) {
-  let found = false;
-  const fixed = (a) => libExports.isLiteral(a) || libExports.isUnaryExpression(a) || libExports.isBinaryExpression(a) || libExports.isAssignmentExpression(a) || libExports.isParenthesizedExpression(a);
-  libExports.traverseFast(ast.program, (n) => {
-    if (!found && libExports.isCallExpression(n) && libExports.isIdentifier(n.callee) && n.arguments.length && n.arguments.every(fixed)) found = true;
+const fixed = (a) => libExports.isLiteral(a) || libExports.isUnaryExpression(a) || libExports.isBinaryExpression(a) || libExports.isAssignmentExpression(a) || libExports.isParenthesizedExpression(a);
+const fixedCall = (n) => n.type === "CallExpression" && libExports.isIdentifier(n.callee) && n.arguments.length && n.arguments.every(fixed) ? n.callee.name : null;
+const bare$1 = (n) => libExports.isParenthesizedExpression(n) ? bare$1(n.expression) : n;
+const READS_TEXT = /* @__PURE__ */ new Set(["fromCharCode", "charAt", "charCodeAt", "codePointAt"]);
+function mayDecode(fn) {
+  const n = bare$1(fn);
+  if (!libExports.isFunction(n) || n.async || n.generator) return false;
+  let reads = false;
+  const impure = someNode(n, (x) => {
+    switch (x.type) {
+      case "ThisExpression":
+      case "Super":
+      case "AwaitExpression":
+      case "YieldExpression":
+      case "NewExpression":
+      case "TaggedTemplateExpression":
+      case "ClassExpression":
+      case "ClassDeclaration":
+      case "WithStatement":
+      case "TryStatement":
+      case "ThrowStatement":
+      case "ForInStatement":
+      case "Import":
+      case "MetaProperty":
+      case "DebuggerStatement":
+      case "ObjectMethod":
+        return true;
+      case "UnaryExpression":
+        return x.operator === "delete";
+      case "MemberExpression":
+        if (x.computed || READS_TEXT.has(x.property.name)) reads = true;
+        return false;
+      default:
+        return false;
+    }
   });
-  return found;
+  return !impure && reads;
 }
+const mayBeDecoder = (value) => {
+  const v = bare$1(value);
+  return mayDecode(libExports.isCallExpression(v) ? v.callee : v);
+};
+function candidateNames(ast) {
+  const called = /* @__PURE__ */ new Set(), out = /* @__PURE__ */ new Set();
+  walk$1(ast.program, (n) => {
+    const name = fixedCall(n);
+    if (name) called.add(name);
+  });
+  if (!called.size) return out;
+  const add = (id, value) => {
+    if (libExports.isIdentifier(id) && called.has(id.name) && !out.has(id.name) && value()) out.add(id.name);
+  };
+  walk$1(ast.program, (n) => {
+    if (n.type === "FunctionDeclaration") add(n.id, () => mayDecode(n));
+    else if (n.type === "VariableDeclarator") add(n.id, () => mayBeDecoder(n.init));
+    else if (n.type === "AssignmentExpression") add(n.left, () => mayBeDecoder(n.right));
+    else if (n.type === "CallExpression") {
+      const c = bare$1(n.callee), f = libExports.isFunction(c) ? c : libExports.isMemberExpression(c) ? bare$1(c.object) : null;
+      if (libExports.isFunction(f)) f.params.forEach((p, i) => add(p, () => mayBeDecoder(n.arguments[f === c ? i : i + 1])));
+    }
+  });
+  return out;
+}
+const hasCandidate$1 = (ast) => someNode(ast.program, (n) => fixedCall(n) !== null);
 const isCallee = (p) => (libExports.isCallExpression(p.parent) || libExports.isOptionalCallExpression(p.parent) || libExports.isNewExpression(p.parent)) && p.parent.callee === p.node || libExports.isTaggedTemplateExpression(p.parent) && p.parent.tag === p.node;
 function decodeCalls(ast, scopes, out) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
+  const names = candidateNames(ast);
+  if (!names.size) return;
   const calls = /* @__PURE__ */ new Map();
-  traverse$3(ast, {
+  traverseWhere(ast, (n) => n.type === "CallExpression" && libExports.isIdentifier(n.callee) && names.has(n.callee.name), {
     CallExpression(p) {
       const c = p.node.callee;
       if (!libExports.isIdentifier(c) || !p.node.arguments.length || isCallee(p)) return;
@@ -3444,18 +3521,13 @@ function needsValue(parent, key) {
   return libExports.isUnaryExpression(parent) && (parent.operator === "delete" || parent.operator === "typeof");
 }
 function hasCandidate(ast) {
-  let found = false;
-  libExports.traverseFast(ast.program, (n) => {
-    if (found) return;
-    for (const key of libExports.VISITOR_KEYS[n.type] ?? []) {
+  return someNode(ast.program, (n) => {
+    for (const key of libExports.VISITOR_KEYS[n.type]) {
       const child = n[key];
-      if (Array.isArray(child) ? child.some(isZeroPair) : isZeroPair(child) && !needsValue(n, key)) {
-        found = true;
-        return;
-      }
+      if (Array.isArray(child) ? child.some(isZeroPair) : isZeroPair(child) && !needsValue(n, key)) return true;
     }
+    return false;
   });
-  return found;
 }
 function insideWith(path) {
   return !!path.findParent((p) => !!p.parentPath?.isWithStatement() && p.key === "body");
@@ -3505,12 +3577,8 @@ function unwrapSafeCallees(ast) {
     const c = n && bare(n);
     return isZeroPair(c) && (libExports.isMemberExpression(bare(c.expressions[1])) || libExports.isIdentifier(bare(c.expressions[1]))) ? bare(c.expressions[1]) : null;
   };
-  let any = false;
-  libExports.traverseFast(ast.program, (n) => {
-    if (!any && libExports.isCallExpression(n) && target(n.callee)) any = true;
-  });
-  if (!any) return out;
-  traverse$3.cache?.clear?.();
+  if (!someNode(ast.program, (n) => n.type === "CallExpression" && !!target(n.callee))) return out;
+  freshScopes(ast);
   const todo = [], defs = new Definitions(), known = /* @__PURE__ */ new Map();
   traverse$3(ast, {
     CallExpression(p) {
@@ -3675,10 +3743,10 @@ function namedInStrings(ast, names, skip) {
   return hit;
 }
 function removeDeadDecoders(ast) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
   const out = [];
   const arrays = [];
-  traverse$3(ast, {
+  traverseWhere(ast, stringArray, {
     Scope(p) {
       for (const b of Object.values(p.scope.bindings)) {
         if (b.scope === p.scope && arrayHolder(b) && !arrays.includes(b)) arrays.push(b);
@@ -3752,12 +3820,13 @@ const WINDOW_PROPS = /* @__PURE__ */ new Set(["location", "name", "status", "def
 function implicitGlobalAssignments(ast) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  traverse$3(ast, {
+  const plain = (n) => n.operator === "=" && libExports.isIdentifier(n.left) && !/^on[a-z]+$/.test(n.left.name) && !WINDOW_PROPS.has(n.left.name);
+  traverseWhere(ast, (n) => n.type === "AssignmentExpression" && plain(n), {
     AssignmentExpression(p) {
       const left = p.node.left;
-      if (p.node.operator !== "=" || !libExports.isIdentifier(left)) return;
+      if (!plain(p.node) || !libExports.isIdentifier(left)) return;
       const name = left.name;
-      if (seen.has(name) || /^on[a-z]+$/.test(name) || WINDOW_PROPS.has(name) || p.scope.getBinding(name)) return;
+      if (seen.has(name) || p.scope.getBinding(name)) return;
       seen.add(name);
       out.push({ name, id: left });
     }
@@ -4198,7 +4267,8 @@ function applyReadableNames(ast, opts = {}) {
   }
 }
 function applyReadableNamesNow(ast) {
-  traverse$3.cache?.clear?.();
+  if (!someNode(ast, (n) => n.type === "Identifier" && OBF.test(n.name))) return [];
+  freshScopes(ast);
   const dynamicFns = /* @__PURE__ */ new Set();
   const evalNames = /* @__PURE__ */ new Map();
   const fnStack = [];
@@ -4567,6 +4637,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     return { loop, ...pos };
   };
   const ast = parseCode(derived);
+  const scopes = trackScopes(ast);
   const verifiedSpans = /* @__PURE__ */ new Set();
   splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ":" + (dStarts[i] + a.replaced.length)));
   const isVerifiedLiteral = (n) => typeof n.start === "number" && typeof n.end === "number" && verifiedSpans.has(n.start + ":" + n.end);
@@ -4582,6 +4653,14 @@ async function buildRestoredView(script, dry, opts = {}) {
     raws.push(raw);
     unwrapped2.push({ raw, node: a.node });
   };
+  let noted = raws.length + changes.length;
+  const stepDone = (sameNames = false) => {
+    const n = raws.length + changes.length;
+    if (n !== noted) {
+      noted = n;
+      if (!sameNames) scopes.changed();
+    }
+  };
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
@@ -4589,16 +4668,20 @@ async function buildRestoredView(script, dry, opts = {}) {
       raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
       if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
     }
+    stepDone();
     for (const a of inlineArrayConstants(ast)) {
       raws.push({ rule: "array-constant", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
     }
+    stepDone();
     if (verifiedSpans.size) {
       for (const a of inlineDecodedLocals(ast, isVerifiedLiteral)) {
         raws.push({ rule: "decoded-local", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.name, replaced: a.replaced });
       }
     }
+    stepDone();
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
+    stepDone(true);
     const objects = inlineReadOnlyObjects(ast);
     for (const a of objects.applied) {
       raws.push({ rule: a.kind, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
@@ -4610,9 +4693,12 @@ async function buildRestoredView(script, dry, opts = {}) {
       provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
     }
     for (const a of unwrapValueSequences(ast)) unwrap(a);
+    stepDone();
     radixNumbers(ast, raws);
+    stepDone(true);
     plainStrings(ast);
     constantBranches(ast, raws);
+    stepDone();
     const dispatches = unflattenFixedDispatchers(ast);
     for (const record2 of dispatches.applied) {
       const { loop, line, column } = originalLoop(record2.loop);
@@ -4643,15 +4729,18 @@ async function buildRestoredView(script, dry, opts = {}) {
       });
     }
     dispatchRejections = dispatches.rejected;
+    stepDone();
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   removeUnusedAliases(ast, raws);
+  stepDone();
   for (const d of removeDeadDecoders(ast)) {
     for (const x of d.removed) raws.push({ rule: "dead-decoder", start: x.start, end: x.end, inexact: false, derivedText: d.names.join("、"), replaced: x.text + (d.global ? "（在脚本顶层：页面上别的脚本若按名字调用它，以原文为准）" : "") });
   }
+  stepDone();
   guardDirectivePrologues(ast);
-  const orig = getScriptAst(script).ast;
+  const orig = /\beval\b\s*(?:\(|\/[/*])|\\u(?:\{0*(?:65|76|61|6c)\}|00(?:65|76|61|6c))/i.test(source) ? getScriptAst(script).ast : null;
   if (orig) {
     const notes = annotateEvalStrings(orig, own.candidates, opts.evalEvidence ?? []);
     attachEvalAnnotations(ast, notes);
@@ -4695,6 +4784,11 @@ async function buildRestoredView(script, dry, opts = {}) {
     const names = [...it.name ? [it.name] : [], ...it.facts.flatMap((x) => [...x.matchAll(/(?:字段|请求头|参数) ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]))];
     if (names.length) evidenceNamesAt.set(it.declStart, names);
   }
+  const declaredAt = (has) => (n) => {
+    if (n.type !== "Identifier" || typeof n.start !== "number") return false;
+    const o = mapStart(n.start);
+    return o.exact && has(o.offset);
+  };
   const replacedLiterals = [];
   const foldReplaced = () => {
     const recs = [];
@@ -4715,7 +4809,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     const want = /* @__PURE__ */ new Map();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
     if (want.size) {
-      traverse$3(ast, {
+      traverseWhere(ast, declaredAt((o) => want.has(o)), {
         Scope(q) {
           for (const b of Object.values(q.scope.bindings)) {
             const st = b.identifier.start;
@@ -4784,7 +4878,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     const appliedG = /* @__PURE__ */ new Map();
     if (want.size) {
       const cache = /* @__PURE__ */ new WeakMap();
-      traverse$3(ast, {
+      traverseWhere(ast, (n) => n.type === "Identifier" && want.has(n.name), {
         Identifier(p) {
           const g = want.get(p.node.name);
           if (!g || typeof p.node.start !== "number" || !readsFreeGlobal(p, cache)) return;
@@ -4825,21 +4919,24 @@ async function buildRestoredView(script, dry, opts = {}) {
     for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });
   }
   if (locSpans.length) staticMembers(ast, raws);
+  if (opts.fixedValues?.length || opts.fixedGlobals?.length) scopes.changed();
+  stepDone();
   for (const a of unwrapSafeCallees(ast)) unwrap(a);
+  stepDone();
   if (locSpans.length) for (const u of unwrapped2) u.raw.replaced = shortText(u.node);
   const fixedBindings = [];
-  traverse$3(ast, {
+  traverseWhere(ast, hasOwnScope, {
     Scope(q) {
       for (const b of Object.values(q.scope.bindings)) {
         const st = b.identifier.start;
         if (typeof st !== "number" || b.kind === "param") continue;
-        let fixed = false;
+        let fixed2 = false;
         try {
-          fixed = isFixedBinding(b);
+          fixed2 = isFixedBinding(b);
         } catch {
-          fixed = false;
+          fixed2 = false;
         }
-        if (!fixed) continue;
+        if (!fixed2) continue;
         const o = mapStart(st);
         if (!o.exact) continue;
         const src = valueSourceOf(b, sourceCache);
@@ -4848,15 +4945,13 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
   });
   const conditionTexts = {};
-  traverse$3(ast, {
-    "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
-      const n = q.node;
-      const part = libExports.isIfStatement(n) || libExports.isConditionalExpression(n) ? n.test : libExports.isLogicalExpression(n) ? n.left : libExports.isSwitchStatement(n) ? n.discriminant : n.test;
-      if (!part || n.start == null || n.end == null) return;
-      const s0 = mapStart(n.start);
-      if (!s0.exact) return;
-      conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
-    }
+  walk$1(ast, (n) => {
+    if (n.type !== "IfStatement" && n.type !== "ConditionalExpression" && n.type !== "LogicalExpression" && n.type !== "SwitchStatement" && n.type !== "SwitchCase") return;
+    const part = libExports.isIfStatement(n) || libExports.isConditionalExpression(n) ? n.test : libExports.isLogicalExpression(n) ? n.left : libExports.isSwitchStatement(n) ? n.discriminant : n.test;
+    if (!part || n.start == null || n.end == null) return;
+    const s0 = mapStart(n.start);
+    if (!s0.exact) return;
+    conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
   });
   let vmRaw = [];
   try {
@@ -4900,6 +4995,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       const o = mapStart(ds);
       return o.exact ? keysByDecl.get(o.offset) : void 0;
     } : void 0;
+    if (semanticRecords.some((r) => r.renamedTo)) scopes.changed();
     for (const r of applyReadableNames(ast, { observedKeys })) {
       const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
       if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
@@ -5010,7 +5106,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     const applied = [];
     const skipped = [];
     const notes = /* @__PURE__ */ new Map();
-    traverse$3(ast, {
+    traverseWhere(ast, declaredAt((o) => byDecl.has(o)), {
       Scope(q) {
         for (const b of Object.values(q.scope.bindings)) {
           const st = b.identifier.start;
@@ -5111,13 +5207,19 @@ async function buildRestoredView(script, dry, opts = {}) {
     const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
     changes.push({ kind: "static", rule: "implicit-global", line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });
   }
-  const nodeAt = /* @__PURE__ */ new Map();
-  libExports.traverseFast(ast, (n) => {
-    if (typeof n.start === "number" && (libExports.isNumericLiteral(n) || libExports.isUnaryExpression(n) || libExports.isArrayExpression(n) || libExports.isStringLiteral(n) || libExports.isIdentifier(n) || libExports.isMemberExpression(n)) && !nodeAt.has(n.start)) nodeAt.set(n.start, n);
-  });
+  let anchors = null;
+  const nodeAt = (at2) => {
+    if (!anchors) {
+      const m = anchors = /* @__PURE__ */ new Map();
+      walk$1(ast, (n) => {
+        if (typeof n.start === "number" && (libExports.isNumericLiteral(n) || libExports.isUnaryExpression(n) || libExports.isArrayExpression(n) || libExports.isStringLiteral(n) || libExports.isIdentifier(n) || libExports.isMemberExpression(n)) && !m.has(n.start)) m.set(n.start, n);
+      });
+    }
+    return anchors.get(at2);
+  };
   for (const f of detectCryptoConstants(ast)) {
     const text = findingNote(f);
-    const node = nodeAt.get(f.anchor);
+    const node = nodeAt(f.anchor);
     if (node) addLineNote(node, lineNotes, text);
     const o = mapStart(f.anchor);
     const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
@@ -5192,7 +5294,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     if (c.fn && !fn) continue;
     hashCands.push({ label: c.label, algo: c.algo, at: o.offset, fn, expression: c.expression });
     const v = (opts.cryptoVectors ?? []).find((x) => x.at === o.offset && x.label === c.label);
-    const node = nodeAt.get(c.at);
+    const node = nodeAt(c.at);
     if (!v || !node) continue;
     const call = c.label + '("abc")';
     const text = v.result === "standard" ? "页面里核对：" + call + " 与标准 " + c.algo + " 相同（" + STANDARD_VECTORS[c.algo].slice(0, 12) + "…），可以用标准库" : v.result === "different" ? "页面里核对：" + call + " = " + (v.got ?? "") + "，与标准 " + c.algo + " 不同——名字是 " + c.algo + "，实际改过或另有处理，不能直接用标准库" : "页面里核对 " + call + " 没做成：" + (v.reason ?? "");
@@ -5282,16 +5384,18 @@ function toLineCol(starts, offset) {
   }
   return { line: lo + 1, column: offset - starts[lo] };
 }
+const hasOwnScope = (n) => libExports.isScopable(n) || libExports.isPattern(n);
 const compactCode = (node) => generate(node, { compact: true }).code;
 function removeUnusedAliases(ast, out) {
-  traverse$3.cache?.clear?.();
+  freshScopes(ast);
   const dynamicFns = /* @__PURE__ */ new Set();
   const fnStack = [];
   const markDynamic = () => {
     for (const f of fnStack) dynamicFns.add(f);
   };
   const candidates = [];
-  traverse$3(ast, {
+  const alias = (n) => n.type === "VariableDeclarator" && n.id.type === "Identifier" && (n.init == null || n.init.type === "Identifier");
+  traverseWhere(ast, (n) => alias(n) || n.type === "WithStatement" || isDirectEvalCall(n), {
     Function: {
       enter(path) {
         fnStack.push(path.node);
@@ -5384,7 +5488,10 @@ function literalNode(value) {
   return null;
 }
 function foldLiterals(ast, out) {
-  traverse$3(ast, {
+  const empty = (n) => n.type === "ArrayExpression" && n.elements.length === 0 || n.type === "ObjectExpression" && n.properties.length === 0;
+  const foldable = (n) => n.type === "BinaryExpression" ? literalOnly(n) : n.type === "UnaryExpression" && n.operator === "!" && (empty(n.argument) || literalOnly(n.argument) || n.argument.type === "UnaryExpression" && empty(n.argument.argument));
+  const visitor = {
+    noScope: true,
     BinaryExpression(path) {
       const v = evalLiteral(path);
       if (!v.ok) return;
@@ -5407,7 +5514,8 @@ function foldLiterals(ast, out) {
       path.replaceWith(next);
       path.skip();
     }
-  });
+  };
+  traverseWhere(ast, foldable, visitor);
 }
 const VALID_IDENT = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 const RESERVED = /* @__PURE__ */ new Set([
@@ -5453,7 +5561,7 @@ const RESERVED = /* @__PURE__ */ new Set([
 function headerKeysAsStrings(ast) {
   const isHeaders = (o) => libExports.isIdentifier(o, { name: "headers" }) || libExports.isMemberExpression(o) && (!o.computed && libExports.isIdentifier(o.property, { name: "headers" }) || o.computed && libExports.isStringLiteral(o.property, { value: "headers" }));
   const callees = /* @__PURE__ */ new Set();
-  libExports.traverseFast(ast.program, (n) => {
+  walk$1(ast.program, (n) => {
     if (n.type === "CallExpression" || n.type === "NewExpression" || n.type === "OptionalCallExpression") callees.add(n.callee);
   });
   const asString = (id) => {
@@ -5463,7 +5571,7 @@ function headerKeysAsStrings(ast) {
     s.loc = id.loc;
     return s;
   };
-  libExports.traverseFast(ast.program, (n) => {
+  walk$1(ast.program, (n) => {
     if ((n.type === "MemberExpression" || n.type === "OptionalMemberExpression") && !n.computed && libExports.isIdentifier(n.property) && !callees.has(n) && isHeaders(n.object)) {
       n.property = asString(n.property);
       n.computed = true;
@@ -5477,10 +5585,12 @@ function headerKeysAsStrings(ast) {
   });
 }
 function staticMembers(ast, out) {
-  traverse$3(ast, {
+  const plain = (n) => n.computed && libExports.isStringLiteral(n.property) && VALID_IDENT.test(n.property.value) && !RESERVED.has(n.property.value);
+  traverseWhere(ast, (n) => n.type === "MemberExpression" && plain(n), {
+    noScope: true,
     MemberExpression(path) {
       const prop = path.node.property;
-      if (!path.node.computed || !libExports.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
+      if (!plain(path.node) || !libExports.isStringLiteral(prop)) return;
       const next = libExports.memberExpression(path.node.object, libExports.identifier(prop.value), false);
       record(path, "static-member", compactCode(next), out);
       path.node.computed = false;
@@ -5489,7 +5599,7 @@ function staticMembers(ast, out) {
   });
 }
 function plainStrings(ast) {
-  libExports.traverseFast(ast.program, (n) => {
+  walk$1(ast.program, (n) => {
     if (n.type !== "StringLiteral") return;
     const raw = n.extra?.raw;
     if (!raw || !/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\})/.test(raw)) return;
@@ -5498,10 +5608,14 @@ function plainStrings(ast) {
   });
 }
 function radixNumbers(ast, out) {
-  traverse$3(ast, {
+  const radix = (n) => {
+    const raw = n.extra?.raw;
+    return !!raw && /^0[xXoObB]/.test(raw);
+  };
+  traverseWhere(ast, (n) => n.type === "NumericLiteral" && radix(n), {
+    noScope: true,
     NumericLiteral(path) {
-      const raw = path.node.extra?.raw;
-      if (!raw || !/^0[xXoObB]/.test(raw)) return;
+      if (!radix(path.node)) return;
       record(path, "hex-number", String(path.node.value), out);
       delete path.node.extra;
     }
@@ -5515,7 +5629,7 @@ function guardDirectivePrologues(ast) {
     }
   };
   guard(ast.program.body);
-  libExports.traverseFast(ast.program, (n) => {
+  walk$1(ast.program, (n) => {
     if (libExports.isFunction(n) && libExports.isBlockStatement(n.body)) guard(n.body.body);
   });
 }
@@ -5542,10 +5656,11 @@ function needsValueWrap(path, kept, withPresent) {
 }
 function constantBranches(ast, out) {
   let withPresent = false;
-  libExports.traverseFast(ast.program, (n) => {
-    if (libExports.isWithStatement(n)) withPresent = true;
-  });
-  traverse$3(ast, {
+  const fixedTest = (n) => {
+    if (n.type === "WithStatement") withPresent = true;
+    return (n.type === "IfStatement" || n.type === "ConditionalExpression" || n.type === "WhileStatement") && literalOnly(n.test);
+  };
+  const visitor = {
     IfStatement(path) {
       const truth = literalTruth(path.get("test"));
       if (truth === void 0) return;
@@ -5570,7 +5685,8 @@ function constantBranches(ast, out) {
       record(path, "constant-branch", "（删除）", out);
       path.remove();
     }
-  });
+  };
+  traverseWhere(ast, fixedTest, visitor);
 }
 function buildRestoredViewFromParams(params) {
   return buildRestoredView(params.script, params.dryRunResult ?? null, {
@@ -5583,7 +5699,7 @@ function buildRestoredViewFromParams(params) {
     cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : []
   });
 }
-const formatWorkerUrl = "/assets/format.worker-YNp2eCyq.js";
+const formatWorkerUrl = "/assets/format.worker-CizyEbdF.js";
 async function sandboxEval(code) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
@@ -5691,10 +5807,10 @@ window.addEventListener("message", async (event) => {
     } else if (method === "format") {
       const ast = parseCode(params.code);
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
-      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions, hl: chunkStates(formatted.code) } });
     } else if (method === "restore-view") {
       const view = await buildRestoredViewFromParams(params);
-      port.postMessage({ result: view });
+      port.postMessage({ result: { ...view, hl: chunkStates(view.code) } });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();
       const raw = await evalInFreshFrame(String(params.code));
