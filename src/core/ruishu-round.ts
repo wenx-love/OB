@@ -107,7 +107,11 @@ export interface RoundExtras {
   addedParams?: string[];
   /** 用户点开的那个请求 */
   clicked?: ObservedRequest | null;
-  /** 点开的那一次：请求的编号、在哪次加载里发的、自己的请求体和响应体（没取到是 null）。和导出的那一段不是同一次加载的不用（「跨次禁止拼」）。值只进 round.secret.json */
+  /**
+   * 点开的那一次：请求的编号、在哪次加载里发的、自己的请求体和响应体（没取到是 null）。值只进 round.secret.json。
+   * 可以不是导出的那次加载发的：www.ouyeel.com 上搜一次会打开新的页面，点开的接口在新页面里，导出的两段是前面那次打开。
+   * 「跨次禁止拼」管的是两段的 HTML、脚本、Cookie；样例只用来认字段和编码，说明.md 里写明是另一次打开里发的
+   */
   opened?: { id: string; loaderId: string; sample: RoundSample | null } | null;
 }
 export interface RoundBundle { url: string; loaderId?: string | null; source: string; truncated?: boolean }
@@ -644,8 +648,8 @@ function cleanRequest(r: ObservedRequest): ObservedRequest {
   };
 }
 
-/** 说明.md 里接口样例的那几行：只写方法、路径、大小，没有值。clean：能不能写进 说明.md（路径里有 Cookie 原值的一段的不能）；opened：哪个路径的是导出时点开的那一次 */
-function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: string | null): string[] {
+/** 说明.md 里接口样例的那几行：只写方法、路径、大小，没有值。clean：能不能写进 说明.md（路径里有 Cookie 原值的一段的不能）；opened：导出时点开的那一次是哪个路径的，elsewhere：是在另一次打开里发的；lost：点开的那个接口一条样例都没有 */
+function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { path: string; elsewhere: boolean } | null, lost: boolean): string[] {
   const { samples, stopped, total } = pick;
   if (!samples.length) return ['没有抓到返回 JSON 的接口请求（XHR、Fetch）。'];
   const cut = samples.filter((s) => s.bodyTruncated || s.responseTruncated).length;
@@ -653,7 +657,7 @@ function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: st
   const L = ['带了 ' + samples.length + ' 条样例，在 ' + F.secret + ' 的 observedSamples 里，' + (cut ? '有 ' + cut + ' 条没存全。' : '都没有截断。'), ''];
   const lines = samples.map((s) => '- ' + s.method + ' ' + s.path + (s.contentType ? '（' + s.contentType + '）' : '') + '：'
     + (s.body !== undefined ? '请求体 ' + size(s.body) + (s.bodyTruncated ? '（超过 16 KB，截断了）' : '') : s.bodyTruncated ? '请求体没存（不是文字，或者没取到）' : '没有请求体')
-    + (s.binaryFields ? '，文件字段只记了名字和长度' : '') + '，返回 ' + s.status + '，响应体 ' + size(s.response) + (s.responseTruncated ? '（超过 1 MB，截断了）' : '') + (s.path === opened ? '，是导出时点开的那一次' : ''));
+    + (s.binaryFields ? '，文件字段只记了名字和长度' : '') + '，返回 ' + s.status + '，响应体 ' + size(s.response) + (s.responseTruncated ? '（超过 1 MB，截断了）' : '') + (s.path === opened?.path ? '，是导出时点开的那一次' + (opened.elsewhere ? '（在另一次打开里发的）' : '') : ''));
   const shown = lines.filter(clean);
   L.push(...shown);
   if (shown.length < lines.length) L.push('- 另有 ' + (lines.length - shown.length) + ' 条的地址里出现了 Cookie 原值里的一段，没有列');
@@ -661,6 +665,7 @@ function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: st
     L.push('', '只存了前 ' + stopped.front + ' 条样例' + (samples.length > stopped.front ? '，和导出时点开的那个请求的' : '')
       + '（' + (stopped.by === 'count' ? '最多 ' + SAMPLE_MAX + ' 条' : '合起来最多 4 MB') + '，这一段返回 JSON 的接口有 ' + total + ' 个）。');
   }
+  if (lost) L.push('', '导出时点开的那个请求没有样例：返回的不是 JSON，或者没取到。');
   return [...L, '', F.secret + ' 里含请求/响应原文与业务数据，别整包分享。'];
 }
 
@@ -854,10 +859,9 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value。
   // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）也只在这里。接口样例取自 observedRequests 的那一段，值也只在这里（2026-12-17）
   const part = s2.missing === null ? { loaderId: stage2?.loaderId, samples: stage2?.samples } : { loaderId: meta.loaderId, samples: own?.samples };
-  const opened = extras?.opened ?? null, here = !!opened && opened.loaderId === part.loaderId;
-  const pick = pickSamples(part.samples ?? [], clicked, here ? opened.sample : null), isOpened = here && pick.clicked === opened.id;
-  // 换成了别的一次要说：下游照样例里的值生成（搜的什么、第几页）
-  if (opened && pick.clicked !== null && !isOpened) notes.push('点开的那一次请求' + (here ? '返回的不是 JSON，或者没取到' : '不是导出的这次打开里发的') + '：接口样例里放的是同一个接口最先的那一次');
+  const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], clicked, opened?.sample), isOpened = !!opened && pick.clicked === opened.id;
+  // 不是点开的那一次要说：下游照样例里的值生成（搜的什么、第几页）
+  if (opened && pick.clicked !== null && !isOpened) notes.push('点开的那一次请求返回的不是 JSON，或者没取到：接口样例里放的是同一个接口最先的那一次');
   const secretText = JSON.stringify({
     seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })),
     ...(s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {}),
@@ -916,7 +920,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   }
   files.push(await file(F.meta, roundText), await file(F.secret, secretText, true));
   const more = left.length ? ['没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：' + [...new Set(left)].join('、')] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened ? clicked?.path ?? null : null));
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && clicked ? { path: clicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null));
   if (hasAnyFragment(readme, guard)) return { ok: false, why: F.readme + ' 里出现了 Cookie 原值里的一段（8 个字符以上），不导出' };
   files.push(await file(F.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);

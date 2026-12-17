@@ -6234,12 +6234,12 @@ async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRe
       const { page, stage2 } = rd;
       const own = page.status !== 412 && page.round?.loaderId ? riverOwn.get(page.round.loaderId) ?? null : null;
       const clicked = reqCatOf(from) === 'xhr' ? observedRequest({ method: from.method, type: from.type, url: from.url, headers: from.headers ?? [], body: from.postData ?? null }) : null;
-      // 点开的那一次后台存下了就用存的；这一轮一条样例都没有的，它也不是返回 JSON 的。别的向浏览器要，不等太久：久了导出窗口会被当成弹窗拦下来
-      const had = [...(stage2?.samples ?? []), ...(own?.samples ?? [])];
+      // 点开的那一次后台存下了就用存的（不管是哪次打开里发的）；一条样例都没有的，它也不是返回 JSON 的。别的向浏览器要，不等太久：久了导出窗口会被当成弹窗拦下来
+      const had = [...riverOwn.values(), ...roundStage2.values()].flatMap((x) => x.samples ?? []);
       const opened = !clicked || !had.length ? null : had.find((s) => s.id === from.requestId)
         ?? await Promise.race([openedSample(from).catch(() => null), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]);
       r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null, own }, [...roundBundles.values()], navigator.userAgent, stage2,
-        { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && from.loaderId ? { id: from.requestId, loaderId: from.loaderId, sample: opened } : null });
+        { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && { id: from.requestId, loaderId: from.loaderId ?? '', sample: opened } });
     }
   } catch (e) {
     r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };
