@@ -3,6 +3,9 @@ const ROUND_FILE = {
   html: "412.html",
   /** 412 的返回头，Set-Cookie 的值打了码（最早叫 seed.header） */
   header: "412.headers.txt",
+  /** 2026-12-17：不是 412 的第 1 段（第一次就返回 200，或者先返回 202、404 的瑞数页面）的响应体原样、返回头（打了码） */
+  seedHtml: "seed.html",
+  seedHeader: "seed.headers.txt",
   /** 第 2 段：接着那次加载返回的 200 的 HTML（只有文档的 HTML，不存接口的返回） */
   html2: "200.html",
   /** 第 2 段：200 的返回头，Set-Cookie 的值打了码 */
@@ -41,6 +44,9 @@ const STAGE2_MAX_BYTES = 20 * 1024 * 1024;
 const STAGE2_WINDOW_MS = 6e4;
 const STAGE2_CAP_COUNT = "第 2 段的脚本超过 " + STAGE2_MAX_SCRIPTS + " 个，没导出";
 const STAGE2_CAP_BYTES = "第 2 段的脚本合起来超过 20 MB，没导出";
+const PAGE_CAP_COUNT = "这一页的脚本超过 " + STAGE2_MAX_SCRIPTS + " 个，没导出";
+const PAGE_CAP_BYTES = "这一页的脚本合起来超过 20 MB，没导出";
+const ONE_PAGE = "这次打开直接返回 200，脚本和请求都在第 1 段里";
 const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 function exportTarget(rootName, dir) {
   return {
@@ -58,15 +64,18 @@ function credentialWarning(files) {
   return names.join("、") + " 含种子 Cookie 的原值（凭据），别随目录一起分享";
 }
 export {
+  ONE_PAGE as O,
+  PAGE_CAP_BYTES as P,
   ROUND_FILE as R,
   SCRIPT_FILE_RE as S,
-  STAGE2_WINDOW_MS as a,
-  STAGE2_MAX_SCRIPTS as b,
+  STAGE2_MAX_BYTES as a,
+  STAGE2_CAP_BYTES as b,
   credentialWarning as c,
-  STAGE2_MAX_BYTES as d,
+  STAGE2_MAX_SCRIPTS as d,
   exportTarget as e,
   STAGE2_CAP_COUNT as f,
-  STAGE2_CAP_BYTES as g,
+  PAGE_CAP_COUNT as g,
+  STAGE2_WINDOW_MS as h,
   scriptFileName as s,
   writeOrder as w
 };

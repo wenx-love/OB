@@ -1,5 +1,5 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, C as CallFinisher, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-LmJQEwOI.js";
-import { a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, d as STAGE2_MAX_BYTES, f as STAGE2_CAP_COUNT, g as STAGE2_CAP_BYTES } from "./chunks/round-target-pUrWc3xf.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, o as observedRequest, h as noHash, r as riverPage, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, j as resultExpression, k as readerExpression, C as CallFinisher, l as exportedFunctions, m as wasmBytesKey } from "./chunks/wasm-code-DvG0yA1A.js";
+import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -4811,6 +4811,392 @@ class CallRecorder {
     this.hooks.emit({ kind: "call-record-stopped", reason, total: this.seq });
   }
 }
+const CHALLENGE_STATUSES = /* @__PURE__ */ new Set([202, 401, 403, 412, 429, 503]);
+const REDIRECTS = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
+const CHALLENGE_SCRIPT_MAX = 3e6;
+const CHALLENGE_HTML_MAX = 512e3;
+const ROUND_HTML_MAX = 8e6;
+const MAX_REQUESTS = 300;
+const BODY_WAIT_MS = 15e3;
+const HTML_MIME = /^(text\/html|application\/xhtml\+xml)$/i;
+const utf8Len = (s) => new TextEncoder().encode(s).length;
+const hostOf = (u) => {
+  try {
+    return new URL(u).host.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+function headerPairs(h) {
+  const out = [];
+  for (const [k, v] of Object.entries(h ?? {})) for (const line of String(v).split("\n")) out.push([k, line]);
+  return out;
+}
+function whyNotSame(p, n) {
+  const after = n.requestedAt - p.doc.at;
+  if (n.initiatorType === "other" || !n.initiatorType) return "412 之后的那次加载是浏览器发起的（手动刷新、地址栏打开这种，发起方是 " + (n.initiatorType || "空的") + "），不是这一页自己重新打开的，不算同一次页面打开";
+  if (n.gesture) return "412 之后的那次加载带着用户手势（点了链接、按钮这种），不是这一页自己重新打开的，不算同一次页面打开";
+  if (after > STAGE2_WINDOW_MS) return "412 之后的那次加载在 412 返回 " + Math.round(after / 1e3) + " 秒之后才发出，不算同一次页面打开";
+  if (p.doc.status !== 412 && hostOf(n.url) !== hostOf(p.doc.url)) return "接着那次加载打开的是另一个网站";
+  return null;
+}
+function createRoundCapture(deps) {
+  const key = (tabId, id) => tabId + "|" + id;
+  const docs = /* @__PURE__ */ new Map();
+  const loads = /* @__PURE__ */ new Map();
+  const frames = /* @__PURE__ */ new Map();
+  const subs = /* @__PURE__ */ new Map();
+  const extras = /* @__PURE__ */ new Map();
+  const reqCookies = /* @__PURE__ */ new Map();
+  const uas = /* @__PURE__ */ new Map();
+  const done = /* @__PURE__ */ new Set();
+  const trim = (m, max) => {
+    while (m.size > max) m.delete(m.keys().next().value);
+  };
+  const say = (tabId, event) => {
+    if (deps.attached(tabId)) deps.emit(tabId, event);
+  };
+  const text = async (tabId, requestId) => deps.bodyText(await deps.send(tabId, "Network.getResponseBody", { requestId }, BODY_WAIT_MS));
+  function drop(k) {
+    extras.delete(k);
+    reqCookies.delete(k);
+    uas.delete(k);
+    done.add(k);
+    trim(done, 200);
+  }
+  function later(l, f) {
+    if (l.queue) l.queue.push(f);
+    else f();
+  }
+  function route(l, f) {
+    if (l.queue) l.queue.push(() => route(l, f));
+    else if (l.from) f();
+    else if (l.first === null) {
+      if (l.held.length < 3e3) l.held.push(f);
+    } else if (l.first && l.doc?.status !== 412) f();
+  }
+  function settle(l, first, rm = []) {
+    if (l.first !== null) return;
+    l.first = first;
+    l.rm = new Set(rm.map(noHash));
+    const held = l.held, waiting = l.waiting;
+    l.held = [];
+    l.waiting = [];
+    for (const f of held) route(l, f);
+    for (const n of waiting) {
+      const q = n.queue ?? [];
+      n.queue = null;
+      link(n);
+      for (const f of q) f();
+    }
+  }
+  function link(n) {
+    const p = n.before;
+    if (!p?.first || !p.doc) return;
+    const why = whyNotSame(p, n);
+    if (!why) n.from = p;
+    if (!why || p.doc.status === 412) say(n.tabId, { kind: "round-stage2-start", from: p.loaderId, loaderId: n.loaderId, url: n.url, linked: !why, ...why ? { why } : {}, initiatorType: n.initiatorType, requestedAt: n.requestedAt });
+  }
+  function open(tabId, p, url) {
+    const requestId = String(p.requestId), loaderId = String(p.loaderId ?? ""), frameId = String(p.frameId ?? ""), fk = key(tabId, frameId);
+    const cur = frameId ? frames.get(fk) ?? null : null;
+    const before = cur && !cur.doc ? cur.before : cur;
+    for (const x of [cur, before]) if (x) loads.delete(key(tabId, x.loaderId));
+    if (before && before.first !== null) before.before = null;
+    const l = {
+      tabId,
+      requestId,
+      loaderId,
+      frameId,
+      url,
+      initiatorType: String(p.initiator?.type || ""),
+      gesture: !!p.hasUserGesture,
+      requestedAt: Date.now(),
+      doc: null,
+      challenge: false,
+      ended: false,
+      before,
+      first: null,
+      from: null,
+      queue: null,
+      held: [],
+      waiting: [],
+      rm: /* @__PURE__ */ new Set(),
+      order: 0,
+      bytes: 0,
+      seen: /* @__PURE__ */ new Set()
+    };
+    frames.delete(fk);
+    if (frameId) frames.set(fk, l);
+    if (frames.size > 300) {
+      for (const [k, x] of frames) if (x !== l && x.first === false) {
+        frames.delete(k);
+        break;
+      }
+    }
+    if (loaderId) loads.set(key(tabId, loaderId), l);
+    trim(loads, 400);
+    docs.set(key(tabId, requestId), l);
+    trim(docs, 200);
+    if (before && before.first === null) {
+      l.queue = [];
+      before.waiting.push(l);
+    } else link(l);
+    return l;
+  }
+  function responded(l) {
+    const d = l.doc;
+    if (l.from) {
+      if (d.status !== 200 || !d.html) say(l.tabId, { kind: "round-stage2-doc", from: l.from.loaderId, loaderId: l.loaderId, status: d.status, mimeType: d.mimeType, url: d.url });
+      if (d.status === 200) {
+        settle(l, false);
+        return;
+      }
+      l.from = null;
+      l.order = 0;
+      l.bytes = 0;
+      l.seen.clear();
+    }
+    if (d.status === 412) settle(l, true);
+    else if (!d.html || !/^https?:/i.test(d.url)) settle(l, false);
+  }
+  function docFinished(l) {
+    const k = key(l.tabId, l.requestId);
+    docs.delete(k);
+    l.ended = true;
+    const d = l.doc;
+    const need = !!d && (l.challenge || d.html && (!!l.queue || !!l.from || l.first !== false));
+    if (!need) {
+      drop(k);
+      if (!d) settle(l, false);
+      return;
+    }
+    void text(l.tabId, l.requestId).catch(() => null).then((t) => later(l, () => judged(l, t)));
+  }
+  function judged(l, t) {
+    const d = l.doc, k = key(l.tabId, l.requestId);
+    if (l.from) {
+      void stage2Html(l, l.from, t).catch(() => void 0);
+      return;
+    }
+    const rm = t ? riverPage(t, d.url) : null;
+    const b = l.before, prev = rm && d.status === 200 && b?.from && b.doc && !whyNotSame(b, l) ? { loaderId: b.loaderId, requestedAt: l.requestedAt, initiatorType: l.initiatorType } : null;
+    settle(l, !!rm, rm ?? []);
+    if (!rm && !l.challenge) {
+      drop(k);
+      return;
+    }
+    void (async () => {
+      const round = d.status === 412 || rm ? await metaOf2(l) : void 0;
+      drop(k);
+      if (!t && !round) return;
+      const html = t ?? "", max = rm ? ROUND_HTML_MAX : CHALLENGE_HTML_MAX;
+      say(l.tabId, { kind: "network-document-html", requestId: l.requestId, url: d.url, status: d.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {}, ...rm ? { river: true } : {}, ...round ? { round } : {}, ...prev ? { prev } : {} });
+    })().catch(() => void 0);
+  }
+  async function stage2Html(l, from, t) {
+    const d = l.doc, at = { kind: "round-stage2-doc", from: from.loaderId, loaderId: l.loaderId, status: d.status, mimeType: d.mimeType, url: d.url };
+    const meta = await metaOf2(l);
+    drop(key(l.tabId, l.requestId));
+    if (t === null) {
+      say(l.tabId, { ...at, why: "200 的正文没取到（页面又换了文档，浏览器不留了）" });
+      return;
+    }
+    say(l.tabId, { ...at, html: t.slice(0, ROUND_HTML_MAX), ...t.length > ROUND_HTML_MAX ? { truncated: true } : {}, meta });
+  }
+  async function metaOf2(l) {
+    const k = key(l.tabId, l.requestId), d = l.doc;
+    for (let t = 0; !extras.has(k) && !d.noExtra && t < 20; t++) await new Promise((ok) => setTimeout(ok, 100));
+    const extra = extras.get(k);
+    const headers = headerPairs(extra?.headers ?? d.headers);
+    const blocked = extra?.blocked ?? [];
+    const refused = new Set(blocked.map((b) => b.line.trim()));
+    const rc = reqCookies.get(k), host = hostOf(d.url);
+    return {
+      loaderId: l.loaderId || null,
+      protocol: d.protocol,
+      statusText: d.statusText,
+      headersText: extra?.headersText ?? null,
+      headers,
+      setCookies: extra ? headers.filter(([h, v]) => h.toLowerCase() === "set-cookie" && !refused.has(v.trim())).map(([, v]) => parseSetCookie(v)).filter((c) => !!c) : [],
+      ...blocked.length ? { blockedSetCookies: blocked.map((b) => ({ name: parseSetCookie(b.line)?.name ?? "", reasons: b.reasons })) } : {},
+      extraInfo: !!extra,
+      requestCookies: rc && !d.noExtra && (!rc.host || !host || rc.host === host) ? rc.list : null,
+      userAgent: uas.get(k) ?? null,
+      capturedAt: d.at
+    };
+  }
+  function note(l, p) {
+    route(l, () => {
+      if (l.seen.size >= MAX_REQUESTS) return;
+      const headers = p.request.headers && typeof p.request.headers === "object" ? Object.entries(p.request.headers).map(([name, value]) => ({ name, value: String(value) })) : [];
+      const o = observedRequest({ method: String(p.request.method || ""), type: String(p.type || ""), url: String(p.request.url || ""), headers, body: deps.postBody(p.request) });
+      const s2 = JSON.stringify(o);
+      if (!o || l.seen.has(s2)) return;
+      l.seen.add(s2);
+      say(l.tabId, { ...l.from ? { kind: "round-stage2-request", from: l.from.loaderId } : { kind: "round-page-request" }, loaderId: l.loaderId, request: o });
+    });
+    const url = String(p.request.url || "");
+    if (p.type !== "Script" || !/^https?:/i.test(url)) return;
+    const k = key(l.tabId, String(p.requestId)), known = subs.get(k);
+    if (known) {
+      known.url = url;
+      return;
+    }
+    if (l.first === false && !l.from && !l.challenge) return;
+    const s = { load: l, first: url, url, documentURL: String(p.documentURL || ""), status: 0, challenge: l.challenge && Date.now() - l.doc.at < 6e4, rm: false, say: null };
+    subs.set(k, s);
+    trim(subs, 500);
+    route(l, () => listScript(l, s));
+  }
+  function listScript(l, s) {
+    if (!l.from && l.rm.has(noHash(s.first))) {
+      s.rm = true;
+      return;
+    }
+    const at = l.from ? { kind: "round-stage2-script", from: l.from.loaderId } : { kind: "round-page-script" };
+    const order = ++l.order;
+    const tell = (x) => say(l.tabId, { ...at, loaderId: l.loaderId, order, url: s.url, ...x });
+    if (order > STAGE2_MAX_SCRIPTS) {
+      tell({ dropped: l.from ? STAGE2_CAP_COUNT : PAGE_CAP_COUNT });
+      return;
+    }
+    s.say = tell;
+    tell({ pending: true });
+  }
+  function scriptFinished(s, requestId) {
+    const l = s.load;
+    let got = null;
+    const source = () => got ??= text(l.tabId, requestId);
+    const asChallenge = () => {
+      void source().then((js) => {
+        if (js) say(l.tabId, { kind: "network-challenge-script", requestId, url: s.first, documentURL: s.documentURL, status: s.status, source: js.slice(0, CHALLENGE_SCRIPT_MAX), ...js.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}, loaderId: l.loaderId });
+      }).catch(() => void 0);
+    };
+    if (s.challenge) asChallenge();
+    if (l.first === null && !l.from && (l.ended || !!l.doc && l.doc.status !== 200)) source().catch(() => void 0);
+    route(l, () => {
+      if (s.rm) {
+        if (!s.challenge) asChallenge();
+        return;
+      }
+      const tell = s.say;
+      if (!tell) return;
+      void source().then((js) => {
+        const b = utf8Len(js);
+        if (l.bytes + b > STAGE2_MAX_BYTES) {
+          tell({ dropped: l.from ? STAGE2_CAP_BYTES : PAGE_CAP_BYTES });
+          return;
+        }
+        l.bytes += b;
+        tell({ source: js });
+      }).catch(() => tell({ dropped: "取不到源码（浏览器已经不留这个脚本了）" }));
+    });
+  }
+  return {
+    /** Network.requestWillBeSent */
+    request(tabId, p) {
+      if (!p?.requestId || !p.request) return;
+      const k = key(tabId, String(p.requestId)), url = String(p.request.url || "");
+      if (p.type !== "Document") {
+        reqCookies.delete(k);
+        extras.delete(k);
+        const l2 = p.loaderId ? loads.get(key(tabId, String(p.loaderId))) : void 0;
+        if (l2) note(l2, p);
+        return;
+      }
+      const ua = p.request.headers?.["User-Agent"] ?? p.request.headers?.["user-agent"];
+      if (ua) {
+        uas.set(k, String(ua));
+        trim(uas, 60);
+      }
+      let l = docs.get(k);
+      if (l) l.url = url;
+      else l = open(tabId, p, url);
+      note(l, p);
+    },
+    /** Network.responseReceived */
+    response(tabId, p, status) {
+      const k = key(tabId, String(p.requestId));
+      const s = subs.get(k);
+      if (s) s.status = status;
+      if (p.type !== "Document") return;
+      const l = docs.get(k) ?? open(tabId, p, String(p.response.url || ""));
+      const mimeType = String(p.response.mimeType || "");
+      l.doc = { url: String(p.response.url || ""), status, mimeType, protocol: String(p.response.protocol || ""), statusText: String(p.response.statusText || ""), headers: p.response.headers ?? {}, at: Date.now(), html: HTML_MIME.test(mimeType.trim()), noExtra: p.hasExtraInfo === false };
+      l.challenge = CHALLENGE_STATUSES.has(status);
+      if (l.doc.html) for (let b = l.before; b; b = b.before) {
+        const x = b;
+        if (!x.ended) later(x, () => settle(x, false));
+      }
+      later(l, () => responded(l));
+    },
+    /** Network.requestWillBeSentExtraInfo。2026-12-07 用户（中 2）：浏览器里已经有种子、这次返回不再用 Set-Cookie 重发时，从请求实际带上的 Cookie 补 */
+    requestExtra(tabId, p, type) {
+      const k = key(tabId, String(p?.requestId ?? ""));
+      if (!p?.requestId || type && type !== "Document" || done.has(k)) return;
+      const h = p.headers ?? {};
+      reqCookies.delete(k);
+      reqCookies.set(k, {
+        host: String(h.Host ?? h.host ?? h[":authority"] ?? "").trim().toLowerCase() || null,
+        list: (Array.isArray(p.associatedCookies) ? p.associatedCookies : []).filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100).map((c) => ({ name: String(c.cookie.name ?? ""), value: String(c.cookie.value ?? ""), httpOnly: !!c.cookie.httpOnly }))
+      });
+      trim(reqCookies, 60);
+    },
+    /** Network.responseReceivedExtraInfo：原始返回头留到看过正文为止 */
+    responseExtra(tabId, p, type) {
+      const k = key(tabId, String(p?.requestId ?? ""));
+      if (!p?.requestId || type && type !== "Document" || done.has(k) || REDIRECTS.has(Number(p.statusCode))) return;
+      const blocked = (Array.isArray(p.blockedCookies) ? p.blockedCookies : []).filter((b) => b && typeof b.cookieLine === "string").map((b) => ({ line: String(b.cookieLine), reasons: Array.isArray(b.blockedReasons) ? b.blockedReasons.map(String) : [] }));
+      extras.delete(k);
+      extras.set(k, { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {}, blocked });
+      trim(extras, 60);
+    },
+    /** Network.loadingFinished */
+    finished(tabId, requestId) {
+      const k = key(tabId, requestId), l = docs.get(k);
+      if (l) {
+        docFinished(l);
+        return;
+      }
+      const s = subs.get(k);
+      if (s) {
+        subs.delete(k);
+        scriptFinished(s, requestId);
+      }
+    },
+    /** Network.loadingFailed */
+    failed(tabId, requestId, errorText) {
+      const k = key(tabId, requestId), l = docs.get(k), why = errorText ? "（" + errorText + "）" : "";
+      const s = subs.get(k);
+      if (s) {
+        subs.delete(k);
+        route(s.load, () => s.say?.({ dropped: "加载失败" + why }));
+      }
+      if (l || extras.has(k) || reqCookies.has(k)) drop(k);
+      if (!l) return;
+      docs.delete(k);
+      l.ended = true;
+      later(l, () => {
+        if (l.from) say(tabId, { kind: "round-stage2-doc", from: l.from.loaderId, loaderId: l.loaderId, status: l.doc?.status ?? 0, mimeType: l.doc?.mimeType ?? "", why: "接着那次加载失败了" + why });
+        settle(l, false);
+      });
+      const fk = key(tabId, l.frameId);
+      if (l.doc?.html || frames.get(fk) !== l) return;
+      loads.delete(key(tabId, l.loaderId));
+      if (l.before) {
+        frames.set(fk, l.before);
+        if (l.before.loaderId) loads.set(key(tabId, l.before.loaderId), l.before);
+      } else frames.delete(fk);
+    },
+    /** 断开调试器、关标签页：这个标签页的全部清掉（cf 复核新发现 3） */
+    forget(tabId) {
+      const p = tabId + "|";
+      for (const m of [docs, loads, frames, subs, extras, reqCookies, uas]) for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
+      for (const k of [...done]) if (k.startsWith(p)) done.delete(k);
+    }
+  };
+}
 const attachedTabs = /* @__PURE__ */ new Set();
 const tabStatus = /* @__PURE__ */ new Map();
 const eventListeners = /* @__PURE__ */ new Set();
@@ -5167,80 +5553,19 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params;
     if (p && p.response) {
       const status = Number(p.response.status) || 0;
-      if (p.type === "Document") stage2DocResponse(tabId, p, status);
-      if (p.type === "Document" && CHALLENGE_STATUSES.has(status)) {
-        challengeDocs.set(tabId + "|" + String(p.requestId), {
-          url: String(p.response.url || ""),
-          status,
-          loaderId: p.loaderId ? String(p.loaderId) : null,
-          protocol: String(p.response.protocol || ""),
-          statusText: String(p.response.statusText || ""),
-          headers: p.response.headers ?? {},
-          at: Date.now()
-        });
-        if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value);
-        if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
-      }
-      const cs = challengeScriptReqs.get(tabId + "|" + String(p.requestId));
-      if (cs) cs.status = status;
+      rounds.response(tabId, p, status);
       const ck = tabId + "|" + String(p.requestId);
       const cached = !!(p.response.fromDiskCache || p.response.fromPrefetchCache) || servedFromCache.has(ck);
       servedFromCache.delete(ck);
       emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || ""), ...cached ? { cached: true } : {} } });
     }
   } else if (method === "Network.loadingFinished") {
-    const id = String(params?.requestId ?? "");
-    const doc = challengeDocs.get(tabId + "|" + id);
-    if (doc) {
-      const key = tabId + "|" + id;
-      challengeDocs.delete(key);
-      void (async () => {
-        let html = "";
-        try {
-          html = bodyText(await sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3));
-        } catch {
-        }
-        const round = doc.status === 412 ? await roundMetaOf(key, doc) : void 0;
-        docReqCookies.delete(key);
-        challengeExtra.delete(key);
-        markRoundDone(key);
-        if (!html && !round || !attachedTabs.has(tabId)) return;
-        const max = 512e3;
-        emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {}, ...round ? { round } : {} } });
-      })().catch(() => {
-      });
-    } else if (!stage2DocFinished(tabId, id)) {
-      const key = tabId + "|" + id;
-      if (docReqCookies.delete(key) || reqMetaOf(tabId).get(id)?.type === "Document") markRoundDone(key);
-    }
-    stage2ScriptFinished(tabId, id);
-    const js = challengeScriptReqs.get(tabId + "|" + id);
-    if (js) {
-      challengeScriptReqs.delete(tabId + "|" + id);
-      void sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3).then((r) => {
-        const source2 = bodyText(r);
-        if (!source2 || !attachedTabs.has(tabId)) return;
-        emit(tabId, { type: "debugger-event", event: { kind: "network-challenge-script", requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source2.slice(0, CHALLENGE_SCRIPT_MAX), ...source2.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}, loaderId: js.loaderId } });
-      }).catch(() => {
-      });
-    }
+    rounds.finished(tabId, String(params?.requestId ?? ""));
   } else if (method === "Network.loadingFailed") {
-    const key = tabId + "|" + String(params?.requestId ?? "");
-    challengeDocs.delete(key);
-    challengeExtra.delete(key);
-    docReqCookies.delete(key);
-    docUa.delete(key);
-    challengeScriptReqs.delete(key);
-    markRoundDone(key);
-    stage2Failed(tabId, String(params?.requestId ?? ""), String(params?.errorText ?? ""));
+    rounds.failed(tabId, String(params?.requestId ?? ""), String(params?.errorText ?? ""));
   } else if (method === "Network.responseReceivedExtraInfo") {
     const p = params;
-    const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
-    if (p?.requestId && (Number(p.statusCode) === 412 || isStage2Doc(tabId, String(p.requestId))) && (!xm || xm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
-      const blocked = (Array.isArray(p.blockedCookies) ? p.blockedCookies : []).filter((b) => b && typeof b.cookieLine === "string").map((b) => ({ line: String(b.cookieLine), reasons: Array.isArray(b.blockedReasons) ? b.blockedReasons.map(String) : [] }));
-      challengeExtra.set(tabId + "|" + String(p.requestId), { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {}, blocked });
-      if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value);
-    }
+    if (p?.requestId) rounds.responseExtra(tabId, p, reqMetaOf(tabId).get(String(p.requestId))?.type);
     const cookies = setCookieNamesOf(p?.headers);
     if (p?.requestId && cookies.length) {
       const m = reqMetaOf(tabId).get(String(p.requestId));
@@ -5260,33 +5585,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const httpOnlyAt = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).map((c, i) => c.cookie.httpOnly ? i : -1).filter((i) => i >= 0).slice(0, 60);
     const sent = Object.entries(p?.headers ?? {}).filter(([k]) => k && !k.startsWith(":") && k.toLowerCase() !== "cookie").slice(0, 80).map(([name, value]) => ({ name, value: String(value).slice(0, 8192) }));
     if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly, httpOnlyAt } : {}, ...sent.length ? { headers: sent } : {} } });
-    const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
-    if (p?.requestId && (!dm || dm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
-      const h = p.headers ?? {};
-      const host = String(h.Host ?? h.host ?? h[":authority"] ?? "").trim().toLowerCase() || null;
-      docReqCookies.set(tabId + "|" + String(p.requestId), {
-        host,
-        list: list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100).map((c) => ({ name: String(c.cookie.name ?? ""), value: String(c.cookie.value ?? ""), httpOnly: !!c.cookie.httpOnly }))
-      });
-      if (docReqCookies.size > 30) docReqCookies.delete(docReqCookies.keys().next().value);
-    }
+    if (p?.requestId) rounds.requestExtra(tabId, p, reqMetaOf(tabId).get(String(p.requestId))?.type);
   } else if (method === "Network.requestWillBeSent") {
     const p = params;
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ""), type: String(p.type || ""), documentURL: String(p.documentURL || "") });
-    if (p?.requestId && p.type !== "Document") docReqCookies.delete(tabId + "|" + String(p.requestId));
-    if (p?.requestId && p.type === "Document" && p.request?.headers) {
-      const ua = p.request.headers["User-Agent"] ?? p.request.headers["user-agent"];
-      if (ua) {
-        docUa.set(tabId + "|" + String(p.requestId), String(ua));
-        if (docUa.size > 50) docUa.delete(docUa.keys().next().value);
-      }
-    }
-    const cp = challengePageAt.get(tabId);
-    if (cp && p?.type === "Script" && p.request && p.loaderId && String(p.loaderId) === cp.loaderId && Date.now() - cp.at < 6e4) {
-      challengeScriptReqs.set(tabId + "|" + String(p.requestId), { url: String(p.request.url || ""), documentURL: String(p.documentURL || ""), loaderId: String(p.loaderId) });
-      if (challengeScriptReqs.size > 50) challengeScriptReqs.delete(challengeScriptReqs.keys().next().value);
-    }
-    stage2Request(tabId, p);
+    rounds.request(tabId, p);
     const req = networkRequestOf(p);
     if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
   } else if (method === "Debugger.scriptParsed") {
@@ -5313,7 +5616,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, "warn", `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, "debugger detached: " + reason);
   attachedTabs.delete(tabId);
-  forgetRoundState(tabId);
+  rounds.forget(tabId);
   firstStmtScripts.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
@@ -5385,7 +5688,7 @@ async function detach(tabId) {
       });
     });
     attachedTabs.delete(tabId);
-    forgetRoundState(tabId);
+    rounds.forget(tabId);
     clearDebuggerSkipState(tabId, false);
     rejectPending(tabId, "调试器已断开（主动断开）");
     tabStatus.set(tabId, "disconnected");
@@ -5473,240 +5776,13 @@ function addEventListener(listener) {
   eventListeners.add(listener);
 }
 const POST_DATA_MAX = 32768;
-const challengeDocs = /* @__PURE__ */ new Map();
-const docUa = /* @__PURE__ */ new Map();
-const challengeExtra = /* @__PURE__ */ new Map();
-const docReqCookies = /* @__PURE__ */ new Map();
-const roundDone = /* @__PURE__ */ new Set();
-function markRoundDone(key) {
-  roundDone.add(key);
-  if (roundDone.size > 200) roundDone.delete(roundDone.values().next().value);
-}
-function forgetRoundState(tabId) {
-  const p = tabId + "|";
-  for (const m of [challengeDocs, challengeExtra, docReqCookies, docUa, challengeScriptReqs]) {
-    for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
-  }
-  for (const k of [...roundDone]) if (k.startsWith(p)) roundDone.delete(k);
-  stage2Chains.delete(tabId);
-  for (const k of [...stage2Scripts.keys()]) if (k.startsWith(p)) stage2Scripts.delete(k);
-}
-async function roundMetaOf(key, doc) {
-  let extra = challengeExtra.get(key);
-  for (let t = 0; !extra && t < 20; t++) {
-    await new Promise((ok) => setTimeout(ok, 100));
-    extra = challengeExtra.get(key);
-  }
-  const headers = headerPairs(extra?.headers ?? doc.headers);
-  const blocked = extra?.blocked ?? [];
-  const refused = new Set(blocked.map((b) => b.line.trim()));
-  const rc = docReqCookies.get(key);
-  let host = "";
-  try {
-    host = new URL(doc.url).host.toLowerCase();
-  } catch {
-  }
-  return {
-    loaderId: doc.loaderId,
-    protocol: doc.protocol,
-    statusText: doc.statusText,
-    headersText: extra?.headersText ?? null,
-    headers,
-    setCookies: extra ? headers.filter(([k, v]) => k.toLowerCase() === "set-cookie" && !refused.has(v.trim())).map(([, v]) => parseSetCookie(v)).filter((c) => !!c) : [],
-    ...blocked.length ? { blockedSetCookies: blocked.map((b) => ({ name: parseSetCookie(b.line)?.name ?? "", reasons: b.reasons })) } : {},
-    extraInfo: !!extra,
-    requestCookies: rc && (!rc.host || !host || rc.host === host) ? rc.list : null,
-    userAgent: docUa.get(key) ?? null,
-    capturedAt: doc.at
-  };
-}
-function headerPairs(h) {
-  const out = [];
-  for (const [k, v] of Object.entries(h ?? {})) for (const line of String(v).split("\n")) out.push([k, line]);
-  return out;
-}
-const CHALLENGE_STATUSES = /* @__PURE__ */ new Set([202, 401, 403, 412, 429, 503]);
-const challengePageAt = /* @__PURE__ */ new Map();
-const challengeScriptReqs = /* @__PURE__ */ new Map();
-const CHALLENGE_SCRIPT_MAX = 3e6;
-const stage2Chains = /* @__PURE__ */ new Map();
-const stage2Scripts = /* @__PURE__ */ new Map();
-const STAGE2_MAX_REQUESTS = 300;
-const STAGE2_HTML_MAX = 8e6;
-const utf8Len = (s) => new TextEncoder().encode(s).length;
-function paramNamesOf(q) {
-  const out = [];
-  q.forEach((_v, k) => {
-    if (!out.includes(k)) out.push(k);
-  });
-  return out;
-}
-function bodyNamesOf(body, contentType) {
-  if (!body) return [];
-  const t = body.trim();
-  if (t.startsWith("{")) {
-    try {
-      const o = JSON.parse(t);
-      return o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).slice(0, 50) : [];
-    } catch {
-      return [];
-    }
-  }
-  if (/x-www-form-urlencoded/i.test(contentType) || /^[\w.%\-[\]]+=[^\s]*$/.test(t)) {
-    try {
-      return paramNamesOf(new URLSearchParams(t)).slice(0, 50);
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-function observedOf(p) {
-  let u;
-  try {
-    u = new URL(String(p.request?.url || ""));
-  } catch {
-    return null;
-  }
-  if (!/^(https?|wss?):$/.test(u.protocol)) return null;
-  const headers = p.request.headers && typeof p.request.headers === "object" ? p.request.headers : {};
-  const ct = String(Object.entries(headers).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "");
-  const bodyNames = bodyNamesOf(postBodyOf(p.request), ct);
-  return {
-    method: String(p.request.method || "GET"),
-    type: String(p.type || "Other"),
-    host: u.host,
-    path: u.pathname.replace(/;[^/]*/g, ""),
-    paramNames: paramNamesOf(u.searchParams).slice(0, 50),
-    headerNames: Object.keys(headers).slice(0, 50),
-    ...bodyNames.length ? { bodyNames } : {}
-  };
-}
-function emitStage2(tabId, event) {
-  if (attachedTabs.has(tabId)) emit(tabId, { type: "debugger-event", event });
-}
-function isStage2Doc(tabId, requestId) {
-  const c = stage2Chains.get(tabId);
-  return !!c?.next?.linked && c.next.requestId === requestId;
-}
-function stage2Request(tabId, p) {
-  const c = stage2Chains.get(tabId);
-  if (!c || !p?.requestId || !p.request) return;
-  const requestId = String(p.requestId);
-  const loaderId = p.loaderId ? String(p.loaderId) : "";
-  if (p.type === "Document" && String(p.frameId || "") === c.frameId && loaderId && loaderId !== c.from) {
-    if (c.next) {
-      if (c.next.requestId !== requestId) stage2Chains.delete(tabId);
-      else c.next.url = String(p.request.url || "");
-      if (c.next.requestId !== requestId) return;
-    } else {
-      const initiatorType = String(p.initiator?.type || "");
-      const after = Date.now() - c.at;
-      const why = initiatorType === "other" || !initiatorType ? "412 之后的那次加载是浏览器发起的（手动刷新、地址栏打开这种，发起方是 " + (initiatorType || "空的") + "），不是这一页自己重新打开的，不算同一次页面打开" : p.hasUserGesture ? "412 之后的那次加载带着用户手势（点了链接、按钮这种），不是这一页自己重新打开的，不算同一次页面打开" : after > STAGE2_WINDOW_MS ? "412 之后的那次加载在 412 返回 " + Math.round(after / 1e3) + " 秒之后才发出，不算同一次页面打开" : null;
-      c.next = { requestId, loaderId, linked: !why, url: String(p.request.url || "") };
-      emitStage2(tabId, { kind: "round-stage2-start", from: c.from, loaderId, url: c.next.url, linked: !why, ...why ? { why } : {}, initiatorType, requestedAt: Date.now() });
-    }
-  }
-  if (!c.next?.linked || loaderId !== c.next.loaderId) return;
-  const o = observedOf(p);
-  if (o && c.seen.size < STAGE2_MAX_REQUESTS) {
-    const k = JSON.stringify(o);
-    if (!c.seen.has(k)) {
-      c.seen.add(k);
-      emitStage2(tabId, { kind: "round-stage2-request", from: c.from, loaderId, request: o });
-    }
-  }
-  if (p.type !== "Script" || !/^https?:/i.test(String(p.request.url || ""))) return;
-  const key = tabId + "|" + requestId;
-  const known = stage2Scripts.get(key);
-  if (known) {
-    known.url = String(p.request.url);
-    return;
-  }
-  const order = ++c.order;
-  if (order > STAGE2_MAX_SCRIPTS) {
-    emitStage2(tabId, { kind: "round-stage2-script", from: c.from, loaderId, order, url: String(p.request.url), dropped: STAGE2_CAP_COUNT });
-    return;
-  }
-  stage2Scripts.set(key, { chain: c, order, url: String(p.request.url) });
-  emitStage2(tabId, { kind: "round-stage2-script", from: c.from, loaderId, order, url: String(p.request.url), pending: true });
-}
-function stage2DocResponse(tabId, p, status) {
-  const c = stage2Chains.get(tabId);
-  const requestId = String(p.requestId ?? "");
-  if (c?.next?.linked && c.next.requestId === requestId) {
-    const mimeType = String(p.response.mimeType || "");
-    c.doc = { url: String(p.response.url || ""), status, mimeType, protocol: String(p.response.protocol || ""), statusText: String(p.response.statusText || ""), headers: p.response.headers ?? {}, at: Date.now() };
-    if (status !== 200 || !/^(text\/html|application\/xhtml\+xml)$/i.test(mimeType.trim())) {
-      emitStage2(tabId, { kind: "round-stage2-doc", from: c.from, loaderId: c.next.loaderId, status, mimeType, url: c.doc.url });
-    }
-  }
-  if (status === 412 && p.loaderId && p.frameId) {
-    stage2Chains.set(tabId, { from: String(p.loaderId), frameId: String(p.frameId), at: Date.now(), next: null, order: 0, bytes: 0, seen: /* @__PURE__ */ new Set() });
-  }
-}
-function stage2DocFinished(tabId, requestId) {
-  const c = stage2Chains.get(tabId);
-  if (!c?.next?.linked || c.next.requestId !== requestId || !c.doc) return false;
-  const key = tabId + "|" + requestId;
-  const doc = c.doc;
-  const from = c.from, loaderId = c.next.loaderId;
-  if (doc.status !== 200 || !/^(text\/html|application\/xhtml\+xml)$/i.test(doc.mimeType.trim())) return false;
-  void (async () => {
-    let html = null;
-    try {
-      html = bodyText(await sendCommand(tabId, "Network.getResponseBody", { requestId }, 5e3));
-    } catch {
-    }
-    const meta = await roundMetaOf(key, { url: doc.url, loaderId, protocol: doc.protocol, statusText: doc.statusText, headers: doc.headers, at: doc.at });
-    docReqCookies.delete(key);
-    challengeExtra.delete(key);
-    docUa.delete(key);
-    markRoundDone(key);
-    if (html === null) {
-      emitStage2(tabId, { kind: "round-stage2-doc", from, loaderId, status: doc.status, mimeType: doc.mimeType, url: doc.url, why: "200 的正文没取到（页面又换了文档，浏览器不留了）" });
-      return;
-    }
-    emitStage2(tabId, { kind: "round-stage2-doc", from, loaderId, status: doc.status, mimeType: doc.mimeType, url: doc.url, html: html.slice(0, STAGE2_HTML_MAX), ...html.length > STAGE2_HTML_MAX ? { truncated: true } : {}, meta });
-  })().catch(() => {
-  });
-  return true;
-}
-function stage2ScriptFinished(tabId, requestId) {
-  const key = tabId + "|" + requestId;
-  const s = stage2Scripts.get(key);
-  if (!s) return;
-  stage2Scripts.delete(key);
-  const base = { kind: "round-stage2-script", from: s.chain.from, loaderId: s.chain.next?.loaderId ?? "", order: s.order, url: s.url };
-  void sendCommand(tabId, "Network.getResponseBody", { requestId }, 5e3).then((r) => {
-    const source = bodyText(r);
-    const b = utf8Len(source);
-    if (s.chain.bytes + b > STAGE2_MAX_BYTES) {
-      emitStage2(tabId, { ...base, dropped: STAGE2_CAP_BYTES });
-      return;
-    }
-    s.chain.bytes += b;
-    emitStage2(tabId, { ...base, source });
-  }).catch(() => emitStage2(tabId, { ...base, dropped: "取不到源码（浏览器已经不留这个脚本了）" }));
-}
-function stage2Failed(tabId, requestId, errorText) {
-  const key = tabId + "|" + requestId;
-  const s = stage2Scripts.get(key);
-  if (s) {
-    stage2Scripts.delete(key);
-    emitStage2(tabId, { kind: "round-stage2-script", from: s.chain.from, loaderId: s.chain.next?.loaderId ?? "", order: s.order, url: s.url, dropped: "加载失败" + (errorText ? "（" + errorText + "）" : "") });
-  }
-  const c = stage2Chains.get(tabId);
-  if (c?.next && c.next.requestId === requestId) {
-    if (c.next.linked) emitStage2(tabId, { kind: "round-stage2-doc", from: c.from, loaderId: c.next.loaderId, status: c.doc?.status ?? 0, mimeType: c.doc?.mimeType ?? "", why: "接着那次加载失败了" + (errorText ? "（" + errorText + "）" : "") });
-    if (!c.doc) {
-      c.next = null;
-      c.order = 0;
-      c.bytes = 0;
-      c.seen.clear();
-    }
-  }
-}
+const rounds = createRoundCapture({
+  send: (tabId, method, params, timeoutMs) => sendCommand(tabId, method, params, timeoutMs),
+  emit: (tabId, event) => emit(tabId, { type: "debugger-event", event }),
+  attached: (tabId) => attachedTabs.has(tabId),
+  postBody: (request) => postBodyOf(request),
+  bodyText: (result) => bodyText(result)
+});
 const servedFromCache = /* @__PURE__ */ new Set();
 const bodyText = (r) => {
   const s = String(r?.body ?? "");
@@ -5770,6 +5846,7 @@ function networkRequestOf(p) {
     headers,
     initiatorType: String(p.initiator?.type || ""),
     ...p.documentURL ? { documentURL: String(p.documentURL) } : {},
+    ...p.loaderId ? { loaderId: String(p.loaderId) } : {},
     // 2026-12-06 spa14：服务器重定向之后浏览器跟着发的这一次（同一个 requestId，带着前一次的返回头）：发起方是 other，没有调用栈
     ...p.redirectResponse ? { redirectFrom: { url: String(p.redirectResponse.url || ""), status: Number(p.redirectResponse.status) || 0 } } : {},
     ...body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...body.length > POST_DATA_MAX ? { postDataTruncated: true } : {} } : p.request.hasPostData ? { postDataTruncated: true } : {}

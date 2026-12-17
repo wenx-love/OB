@@ -1,5 +1,6 @@
-import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-pUrWc3xf.js";
+import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, O as ONE_PAGE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-Dqn6C3j2.js";
 const STEP_MS = 1e4;
+const WRITE_TOGETHER = 16;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
 const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.meta, ROUND_FILE.secret, ROUND_FILE.readme];
@@ -42,6 +43,39 @@ async function writeAndCheck(dir, f) {
   const buf = await (await (await dir.getFileHandle(f.name)).getFile()).arrayBuffer();
   return buf.byteLength === f.bytes && await sha256Hex(buf) === f.sha256;
 }
+async function writeTogether(dir, files, ms) {
+  const writing = /* @__PURE__ */ new Set(), failed = /* @__PURE__ */ new Map();
+  let next = 0, moved = () => void 0;
+  for (; ; ) {
+    while (!failed.size && next < files.length && writing.size < WRITE_TOGETHER) {
+      const i = next++;
+      writing.add(i);
+      void writeAndCheck(dir, files[i]).then((same) => {
+        if (!same) failed.set(i, {});
+      }, (error) => {
+        failed.set(i, { error });
+      }).then(() => {
+        writing.delete(i);
+        moved();
+      });
+    }
+    if (!writing.size) break;
+    const stuck = await new Promise((ok) => {
+      const t = setTimeout(() => ok(true), ms);
+      moved = () => {
+        clearTimeout(t);
+        ok(false);
+      };
+    });
+    if (!stuck) continue;
+    for (const i of writing) failed.set(i, { error: new StepTimeout("写 " + files[i].name, ms) });
+    break;
+  }
+  if (!failed.size) return null;
+  const first = Math.min(...failed.keys()), f = failed.get(first);
+  if ("error" in f) throw f.error;
+  return "写完读回来核对不上：" + files[first].name;
+}
 async function listNames(dir) {
   const out = [];
   for await (const [name] of dir.entries()) out.push(name);
@@ -49,15 +83,17 @@ async function listNames(dir) {
 }
 function notARound(files) {
   const names = files.map((f) => f.name);
-  const fixed = [...ROUND_FILES, ROUND_FILE.html2, ROUND_FILE.header2];
+  const seed = !names.includes(ROUND_FILE.html) && !names.includes(ROUND_FILE.header) && (names.includes(ROUND_FILE.seedHtml) || names.includes(ROUND_FILE.seedHeader));
+  const always = seed ? [ROUND_FILE.seedHtml, ROUND_FILE.seedHeader, ...ROUND_FILES.slice(2)] : [...ROUND_FILES];
+  const fixed = [...always, ROUND_FILE.html2, ROUND_FILE.header2];
   const scripts = names.filter((n) => !fixed.includes(n) && SCRIPT_FILE_RE.test(n));
   const nums = scripts.map((n) => SCRIPT_FILE_RE.exec(n)[1]);
   const stage2 = [ROUND_FILE.html2, ROUND_FILE.header2].filter((n) => names.includes(n));
-  const missing = ROUND_FILES.filter((n) => !names.includes(n));
+  const missing = always.filter((n) => !names.includes(n));
   if (!nums.includes("001")) missing.push("第 1 段的脚本（001_…）");
   if (stage2.length === 1) missing.push(stage2[0] === ROUND_FILE.html2 ? ROUND_FILE.header2 : ROUND_FILE.html2);
   const extra = names.filter((n) => !fixed.includes(n) && !SCRIPT_FILE_RE.test(n));
-  if (!stage2.length) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)[1] !== "001"));
+  if (!stage2.length && !seed) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)[1] !== "001"));
   const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
   const dupNum = [...new Set(nums.filter((x, i) => nums.indexOf(x) !== i))].filter((x) => !dup.some((n) => n.startsWith(x + "_")));
   if (!missing.length && !extra.length && !dup.length && !dupNum.length) return null;
@@ -110,13 +146,7 @@ async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now(
     const order = writeOrder(files);
     const tail = /* @__PURE__ */ new Set([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
     const page = order.filter((f) => !tail.has(f.name));
-    const dir = out;
-    const done = await Promise.allSettled(page.map((f) => step(writeAndCheck(dir, f), "写 " + f.name)));
-    for (let i = 0; i < done.length && !why; i++) {
-      const d = done[i];
-      if (d.status === "rejected") throw d.reason;
-      if (!d.value) why = "写完读回来核对不上：" + page[i].name;
-    }
+    why = await writeTogether(out, page, stepMs);
     for (const f of order.filter((x) => tail.has(x.name))) {
       if (why) break;
       if (!await step(writeAndCheck(out, f), "写 " + f.name)) why = "写完读回来核对不上：" + f.name;
@@ -250,12 +280,16 @@ function render() {
   };
   line("页面", j.url + "（返回 " + j.status.stage1 + "）");
   line("抓到的时间", new Date(j.capturedAt).toLocaleString());
-  line("挑战 JS", j.challengeJs);
-  const s2 = j.stage2;
-  line("第 2 段", s2.state === "missing" ? "没有：" + s2.why + "（只导出第 1 段，" + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）' : s2.url + "（返回 200，" + s2.scripts.length + " 个脚本" + (s2.dropped.length ? "，" + s2.dropped.length + " 个没导出" : "") + (s2.truncated ? "，超过上限，见 " + ROUND_FILE.readme : "") + "）");
-  line("第 2 段看到的请求", j.observedRequests.length + " 个（只有名字）");
-  line("入口", j.entry ?? "（没有，iv8 会跳过入口调用）");
-  line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符，" + (c.source === "request" ? "取自这次请求带的 Cookie" : "取自 412 的 Set-Cookie") + (c.accepted === false ? "，被浏览器拒收：已记录，复放时不使用" : "") + "）").join("、") : "（没有）");
+  const is412 = j.status.stage1 === 412;
+  const s2 = j.stage2, onePage = s2.state === "missing" && s2.why === ONE_PAGE;
+  line(j.status.stage1 === 200 ? "保护脚本" : "挑战 JS", j.challengeJs);
+  const more = j.stage1.scripts.length - 1, lost = j.stage1.dropped?.length ?? 0;
+  if (!is412 && (onePage || more || lost)) line("这一页别的脚本", more + " 个" + (lost ? "，" + lost + " 个没导出" : "") + (j.stage1.truncated ? "，超过上限，见 " + ROUND_FILE.readme : ""));
+  if (!onePage) line("第 2 段", s2.state === "missing" ? "没有：" + s2.why + "（只导出第 1 段，" + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）' : s2.url + "（返回 200，" + s2.scripts.length + " 个脚本" + (s2.dropped.length ? "，" + s2.dropped.length + " 个没导出" : "") + (s2.truncated ? "，超过上限，见 " + ROUND_FILE.readme : "") + "）");
+  line(!is412 && s2.state === "missing" ? "看到的请求" : "第 2 段看到的请求", j.observedRequests.length + " 个（只有名字）");
+  if (j.clickedRequest) line("点开的请求", j.clickedRequest.method + " " + j.clickedRequest.host + j.clickedRequest.path);
+  line("入口", j.entry ?? (is412 ? "（没有，iv8 会跳过入口调用）" : "（没有，保护脚本自己启动）"));
+  line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符，" + (c.source === "request" ? "取自这次请求带的 Cookie" : is412 ? "取自 412 的 Set-Cookie" : "取自 Set-Cookie") + (c.accepted === false ? "，被浏览器拒收：已记录，复放时不使用" : "") + "）").join("、") : "（没有）");
   const notes = $("notes");
   notes.textContent = "";
   for (const n of round.notes) notes.append(el("div", "row " + (n.startsWith("种子取自请求") ? "bad" : "warn"), n));
@@ -315,9 +349,11 @@ async function exportNow() {
       }
       say("ok", "已写入 " + base.name + "/" + t.rel + "/，" + r.files.length + " 个文件，读回来核对字节数和 sha256 都一致；写完自检：" + r.files.length + " 个文件都在、没有多的，sha256 与内存里的一致");
       say("warn", credentialWarning(r.files));
-      const cmd = el("div", "row");
-      cmd.append(el("span", "muted", "在 " + t.runIn + "里运行："), el("code", "", t.cmd));
-      $("result").append(cmd);
+      if (r.json.status.stage1 === 412) {
+        const cmd = el("div", "row");
+        cmd.append(el("span", "muted", "在 " + t.runIn + "里运行："), el("code", "", t.cmd));
+        $("result").append(cmd);
+      }
     });
     if (!got) say("bad", "另一个导出窗口正在写一轮，这次没写：等它写完，再点「导出到这个目录」");
   } catch (e) {

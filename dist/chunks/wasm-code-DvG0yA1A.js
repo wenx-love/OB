@@ -244,6 +244,224 @@ function expiryText(until, from) {
   const span = days >= 365 * 1.5 ? "约 " + Math.round(days / 365) + " 年" : days >= 60 ? "约 " + Math.round(days / 30) + " 个月" : days >= 2 ? "约 " + Math.round(days) + " 天" : ms >= 72e5 ? "约 " + Math.round(ms / 36e5) + " 小时" : "约 " + Math.max(1, Math.round(ms / 6e4)) + " 分钟";
   return "到 " + day + "（" + span + "）";
 }
+const isWs = (c) => c === 32 || c === 10 || c === 9 || c === 12;
+const SLASH = 47, GT = 62;
+const RAW_TEXT = /* @__PURE__ */ new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"]);
+const NAMED_REFS = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const LEGACY_REFS = /* @__PURE__ */ new Set(["amp", "lt", "gt", "quot", "nbsp"]);
+const C1_REMAP = {
+  128: 8364,
+  130: 8218,
+  131: 402,
+  132: 8222,
+  133: 8230,
+  134: 8224,
+  135: 8225,
+  136: 710,
+  137: 8240,
+  138: 352,
+  139: 8249,
+  140: 338,
+  142: 381,
+  145: 8216,
+  146: 8217,
+  147: 8220,
+  148: 8221,
+  149: 8226,
+  150: 8211,
+  151: 8212,
+  152: 732,
+  153: 8482,
+  154: 353,
+  155: 8250,
+  156: 339,
+  158: 382,
+  159: 376
+};
+function decodeAttr(s) {
+  return s.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]*)(;?))/g, (m, hex, dec, name, semi, at, str) => {
+    if (hex !== void 0 || dec !== void 0) {
+      let cp = hex !== void 0 ? parseInt(hex, 16) : parseInt(dec, 10);
+      if (!Number.isFinite(cp) || cp === 0 || cp > 1114111 || cp >= 55296 && cp <= 57343) return "�";
+      cp = C1_REMAP[cp] ?? cp;
+      return String.fromCodePoint(cp);
+    }
+    if (semi && NAMED_REFS[name] !== void 0) return NAMED_REFS[name];
+    if (!semi && LEGACY_REFS.has(name) && str[at + m.length] !== "=") return NAMED_REFS[name];
+    return m;
+  });
+}
+function htmlTags(input) {
+  const html = input.replace(/\r\n?/g, "\n");
+  const n = html.length;
+  const out = [];
+  let i = 0;
+  let dash = -2, bang = -2;
+  while (i < n) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    const c1 = html[lt + 1] ?? "";
+    if (html.startsWith("<!--", lt)) {
+      const a = lt + 4;
+      if (html[a] === ">") {
+        i = a + 1;
+        continue;
+      }
+      if (html.startsWith("->", a)) {
+        i = a + 2;
+        continue;
+      }
+      if (dash !== -1 && dash < a) dash = html.indexOf("-->", a);
+      if (bang !== -1 && bang < a) bang = html.indexOf("--!>", a);
+      if (dash < 0 && bang < 0) break;
+      i = bang < 0 || dash >= 0 && dash < bang ? dash + 3 : bang + 4;
+      continue;
+    }
+    if (c1 === "!" || c1 === "?" || c1 === "/") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt < 0) break;
+      i = gt + 1;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(c1)) {
+      i = lt + 1;
+      continue;
+    }
+    let j = lt + 1;
+    for (let c; j < n && !isWs(c = html.charCodeAt(j)) && c !== SLASH && c !== GT; ) j++;
+    const name = html.slice(lt + 1, j).toLowerCase();
+    const attrs = {};
+    for (; ; ) {
+      for (let c; j < n && (isWs(c = html.charCodeAt(j)) || c === SLASH); ) j++;
+      if (j >= n || html[j] === ">") break;
+      let k = j + 1;
+      for (let c; k < n && !isWs(c = html.charCodeAt(k)) && c !== SLASH && c !== GT && c !== 61; ) k++;
+      const an = html.slice(j, k).toLowerCase();
+      j = k;
+      while (j < n && isWs(html.charCodeAt(j))) j++;
+      let av = "";
+      if (html[j] === "=") {
+        j++;
+        while (j < n && isWs(html.charCodeAt(j))) j++;
+        const q = html[j];
+        if (q === '"' || q === "'") {
+          const e = html.indexOf(q, j + 1);
+          av = html.slice(j + 1, e < 0 ? n : e);
+          j = e < 0 ? n : e + 1;
+        } else {
+          let e = j;
+          for (let c; e < n && !isWs(c = html.charCodeAt(e)) && c !== GT; ) e++;
+          av = html.slice(j, e);
+          j = e;
+        }
+      }
+      if (!(an in attrs)) attrs[an] = decodeAttr(av);
+    }
+    if (j >= n) break;
+    j++;
+    const tag = { name, attrs };
+    out.push(tag);
+    if (name === "plaintext") break;
+    if (RAW_TEXT.has(name)) {
+      const re = new RegExp("</" + name + "(?=[\\t\\n\\f />])", "gi");
+      re.lastIndex = j;
+      const m = re.exec(html);
+      if (name === "script") tag.text = html.slice(j, m ? m.index : n);
+      if (!m) break;
+      const gt = html.indexOf(">", m.index);
+      i = gt < 0 ? n : gt + 1;
+      continue;
+    }
+    i = j;
+  }
+  return out;
+}
+function rmScriptSrcs(html, base) {
+  return rmSrcsOf(htmlTags(html), base);
+}
+function rmSrcsOf(tags, base) {
+  const out = [];
+  let docBase = base;
+  let based = false;
+  for (const t of tags) {
+    if (t.name === "base" && !based && t.attrs.href !== void 0) {
+      based = true;
+      try {
+        docBase = new URL(t.attrs.href.trim(), base).href;
+      } catch {
+      }
+      continue;
+    }
+    if (t.name !== "script" || t.attrs.r !== "m" || !t.attrs.src) continue;
+    let url = t.attrs.src.trim();
+    try {
+      url = new URL(url, docBase).href;
+    } catch {
+    }
+    if (!out.includes(url)) out.push(url);
+  }
+  return out;
+}
+const noHash = (u) => {
+  const i = u.indexOf("#");
+  return i < 0 ? u : u.slice(0, i);
+};
+const RM_ATTR = /[\s"'/]r\s*=\s*["']?m["'\s/>]/i;
+function riverPage(html, base) {
+  if (!RM_ATTR.test(html)) return null;
+  const tags = htmlTags(html);
+  const mark = tags.some((t) => t.name === "script" && t.attrs.src === void 0 && (t.attrs.r === "m" || /\$_ts\b/.test(t.text ?? "")) || t.name === "meta" && t.attrs.r === "m");
+  if (!mark) return null;
+  const srcs = rmSrcsOf(tags, base);
+  return srcs.length ? srcs : null;
+}
+function paramNamesOf(q) {
+  const out = [];
+  q.forEach((_v, k) => {
+    if (!out.includes(k)) out.push(k);
+  });
+  return out;
+}
+function bodyNamesOf(body, contentType) {
+  if (!body) return [];
+  const t = body.trim();
+  if (t.startsWith("{")) {
+    try {
+      const o = JSON.parse(t);
+      return o && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).slice(0, 50) : [];
+    } catch {
+      return [];
+    }
+  }
+  if (/x-www-form-urlencoded/i.test(contentType) || /^[\w.%\-[\]]+=[^\s]*$/.test(t)) {
+    try {
+      return paramNamesOf(new URLSearchParams(t)).slice(0, 50);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+function observedRequest(r) {
+  let u;
+  try {
+    u = new URL(r.url);
+  } catch {
+    return null;
+  }
+  if (!/^(https?|wss?):$/.test(u.protocol)) return null;
+  const ct = r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+  const bodyNames = bodyNamesOf(r.body, ct);
+  return {
+    method: r.method || "GET",
+    type: r.type || "Other",
+    host: u.host,
+    path: u.pathname.replace(/;[^/]*/g, ""),
+    paramNames: paramNamesOf(u.searchParams).slice(0, 50),
+    headerNames: r.headers.map((h) => h.name).slice(0, 50),
+    ...bodyNames.length ? { bodyNames } : {}
+  };
+}
 function parseSetCookie(v) {
   const semi = v.indexOf(";");
   const pair = semi < 0 ? v : v.slice(0, semi);
@@ -1665,18 +1883,23 @@ function uses64(e) {
   return false;
 }
 export {
-  sharedBlock as A,
-  dataHasText as B,
+  defaultPath as A,
+  setCookieAttrs as B,
   CallFinisher as C,
-  neverChanged as D,
+  isDeletion as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  functionExpr as G,
-  evalExpr as H,
-  exprText as I,
-  functionJs as J,
-  wasmCallGraph as K,
-  msTimestampParam as L,
+  expiryText as G,
+  msTimestampParam as H,
+  valueLifecycle as I,
+  sharedBlock as J,
+  dataHasText as K,
+  neverChanged as L,
+  functionExpr as M,
+  evalExpr as N,
+  exprText as O,
+  functionJs as P,
+  wasmCallGraph as Q,
   WasmLeftovers as W,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
@@ -1685,23 +1908,23 @@ export {
   wasmParams as e,
   wasmStackTop as f,
   wasmMemory as g,
-  readerExpression as h,
+  noHash as h,
   isWasmFrame as i,
-  exportedFunctions as j,
-  wasmBytesKey as k,
-  callersOf as l,
-  dispatchExpression as m,
+  resultExpression as j,
+  readerExpression as k,
+  exportedFunctions as l,
+  wasmBytesKey as m,
   noHits as n,
-  rangeCondition as o,
+  observedRequest as o,
   parseSetCookie as p,
-  msTimestampNear as q,
-  resultExpression as r,
+  callersOf as q,
+  riverPage as r,
   setCookieExpiry as s,
-  reachedImports as t,
-  defaultPath as u,
-  setCookieAttrs as v,
+  dispatchExpression as t,
+  rangeCondition as u,
+  msTimestampNear as v,
   wasmBreakpoints as w,
-  isDeletion as x,
-  expiryText as y,
-  valueLifecycle as z
+  reachedImports as x,
+  rmScriptSrcs as y,
+  htmlTags as z
 };
