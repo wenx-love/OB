@@ -81,7 +81,7 @@ import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, t
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, neverChanged, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
-import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundStage2, type Stage2Script } from '../../core/ruishu-round.js';
+import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundSample, type RoundStage2, type Stage2Script } from '../../core/ruishu-round.js';
 import { observedRequest, type ObservedRequest } from '../../core/observed-request.js';
 import { ROUND_FILE, ONE_PAGE, PAGE_CAP_COUNT, PAGE_CAP_BYTES, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from '../../core/round-target.js';
 import { noHash } from '../../core/html-tags.js';
@@ -3113,15 +3113,15 @@ const challengePages = new Map<string, ChallengePage>();
  */
 const riverPages = new Map<string, ChallengePage>();
 /**
- * 不是 412 的瑞数页面自己加载的脚本、看到的请求名，按 loaderId，「导出这一轮」时交给 buildRound。一次加载最多 20 MB；
+ * 不是 412 的瑞数页面自己加载的脚本、看到的请求名、接口的请求体和响应体（2026-12-17），按 loaderId，「导出这一轮」时交给 buildRound。一次加载的脚本最多 20 MB；
  * 留最近 24 次、合起来 6000 万个字符，后面还留着第 2 段的先不扔（刷新之后导出的还是那一轮）
  */
-const riverOwn = new Map<string, { scripts: Stage2Script[]; requests: ObservedRequest[] }>();
+const riverOwn = new Map<string, { scripts: Stage2Script[]; requests: ObservedRequest[]; samples: RoundSample[] }>();
 /** 这次加载的那一份。脚本、请求比 HTML 先交来，文档自己就是第一个请求：HTML 到的时候一定已经有了 */
-function riverOwnOf(loaderId: string): { scripts: Stage2Script[]; requests: ObservedRequest[] } {
+function riverOwnOf(loaderId: string): { scripts: Stage2Script[]; requests: ObservedRequest[]; samples: RoundSample[] } {
   let own = riverOwn.get(loaderId);
-  if (!own) riverOwn.set(loaderId, (own = { scripts: [], requests: [] }));
-  const size = (): number => [...riverOwn.values()].reduce((n, o) => n + o.scripts.reduce((m, x) => m + (x.source?.length ?? 0), 0), 0);
+  if (!own) riverOwn.set(loaderId, (own = { scripts: [], requests: [], samples: [] }));
+  const size = (): number => [...riverOwn.values()].reduce((n, o) => n + o.scripts.reduce((m, x) => m + (x.source?.length ?? 0), 0) + o.samples.reduce((m, x) => m + x.response.length, 0), 0);
   while (riverOwn.size > 1 && (riverOwn.size > 24 || size() > 60_000_000)) {
     const old = [...riverOwn.keys()].filter((k) => k !== loaderId);
     riverOwn.delete(old.find((k) => !roundStage2.has(k)) ?? old[0]);
@@ -3129,9 +3129,10 @@ function riverOwnOf(loaderId: string): { scripts: Stage2Script[]; requests: Obse
   return own;
 }
 function onRoundPage(ev: Extract<import('../debugger/types.js').DebuggerPanelMessage['event'], { kind: `round-page-${string}` }>): void {
-  if (ev.kind === 'round-page-script') { putScript(riverOwnOf(ev.loaderId).scripts, ev); return; }
   const own = riverOwnOf(ev.loaderId);
-  if (own.requests.length < 300) own.requests.push(ev.request);
+  if (ev.kind === 'round-page-script') putScript(own.scripts, ev);
+  else if (ev.kind === 'round-page-sample') own.samples.push(ev.sample);
+  else if (own.requests.length < 300) own.requests.push(ev.request);
 }
 /** 一段的脚本：同一个编号的换成新交来的（先说请求发出了，再给源码或没取的原因） */
 function putScript(list: Stage2Script[], ev: { order: number; url: string; source?: string; dropped?: string; pending?: boolean }): void {
@@ -3150,7 +3151,7 @@ const roundStage2 = new Map<string, RoundStage2>();
 function onRoundStage2(ev: Extract<import('../debugger/types.js').DebuggerPanelMessage['event'], { kind: `round-stage2-${string}` }>): void {
   if (ev.kind === 'round-stage2-start') {
     roundStage2.delete(ev.from);
-    roundStage2.set(ev.from, { from: ev.from, loaderId: ev.loaderId, url: ev.url, linked: ev.linked, ...(ev.why ? { why: ev.why } : {}), initiatorType: ev.initiatorType, requestedAt: ev.requestedAt, scripts: [], requests: [] });
+    roundStage2.set(ev.from, { from: ev.from, loaderId: ev.loaderId, url: ev.url, linked: ev.linked, ...(ev.why ? { why: ev.why } : {}), initiatorType: ev.initiatorType, requestedAt: ev.requestedAt, scripts: [], requests: [], samples: [] });
     while (roundStage2.size > 4) roundStage2.delete(roundStage2.keys().next().value as string);
     return;
   }
@@ -3162,6 +3163,8 @@ function onRoundStage2(ev: Extract<import('../debugger/types.js').DebuggerPanelM
     putScript(s.scripts, ev);
   } else if (ev.kind === 'round-stage2-request') {
     if (s.requests.length < 300) s.requests.push(ev.request);
+  } else if (ev.kind === 'round-stage2-sample') {
+    s.samples!.push(ev.sample);
   }
 }
 // 2026-12-06 用户：「可以复制提取到的 JS」。412/202 文档加载它的脚本（挑战 JS、保护脚本）的源码，返回时就由 cdp-client 一起存下
@@ -3197,7 +3200,7 @@ function riverAsStage2(p: ChallengePage): RoundStage2 | null {
   return {
     from: p.prev.loaderId, loaderId: id, url: p.url, linked: true, initiatorType: p.prev.initiatorType, requestedAt: p.prev.requestedAt,
     doc: { status: p.status, mimeType: 'text/html', html: p.html, url: p.url, ...(p.truncated ? { truncated: true } : {}), meta: p.round },
-    scripts: [...(rm ? [{ order: 0, url: rm, ...(js ? { source: js.source, ...(js.truncated ? { truncated: true } : {}) } : {}) }] : []), ...own.scripts.map(why)], requests: own.requests,
+    scripts: [...(rm ? [{ order: 0, url: rm, ...(js ? { source: js.source, ...(js.truncated ? { truncated: true } : {}) } : {}) }] : []), ...own.scripts.map(why)], requests: own.requests, samples: own.samples,
   };
 }
 /** 这个文档就是瑞数的页面，或者是它接着自己重新打开的那一次（重定向之前的那几跳不算） */
@@ -13361,7 +13364,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'round-stage2-start':
     case 'round-stage2-doc':
     case 'round-stage2-script':
-    case 'round-stage2-request': {
+    case 'round-stage2-request':
+    case 'round-stage2-sample': {
       onRoundStage2(ev);
       // 第一页接着重新打开了：列表改成列重新打开的那一次
       if (ev.kind === 'round-stage2-start' || ev.kind === 'round-stage2-doc') scheduleRequests();
@@ -13369,7 +13373,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'round-page-script':
-    case 'round-page-request': {
+    case 'round-page-request':
+    case 'round-page-sample': {
       onRoundPage(ev);
       break;
     }

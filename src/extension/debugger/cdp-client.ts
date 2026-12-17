@@ -445,7 +445,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || ''), ...(cached ? { cached: true } : {}) } });
     }
   } else if (method === 'Network.loadingFinished') {
-    rounds.finished(tabId, String((params as any)?.requestId ?? ''));
+    rounds.finished(tabId, String((params as any)?.requestId ?? ''), Number((params as any)?.encodedDataLength) || 0);
   } else if (method === 'Network.loadingFailed') {
     rounds.failed(tabId, String((params as any)?.requestId ?? ''), String((params as any)?.errorText ?? ''));
   } else if (method === 'Network.responseReceivedExtraInfo') {

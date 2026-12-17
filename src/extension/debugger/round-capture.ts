@@ -18,7 +18,9 @@
  *   - network-challenge-script：挑战页加载的脚本、第一页 r="m" 的脚本的源码；
  *   - round-page-script / round-page-request：不是 412 的第一页自己加载的别的脚本（最多 20 个、合起来 20 MB）、看到的请求名（最多 300 个不同的）。
  *     第一次就返回 200 的只有这一段，业务脚本、接口请求都在这一页里；
- *   - round-stage2-*：第 2 段（2026-12-09 用户：「两段必须同一次页面打开（同一 loaderId 链），跨次禁止拼」「200 阶段必须在这次加载里抓」）。
+ *   - round-stage2-*：第 2 段（2026-12-09 用户：「两段必须同一次页面打开（同一 loaderId 链），跨次禁止拼」「200 阶段必须在这次加载里抓」）；
+ *   - round-page-sample / round-stage2-sample：这两段里返回 JSON 的接口请求，请求体和响应体的原文（2026-12-17 用户，挑法见 round-samples.ts）。
+ *     收完就取（页面换了浏览器就不留了）；同一个路径只取最先发出的那个，不相干的网站一个都不取。
  * Set-Cookie、请求 Cookie 的原值只在认出来的一轮上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json；别的文档看完就删。
  *
  * 跨站 iframe 有自己的调试会话，它的网络事件不在这里：瑞数放在跨站 iframe 里的抓不到
@@ -26,6 +28,7 @@
 import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
 import { riverPage, noHash } from '../../core/html-tags.js';
 import { observedRequest } from '../../core/observed-request.js';
+import { sampleOf, isJsonType, type Exchange } from '../../core/round-samples.js';
 import { parseSetCookie } from '../../core/set-cookie.js';
 import { STAGE2_MAX_SCRIPTS, STAGE2_MAX_BYTES, STAGE2_WINDOW_MS, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES, PAGE_CAP_COUNT, PAGE_CAP_BYTES } from '../../core/round-target.js';
 
@@ -51,6 +54,12 @@ const CHALLENGE_SCRIPT_MAX = 3_000_000;
 const CHALLENGE_HTML_MAX = 512_000;
 const ROUND_HTML_MAX = 8_000_000;
 const MAX_REQUESTS = 300;
+/** 一次加载最多给这么多个路径做样例、合起来这么多个字符（导出时只挑 10 条；多留的给用户点开的那个接口）；一个路径返回的不是 JSON，最多看这么多次 */
+const MAX_SAMPLE_PATHS = 60;
+const MAX_SAMPLE_CHARS = 16_000_000;
+const MAX_SAMPLE_TRIES = 5;
+/** 类型不是 JSON、也不是文字的（视频分片这种），超过这么大就不取来看了 */
+const MAX_SAMPLE_BLOB = 1_000_000;
 /** 取返回内容最多等这么久：保护脚本在算的时候，页面的主线程顾不上回答 */
 const BODY_WAIT_MS = 15_000;
 const HTML_MIME = /^(text\/html|application\/xhtml\+xml)$/i;
@@ -93,11 +102,30 @@ interface Load {
   order: number;
   bytes: number;
   seen: Set<string>;
+  /** 接口请求（XHR、Fetch）：发过几个；每个路径做了样例的是第几个（还没做成的是 Infinity）、看过几次；做成了几个路径的样例、合起来几个字符 */
+  calls: number;
+  sampled: Map<string, { order: number; tries: number }>;
+  samples: number;
+  sampleChars: number;
 }
 /** 一个还没收完的外链脚本。first：HTML 里写的那个地址（重定向之后 url 换成后一个）；say：列进去了才有 */
 interface Sub { load: Load; first: string; url: string; documentURL: string; status: number; challenge: boolean; rm: boolean; say: ((x: Record<string, unknown>) => void) | null }
 
+/** 一个还没收完的接口请求。path：网站加路径；what：请求的样子；body 是 undefined 的：有请求体，浏览器没随事件给（超过 64 KB、带着文件），收完了另外取 */
+interface Call { load: Load; path: string; what: Omit<Exchange, 'response' | 'sentLength'> }
+
 const utf8Len = (s: string): number => new TextEncoder().encode(s).length;
+/** 每个字符是一个字节的字符串（atob 解出来的） */
+const bytesOf = (bin: string): Uint8Array => Uint8Array.from(bin, (c) => c.charCodeAt(0));
+const headerOf = (h: any, name: string): string => String(Object.entries(h && typeof h === 'object' ? h : {}).find(([k]) => k.toLowerCase() === name)?.[1] ?? '');
+/** 请求体的字节（postDataEntries，或者 postData）。没有请求体：null；有、但没给：undefined */
+function bodyBytes(req: any): Uint8Array | null | undefined {
+  const list = Array.isArray(req.postDataEntries) ? req.postDataEntries : [];
+  if (list.length && list.every((e: any) => typeof e?.bytes === 'string')) {
+    try { return bytesOf(list.map((e: any) => atob(e.bytes)).join('')); } catch { /* 不是 Base64：用 postData */ }
+  }
+  return typeof req.postData === 'string' ? new TextEncoder().encode(req.postData) : req.hasPostData ? undefined : null;
+}
 const hostOf = (u: string): string => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } };
 /** 返回头一行一个：同名的多个头（Set-Cookie）CDP 用换行连在一起，拆开 */
 function headerPairs(h: Record<string, unknown>): [string, string][] {
@@ -129,6 +157,9 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
   /** 每个框架现在的加载：标签页|frameId */
   const frames = new Map<string, Load>();
   const subs = new Map<string, Sub>();
+  const calls = new Map<string, Call>();
+  /** 带表单字段的请求实际发出的 Content-Length（用户选的文件有多长，浏览器只在这里说） */
+  const lengths = new Map<string, number>();
   /**
    * 2026-12-07 指令 B：按 标签页|requestId 暂存，收完正文、看过就删（Cookie 的原值不留在后台）。
    * extras：原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全），blocked：浏览器拒收的 Set-Cookie；
@@ -201,6 +232,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     const l: Load = {
       tabId, requestId, loaderId, frameId, url, initiatorType: String(p.initiator?.type || ''), gesture: !!p.hasUserGesture, requestedAt: Date.now(),
       doc: null, challenge: false, ended: false, before, first: null, from: null, queue: null, held: [], waiting: [], rm: new Set(), order: 0, bytes: 0, seen: new Set(),
+      calls: 0, sampled: new Map(), samples: 0, sampleChars: 0,
     };
     frames.delete(fk);
     if (frameId) frames.set(fk, l);
@@ -301,9 +333,15 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
       l.seen.add(s);
       say(l.tabId, { ...(l.from ? { kind: 'round-stage2-request', from: l.from.loaderId } : { kind: 'round-page-request' }), loaderId: l.loaderId, request: o });
     });
-    const url = String(p.request.url || '');
+    const url = String(p.request.url || ''), k = key(l.tabId, String(p.requestId));
+    // 重定向：同一个请求，样例的请求体、地址是一开始那个的
+    if ((p.type === 'XHR' || p.type === 'Fetch') && (l.first !== false || l.from) && !calls.has(k)) {
+      const o = observedRequest({ method: '', type: '', url, headers: [], body: null });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { order: ++l.calls, method: String(p.request.method || ''), type: p.type, url, headers: [{ name: 'content-type', value: headerOf(p.request.headers, 'content-type') }], body: bodyBytes(p.request), status: 0, responseType: '' } });
+      trim(calls, 500);
+    }
     if (p.type !== 'Script' || !/^https?:/i.test(url)) return;
-    const k = key(l.tabId, String(p.requestId)), known = subs.get(k);
+    const known = subs.get(k);
     // 脚本重定向：同一个请求，地址换成后一个，编号不变
     if (known) { known.url = url; return; }
     if (l.first === false && !l.from && !l.challenge) return;
@@ -348,6 +386,33 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     });
   }
 
+  /** 一个接口请求收完了：返回 JSON 的做成样例交给面板。size：传了几个字节 */
+  function callFinished(c: Call, requestId: string, size: number): void {
+    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k);
+    lengths.delete(k);
+    if (size > MAX_SAMPLE_BLOB && !isJsonType(x.responseType) && !/^text\//i.test(x.responseType)) return;
+    // 还没定是不是瑞数的页面，等定了再取：它要是马上重新打开自己，样例用的是后面那次加载的，这一次的取不到也不要紧
+    route(l, () => {
+      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0 };
+      if (at.order < x.order || at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || (!at.tries && l.sampled.size >= MAX_REQUESTS)) return;
+      at.tries++;
+      l.sampled.set(c.path, at);
+      void Promise.all([text(l.tabId, requestId), x.body === undefined ? lateBody(l.tabId, requestId) : x.body]).then(([response, body]) => {
+        const sample = sampleOf({ ...x, body, response, ...(sentLength !== undefined ? { sentLength } : {}) });
+        if (!sample || at.order < x.order) return;
+        if (at.order === Infinity) l.samples++;
+        at.order = x.order;
+        l.sampleChars += sample.response.length + (sample.body?.length ?? 0);
+        say(l.tabId, { ...(l.from ? { kind: 'round-stage2-sample', from: l.from.loaderId } : { kind: 'round-page-sample' }), loaderId: l.loaderId, sample });
+      }).catch(() => undefined);
+    });
+  }
+  /** 浏览器没随事件给的请求体；取不到的照样做样例，写明没存 */
+  function lateBody(tabId: number, requestId: string): Promise<Exchange['body']> {
+    return deps.send(tabId, 'Network.getRequestPostData', { requestId }, BODY_WAIT_MS)
+      .then((r) => (r?.base64Encoded ? bytesOf(atob(String(r.postData))) : typeof r?.postData === 'string' ? new TextEncoder().encode(r.postData) : undefined)).catch(() => undefined);
+  }
+
   return {
     /** Network.requestWillBeSent */
     request(tabId: number, p: any): void {
@@ -370,8 +435,9 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     /** Network.responseReceived */
     response(tabId: number, p: any, status: number): void {
       const k = key(tabId, String(p.requestId));
-      const s = subs.get(k);
+      const s = subs.get(k), c = calls.get(k);
       if (s) s.status = status;
+      if (c) { c.what.status = status; c.what.responseType = headerOf(p.response.headers, 'content-type') || String(p.response.mimeType || ''); }
       if (p.type !== 'Document') return;
       // 没看到它的请求（刚连上调试器）：从这里记起
       const l = docs.get(k) ?? open(tabId, p, String(p.response.url || ''));
@@ -384,9 +450,9 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     },
     /** Network.requestWillBeSentExtraInfo。2026-12-07 用户（中 2）：浏览器里已经有种子、这次返回不再用 Set-Cookie 重发时，从请求实际带上的 Cookie 补 */
     requestExtra(tabId: number, p: any, type: string | undefined): void {
-      const k = key(tabId, String(p?.requestId ?? ''));
+      const k = key(tabId, String(p?.requestId ?? '')), h = p?.headers ?? {};
+      if (p?.requestId && /^multipart\//i.test(headerOf(h, 'content-type')) && headerOf(h, 'content-length')) { lengths.set(k, Number(headerOf(h, 'content-length'))); trim(lengths, 60); }
       if (!p?.requestId || (type && type !== 'Document') || done.has(k)) return;
-      const h = p.headers ?? {};
       reqCookies.delete(k);
       reqCookies.set(k, {
         host: String(h.Host ?? h.host ?? h[':authority'] ?? '').trim().toLowerCase() || null,
@@ -405,17 +471,20 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
       extras.set(k, { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {}, blocked });
       trim(extras, 60);
     },
-    /** Network.loadingFinished */
-    finished(tabId: number, requestId: string): void {
+    /** Network.loadingFinished。size：encodedDataLength */
+    finished(tabId: number, requestId: string, size = 0): void {
       const k = key(tabId, requestId), l = docs.get(k);
       if (l) { docFinished(l); return; }
       const s = subs.get(k);
       if (s) { subs.delete(k); scriptFinished(s, requestId); }
+      const c = calls.get(k);
+      if (c) { calls.delete(k); callFinished(c, requestId, size); }
     },
     /** Network.loadingFailed */
     failed(tabId: number, requestId: string, errorText: string): void {
       const k = key(tabId, requestId), l = docs.get(k), why = errorText ? '（' + errorText + '）' : '';
       const s = subs.get(k);
+      calls.delete(k); lengths.delete(k);
       if (s) { subs.delete(k); route(s.load, () => s.say?.({ dropped: '加载失败' + why })); }
       // 2026-12-07 用户（cf 复核新发现 3）：取消的导航、下载这些加载失败的，暂存（含 HttpOnly Cookie 的值）当场删，晚到的也不再存
       if (l || extras.has(k) || reqCookies.has(k)) drop(k);
@@ -435,7 +504,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     /** 断开调试器、关标签页：这个标签页的全部清掉（cf 复核新发现 3） */
     forget(tabId: number): void {
       const p = tabId + '|';
-      for (const m of [docs, loads, frames, subs, extras, reqCookies, uas] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
+      for (const m of [docs, loads, frames, subs, calls, lengths, extras, reqCookies, uas] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
       for (const k of [...done]) if (k.startsWith(p)) done.delete(k);
     },
   };

@@ -1,6 +1,7 @@
 import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
 import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
 import type { ObservedRequest } from '../../core/observed-request.js';
+import type { RoundSample } from '../../core/round-samples.js';
 /**
  * CDP 调试器类型定义
  */
@@ -170,12 +171,15 @@ export interface DebuggerPanelMessage {
         url?: string }
     | { kind: 'round-stage2-script'; from: string; loaderId: string; order: number; url: string; source?: string; dropped?: string; pending?: boolean }
     | { kind: 'round-stage2-request'; from: string; loaderId: string; request: ObservedRequest }
+    /** 2026-12-17 用户（导出件补请求体、响应体原文）：这次加载里一个返回 JSON 的接口请求。收完一个交一个，先后看 order；值只在「导出这一轮」时写进 round.secret.json */
+    | { kind: 'round-stage2-sample'; from: string; loaderId: string; sample: RoundSample }
     /**
      * 2026-12-17 用户（有瑞数的都要有「导出这一轮」）：不是 412 的瑞数页面自己加载的脚本（r="m" 的那个不在里面，走 network-challenge-script）、看到的请求名。
      * 第一次打开就返回 200 的只有这一段，业务脚本和接口请求都在这一页里。字段的意思同 round-stage2-*
      */
     | { kind: 'round-page-script'; loaderId: string; order: number; url: string; source?: string; dropped?: string; pending?: boolean }
     | { kind: 'round-page-request'; loaderId: string; request: ObservedRequest }
+    | { kind: 'round-page-sample'; loaderId: string; sample: RoundSample }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[]; httpOnlyAt?: number[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

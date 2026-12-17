@@ -17,6 +17,7 @@
  * 同日（两段导出那张卡）：一个目录两段，文件数不固定；摘要里多写第 2 段（有没有、几个脚本、缺了为什么）和看到的请求数
  * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：不是 412 的（先返回 404、202，或者第一次就返回 200 的）摘要里多写第 1 段自己的脚本；
  * 只有一段的是本来就一段，不说缺了什么；main.py 的那一行命令只给 412 的
+ * 同日（导出件补三样）：摘要里多写一行接口样例几条
  */
 import type { RoundExport } from '../../core/ruishu-round.js';
 import { exportTarget, credentialWarning, ROUND_FILE, ONE_PAGE } from '../../core/round-target.js';
@@ -95,6 +96,8 @@ function render(): void {
     : s2.url + '（返回 200，' + s2.scripts.length + ' 个脚本' + (s2.dropped.length ? '，' + s2.dropped.length + ' 个没导出' : '') + (s2.truncated ? '，超过上限，见 ' + ROUND_FILE.readme : '') + '）');
   line(!is412 && s2.state === 'missing' ? '看到的请求' : '第 2 段看到的请求', j.observedRequests.length + ' 个（只有名字）');
   if (j.clickedRequest) line('点开的请求', j.clickedRequest.method + ' ' + j.clickedRequest.host + j.clickedRequest.path);
+  const n = round.samples;
+  if (n) line('接口样例', n.count ? n.count + ' 条请求体、响应体原文，在 ' + ROUND_FILE.secret + ' 里' + (n.cut ? '，' + n.cut + ' 条没存全' : '') + (n.total > n.count ? '（返回 JSON 的接口共 ' + n.total + ' 个）' : '') : '没有');
   line('入口', j.entry ?? (is412 ? '（没有，iv8 会跳过入口调用）' : '（没有，保护脚本自己启动）'));
   line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : is412 ? '取自 412 的 Set-Cookie' : '取自 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
   const notes = $('notes');
