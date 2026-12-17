@@ -13566,34 +13566,34 @@ function requireTraverse() {
     } = handlers;
     traverseSimpleImpl(node2, enter, exit, state, []);
   }
-  function traverseSimpleImpl(node2, enter, exit, state, ancestors) {
+  function traverseSimpleImpl(node2, enter, exit, state, ancestors2) {
     const keys = _index.VISITOR_KEYS[node2.type];
     if (!keys) return;
-    if (enter) enter(node2, ancestors, state);
+    if (enter) enter(node2, ancestors2, state);
     for (const key2 of keys) {
       const subNode = node2[key2];
       if (Array.isArray(subNode)) {
         for (let i = 0; i < subNode.length; i++) {
           const child = subNode[i];
           if (!child) continue;
-          ancestors.push({
+          ancestors2.push({
             node: node2,
             key: key2,
             index: i
           });
-          traverseSimpleImpl(child, enter, exit, state, ancestors);
-          ancestors.pop();
+          traverseSimpleImpl(child, enter, exit, state, ancestors2);
+          ancestors2.pop();
         }
       } else if (subNode) {
-        ancestors.push({
+        ancestors2.push({
           node: node2,
           key: key2
         });
-        traverseSimpleImpl(subNode, enter, exit, state, ancestors);
-        ancestors.pop();
+        traverseSimpleImpl(subNode, enter, exit, state, ancestors2);
+        ancestors2.pop();
       }
     }
-    if (exit) exit(node2, ancestors, state);
+    if (exit) exit(node2, ancestors2, state);
   }
   return traverse$8;
 }
@@ -30785,7 +30785,7 @@ function requireLib$2() {
     setStrict(strict) {
       this.state.strict = strict;
       if (strict) {
-        this.state.strictErrors.forEach(([toParseError, at]) => this.raise(toParseError, at));
+        this.state.strictErrors.forEach(([toParseError, at2]) => this.raise(toParseError, at2));
         this.state.strictErrors.clear();
       }
     }
@@ -31578,13 +31578,13 @@ function requireLib$2() {
         this.finishToken(25, firstInvalidLoc ? null : opening + str + "${");
       }
     }
-    recordStrictModeErrors(toParseError, at) {
+    recordStrictModeErrors(toParseError, at2) {
       if (this.isLookahead) return;
-      const index = at.index;
+      const index = at2.index;
       if (this.state.strict && !this.state.strictErrors.has(index)) {
-        this.raise(toParseError, at);
+        this.raise(toParseError, at2);
       } else {
-        this.state.strictErrors.set(index, [toParseError, at]);
+        this.state.strictErrors.set(index, [toParseError, at2]);
       }
     }
     readWord1(firstCode) {
@@ -31643,15 +31643,15 @@ function requireLib$2() {
         });
       }
     }
-    raise(toParseError, at, details = {}) {
-      const loc = at instanceof Position ? at : at.loc.start;
+    raise(toParseError, at2, details = {}) {
+      const loc = at2 instanceof Position ? at2 : at2.loc.start;
       const error = toParseError(loc, details);
       if (!(this.optionFlags & 2048)) throw error;
       if (!this.isLookahead) this.state.errors.push(error);
       return error;
     }
-    raiseOverwrite(toParseError, at, details = {}) {
-      const loc = at instanceof Position ? at : at.loc.start;
+    raiseOverwrite(toParseError, at2, details = {}) {
+      const loc = at2 instanceof Position ? at2 : at2.loc.start;
       const pos2 = loc.index;
       const errors = this.state.errors;
       for (let i = errors.length - 1; i >= 0; i--) {
@@ -31661,7 +31661,7 @@ function requireLib$2() {
         }
         if (error.loc.index < pos2) break;
       }
-      return this.raise(toParseError, at, details);
+      return this.raise(toParseError, at2, details);
     }
     updateContext(prevType) {
     }
@@ -31787,9 +31787,9 @@ function requireLib$2() {
       super(type);
       this.declarationErrors = /* @__PURE__ */ new Map();
     }
-    recordDeclarationError(ParsingErrorClass, at) {
-      const index = at.index;
-      this.declarationErrors.set(index, [ParsingErrorClass, at]);
+    recordDeclarationError(ParsingErrorClass, at2) {
+      const index = at2.index;
+      this.declarationErrors.set(index, [ParsingErrorClass, at2]);
     }
     clearDeclarationError(index) {
       this.declarationErrors.delete(index);
@@ -31845,7 +31845,7 @@ function requireLib$2() {
         return;
       }
     }
-    recordAsyncArrowParametersError(at) {
+    recordAsyncArrowParametersError(at2) {
       const {
         stack
       } = this;
@@ -31853,7 +31853,7 @@ function requireLib$2() {
         const scope2 = stack[i];
         if (scope2.canBeArrowParameterDeclaration()) {
           if (scope2.type === 2) {
-            scope2.recordDeclarationError(Errors.AwaitBindingIdentifier, at);
+            scope2.recordDeclarationError(Errors.AwaitBindingIdentifier, at2);
           }
         } else if (!scope2.isInitializer()) {
           return;
@@ -32663,24 +32663,24 @@ function requireLib$2() {
         this.checkLVal(val, nextAncestor, binding2, checkClashes, strictModeChanged, isParenthesizedExpression, disallowCallExpression);
       }
     }
-    checkIdentifier(at, bindingType, strictModeChanged = false) {
-      this.checkStrictBindReservedWord(at, bindingType, strictModeChanged);
-      if (bindingType & 8192 && at.name === "let") {
-        this.raise(Errors.LetInLexicalBinding, at);
+    checkIdentifier(at2, bindingType, strictModeChanged = false) {
+      this.checkStrictBindReservedWord(at2, bindingType, strictModeChanged);
+      if (bindingType & 8192 && at2.name === "let") {
+        this.raise(Errors.LetInLexicalBinding, at2);
       }
       if (!(bindingType & 64)) {
-        this.declareNameFromIdentifier(at, bindingType);
+        this.declareNameFromIdentifier(at2, bindingType);
       }
     }
-    checkStrictBindReservedWord(at, bindingType, strictModeChanged = false) {
-      if (this.state.strict && (strictModeChanged ? isStrictBindReservedWord(at.name, this.inModule) : isStrictBindOnlyReservedWord(at.name))) {
+    checkStrictBindReservedWord(at2, bindingType, strictModeChanged = false) {
+      if (this.state.strict && (strictModeChanged ? isStrictBindReservedWord(at2.name, this.inModule) : isStrictBindOnlyReservedWord(at2.name))) {
         if (bindingType === 64) {
-          this.raise(Errors.StrictEvalArguments, at, {
-            referenceName: at.name
+          this.raise(Errors.StrictEvalArguments, at2, {
+            referenceName: at2.name
           });
         } else {
-          this.raise(Errors.StrictEvalArgumentsBinding, at, {
-            bindingName: at.name
+          this.raise(Errors.StrictEvalArgumentsBinding, at2, {
+            bindingName: at2.name
           });
         }
       }
@@ -34624,8 +34624,8 @@ function requireLib$2() {
       this.parseBlockBody(program, true, true, end);
       if (this.inModule) {
         if (!(this.optionFlags & 64) && this.scope.undefinedExports.size > 0) {
-          for (const [localName, at] of Array.from(this.scope.undefinedExports)) {
-            this.raise(Errors.ModuleExportUndefined, at, {
+          for (const [localName, at2] of Array.from(this.scope.undefinedExports)) {
+            this.raise(Errors.ModuleExportUndefined, at2, {
               localName
             });
           }
@@ -40622,7 +40622,7 @@ function requireParse() {
       ast
     }, state.syntactic.placeholders.length ? state.syntactic : state.legacy);
   }
-  function placeholderVisitorHandler(node2, ancestors, state) {
+  function placeholderVisitorHandler(node2, ancestors2, state) {
     var _state$placeholderWhi;
     let name;
     let hasSyntacticPlaceholders = state.syntactic.placeholders.length > 0;
@@ -40647,11 +40647,11 @@ function requireParse() {
     if (!hasSyntacticPlaceholders && (state.placeholderPattern === false || !(state.placeholderPattern || PATTERN).test(name)) && !((_state$placeholderWhi = state.placeholderWhitelist) != null && _state$placeholderWhi.has(name))) {
       return;
     }
-    ancestors = ancestors.slice();
+    ancestors2 = ancestors2.slice();
     const {
       node: parent,
       key: key2
-    } = ancestors[ancestors.length - 1];
+    } = ancestors2[ancestors2.length - 1];
     let type;
     if (isStringLiteral(node2) || isPlaceholder(node2, {
       expectedNode: "StringLiteral"
@@ -40661,7 +40661,7 @@ function requireParse() {
       type = "param";
     } else if (isExpressionStatement(parent) && !isPlaceholder(node2)) {
       type = "statement";
-      ancestors = ancestors.slice(0, -1);
+      ancestors2 = ancestors2.slice(0, -1);
     } else if (isStatement(node2) && isPlaceholder(node2)) {
       type = "statement";
     } else {
@@ -40674,18 +40674,18 @@ function requireParse() {
     placeholders2.push({
       name,
       type,
-      resolve: (ast) => resolveAncestors(ast, ancestors),
+      resolve: (ast) => resolveAncestors(ast, ancestors2),
       isDuplicate: placeholderNames.has(name)
     });
     placeholderNames.add(name);
   }
-  function resolveAncestors(ast, ancestors) {
+  function resolveAncestors(ast, ancestors2) {
     let parent = ast;
-    for (let i = 0; i < ancestors.length - 1; i++) {
+    for (let i = 0; i < ancestors2.length - 1; i++) {
       const {
         key: key3,
         index: index2
-      } = ancestors[i];
+      } = ancestors2[i];
       if (index2 === void 0) {
         parent = parent[key3];
       } else {
@@ -40695,7 +40695,7 @@ function requireParse() {
     const {
       key: key2,
       index
-    } = ancestors[ancestors.length - 1];
+    } = ancestors2[ancestors2.length - 1];
     return {
       parent,
       key: key2,
@@ -43387,12 +43387,12 @@ const TABLE_GLOBALS = /* @__PURE__ */ new Set([
 const GLOBAL_VALUES = /* @__PURE__ */ new Map([["undefined", void 0], ["NaN", NaN], ["Infinity", Infinity]]);
 const MAX_ALIAS_DEPTH$1 = 6;
 const NOT = Symbol("not-literal");
-function literalOf$2(n) {
+function literalOf$3(n) {
   if (libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isBooleanLiteral(n)) return n.value;
   if (libExports$2.isNullLiteral(n)) return null;
   if (libExports$2.isTemplateLiteral(n) && n.expressions.length === 0 && n.quasis.length === 1) return n.quasis[0].value.cooked ?? NOT;
   if (libExports$2.isUnaryExpression(n) && (n.operator === "-" || n.operator === "+" || n.operator === "!" || n.operator === "~")) {
-    const v = literalOf$2(n.argument);
+    const v = literalOf$3(n.argument);
     if (v === NOT) return NOT;
     const x = v;
     return n.operator === "-" ? -x : n.operator === "+" ? +x : n.operator === "!" ? !x : ~x;
@@ -43403,7 +43403,7 @@ function elementAt(arr, k, arrScope) {
   if (!Number.isInteger(k) || k < 0 || k >= arr.elements.length) return null;
   const e = arr.elements[k];
   if (!e || libExports$2.isSpreadElement(e)) return null;
-  const v = literalOf$2(e);
+  const v = literalOf$3(e);
   if (v !== NOT) return { kind: "literal", value: v };
   if (libExports$2.isIdentifier(e) && !arrScope.getBinding(e.name)) {
     if (GLOBAL_VALUES.has(e.name)) return { kind: "literal", value: GLOBAL_VALUES.get(e.name) };
@@ -43415,7 +43415,7 @@ function inertCallee(arr, k, arrScope) {
   if (k === null || !Number.isInteger(k) || k < 0 || k >= arr.elements.length) return false;
   const e = arr.elements[k];
   if (!e || libExports$2.isSpreadElement(e)) return false;
-  if (literalOf$2(e) !== NOT || libExports$2.isRegExpLiteral(e)) return true;
+  if (literalOf$3(e) !== NOT || libExports$2.isRegExpLiteral(e)) return true;
   return libExports$2.isIdentifier(e) && !arrScope.getBinding(e.name) && (TABLE_GLOBALS.has(e.name) || GLOBAL_VALUES.has(e.name));
 }
 function isWriteContext$1(m) {
@@ -43639,7 +43639,7 @@ function readsArgumentsReflectively(anyPath) {
 }
 function itemMayYield(e) {
   if (!e || libExports$2.isSpreadElement(e)) return false;
-  if (literalOf$2(e) !== NOT) return true;
+  if (literalOf$3(e) !== NOT) return true;
   return libExports$2.isIdentifier(e) && (GLOBAL_VALUES.has(e.name) || TABLE_GLOBALS.has(e.name));
 }
 function arrayTables(anyPath) {
@@ -43659,7 +43659,7 @@ function tableElementText(tb, k, source, available) {
   const e = tb.arr.elements[k];
   if (e === null) return "void 0";
   if (!e || libExports$2.isSpreadElement(e) || e.start == null || e.end == null) return null;
-  if (literalOf$2(e) !== NOT) return source.slice(e.start, e.end);
+  if (literalOf$3(e) !== NOT) return source.slice(e.start, e.end);
   if (libExports$2.isIdentifier(e) && !tb.arrScope.getBinding(e.name) && (GLOBAL_VALUES.has(e.name) || TABLE_GLOBALS.has(e.name) && available(e.name))) return e.name;
   return null;
 }
@@ -45006,15 +45006,15 @@ function parseCached(source) {
   if (parsedRecently.length > 2) parsedRecently.pop();
   return ast;
 }
-function planSandboxProgram(source, rootName, at) {
-  const loc = locateDecoder(source, rootName, at);
+function planSandboxProgram(source, rootName, at2) {
+  const loc = locateDecoder(source, rootName, at2);
   if (!loc.ok) return loc;
   const { programPath0, body, owner, rootIdx } = loc;
   const container = { strict: loc.strict };
   const programPath = { scope: loc.scope };
   return planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath);
 }
-function locateDecoder(source, rootName, at) {
+function locateDecoder(source, rootName, at2) {
   let ast;
   try {
     ast = parseCached(source);
@@ -45041,11 +45041,11 @@ function locateDecoder(source, rootName, at) {
     return m;
   };
   let owner = ownerOf(container.body);
-  if (!owner.has(rootName) && typeof at === "number") {
+  if (!owner.has(rootName) && typeof at2 === "number") {
     let found = null;
     traverse$6(ast, {
       FunctionDeclaration(p) {
-        if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at < p.node.start || at > p.node.end) return;
+        if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at2 < p.node.start || at2 > p.node.end) return;
         found = p;
       }
     });
@@ -46248,22 +46248,22 @@ function dynamicScope(ref, binding2, name, reassignCode) {
     if (!global2 && !isWithin(e, scopeRoot)) continue;
     const writes = evalWrites(e);
     if (writes && !writes.has(name)) continue;
-    const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
-    if (writes) return stop({ code: "callee-dynamic-scope", message: `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
+    const at2 = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
+    if (writes) return stop({ code: "callee-dynamic-scope", message: `${at2}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
     const v = e.getFunctionParent();
     const shadows = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
     if (global2 && !shadows) continue;
-    const p = { code: "callee-dynamic-scope", message: `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
+    const p = { code: "callee-dynamic-scope", message: `${at2}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
     if (shadows) return stop(p, first);
     first ??= p;
-    runtime ??= `${at}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
+    runtime ??= `${at2}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
   }
   const own = varScopeOf(binding2.scope);
   for (const fd of idx.functionDecls.get(name) ?? []) {
     if (fd.node === binding2.path.node) continue;
     if (varScopeOf(fd.parentPath.scope) !== own) continue;
-    const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : "同一作用域";
-    return stop({ code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` }, first);
+    const at2 = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : "同一作用域";
+    return stop({ code: reassignCode, message: `${at2}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` }, first);
   }
   return { problem: first, hard: null, runtime };
 }
@@ -46806,10 +46806,10 @@ function paramInTdz(b, n) {
   const fn = b.scope.block;
   if (!libExports$2.isFunction(fn) || typeof n.start !== "number" || typeof n.end !== "number") return false;
   const within2 = (p, s, e) => typeof p.start === "number" && typeof p.end === "number" && typeof s === "number" && typeof e === "number" && p.start <= s && e <= p.end;
-  const at = fn.params.findIndex((x) => within2(x, n.start, n.end));
-  if (at === -1) return false;
+  const at2 = fn.params.findIndex((x) => within2(x, n.start, n.end));
+  if (at2 === -1) return false;
   const own = fn.params.findIndex((x) => within2(x, b.identifier.start, b.identifier.end));
-  return own === -1 || own >= at;
+  return own === -1 || own >= at2;
 }
 function inertArg$1(a) {
   const n = a.node;
@@ -46882,9 +46882,9 @@ function proveCache(fn, root, cache2) {
   const writes = [];
   const reads = [];
   const valueStores = [];
-  const sameKey = (k, at) => {
+  const sameKey = (k, at2) => {
     if (!libExports$2.isIdentifier(k)) return "缓存的键不是局部变量";
-    const kb2 = at.scope.getBinding(k.name);
+    const kb2 = at2.scope.getBinding(k.name);
     if (!kb2 || kb2.scope !== fn.scope) return `缓存的键 ${k.name} 不是解码函数的局部变量`;
     if (keyBinding && keyBinding !== kb2) return "缓存的读写使用了不同的键";
     keyBinding = kb2;
@@ -48812,7 +48812,7 @@ const range = (n) => ({
   start: n && typeof n.start === "number" ? n.start : null,
   end: n && typeof n.end === "number" ? n.end : null
 });
-const compact = (n) => generate$1(n, { compact: true }).code.slice(0, 200);
+const compact$1 = (n) => generate$1(n, { compact: true }).code.slice(0, 200);
 function stripLoc(n) {
   libExports$2.traverseFast(n, (x) => {
     x.start = void 0;
@@ -49131,8 +49131,8 @@ function checkInert(stmt, fnScope, upTo) {
       if (!b || b.scope !== fnScope) return;
       if (b.kind === "param") return;
       const parent = p.parentPath;
-      const isCallee = !!parent && (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === p.node;
-      if (isCallee && b.path.isVariableDeclarator()) {
+      const isCallee2 = !!parent && (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === p.node;
+      if (isCallee2 && b.path.isVariableDeclarator()) {
         const init = b.path.node.init;
         if (libExports$2.isIdentifier(init)) {
           const ob = b.path.scope.getBinding(init.name);
@@ -49292,7 +49292,7 @@ function foldObjectAssembly(ast) {
       object: objectName,
       key: p.keys.slice(0, 6).join(",") + (p.keys.length > 6 ? ",…" : ""),
       range: { start: first.start ?? null, end: last.end ?? null },
-      original: compact(first).slice(0, 120),
+      original: compact$1(first).slice(0, 120),
       replaced: "并入对象字面量 " + objectName + " = {…}（" + p.keys.length + " 个属性" + (objectName !== p.name ? "，去掉中间变量 " + p.name : "") + "）",
       objectRange: range(init),
       propertyRange: range(init)
@@ -49373,15 +49373,15 @@ function inlineReadOnlyObjects(ast) {
         const argPaths = call.get("arguments");
         if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
         if (spec.params.some((p, i) => spec.typeofParams.has(p) && libExports$2.isIdentifier(args[i]) && !argPaths[i].scope.getBinding(args[i].name))) continue;
-        const before = { range: range(call.node), original: compact(call.node) };
+        const before = { range: range(call.node), original: compact$1(call.node) };
         const next = instantiate(spec, args);
         call.replaceWith(next);
-        applied.push({ kind: "object-proxy-call", object: name, key: key2, range: before.range, original: before.original, replaced: compact(next), objectRange, propertyRange: range(entry.prop) });
+        applied.push({ kind: "object-proxy-call", object: name, key: key2, range: before.range, original: before.original, replaced: compact$1(next), objectRange, propertyRange: range(entry.prop) });
       } else if (isLiteralValue(entry.value)) {
-        const before = { range: range(m.node), original: compact(m.node) };
+        const before = { range: range(m.node), original: compact$1(m.node) };
         const next = stripLoc(libExports$2.cloneNode(entry.value, true));
         m.replaceWith(next);
-        applied.push({ kind: "object-constant", object: name, key: key2, range: before.range, original: before.original, replaced: compact(next), objectRange, propertyRange: range(entry.prop) });
+        applied.push({ kind: "object-constant", object: name, key: key2, range: before.range, original: before.original, replaced: compact$1(next), objectRange, propertyRange: range(entry.prop) });
       }
     }
   }
@@ -49405,7 +49405,7 @@ function valueNode(v, scope2) {
   if (v < 0 || Object.is(v, -0)) return libExports$2.unaryExpression("-", libExports$2.numericLiteral(-v));
   return libExports$2.numericLiteral(v);
 }
-function hasCandidate$1(ast) {
+function hasCandidate$2(ast) {
   let found = false;
   libExports$2.traverseFast(ast.program, (n) => {
     if (found || !libExports$2.isCallExpression(n) || !(libExports$2.isFunctionExpression(n.callee) || libExports$2.isArrowFunctionExpression(n.callee))) return;
@@ -49414,7 +49414,7 @@ function hasCandidate$1(ast) {
   return found;
 }
 function inlineArrayConstants(ast) {
-  if (!hasCandidate$1(ast)) return [];
+  if (!hasCandidate$2(ast)) return [];
   traverse$6.cache?.clear?.();
   let program = null;
   traverse$6(ast, { Program(p) {
@@ -49766,6 +49766,935 @@ function inlineDecodedLocals(ast, isDecoded) {
   }
   return out;
 }
+const sub = (p, k) => p.get(k);
+const subs = (p, k) => p.get(k);
+const strip = (p) => {
+  let x = p;
+  while (libExports$2.isParenthesizedExpression(x.node)) x = sub(x, "expression");
+  return x;
+};
+const ancestors = (p) => {
+  const out = [];
+  for (let x = p; x; x = x.parentPath) out.push(x);
+  return out.reverse();
+};
+function treeOrder(a, b) {
+  const x = ancestors(a), y = ancestors(b);
+  let i = 0;
+  while (i < x.length && i < y.length && x[i].node === y[i].node) i++;
+  if (i === x.length || i === y.length || i === 0) return 0;
+  const p = x[i], q2 = y[i], keys = libExports$2.VISITOR_KEYS[x[i - 1].node.type] ?? [];
+  const slot = (z) => keys.indexOf(z.listKey ?? z.key);
+  const d = slot(p) - slot(q2) || Number(p.key) - Number(q2.key);
+  return d < 0 ? -1 : d > 0 ? 1 : 0;
+}
+function alwaysRuns(p, fn) {
+  const body = fn.node.body;
+  if (!libExports$2.isBlockStatement(body)) return false;
+  for (let q2 = p; q2?.parentPath; q2 = q2.parentPath) {
+    const parent = q2.parent, key2 = q2.listKey ?? q2.key;
+    if (parent === body) return true;
+    const ok = libExports$2.isSequenceExpression(parent) || libExports$2.isExpressionStatement(parent) || libExports$2.isVariableDeclaration(parent) || libExports$2.isParenthesizedExpression(parent) || libExports$2.isUnaryExpression(parent) || libExports$2.isBinaryExpression(parent) || libExports$2.isArrayExpression(parent) || libExports$2.isObjectExpression(parent) || libExports$2.isObjectProperty(parent) || libExports$2.isCallExpression(parent) || libExports$2.isNewExpression(parent) || libExports$2.isMemberExpression(parent) || libExports$2.isTemplateLiteral(parent) || libExports$2.isReturnStatement(parent) || libExports$2.isThrowStatement(parent) || libExports$2.isVariableDeclarator(parent) && key2 === "init" || libExports$2.isAssignmentExpression(parent) && !/^(?:&&|\|\||\?\?)=$/.test(parent.operator) || (libExports$2.isIfStatement(parent) || libExports$2.isConditionalExpression(parent)) && key2 === "test" || libExports$2.isLogicalExpression(parent) && key2 === "left" || libExports$2.isForStatement(parent) && key2 === "init";
+    if (!ok) return false;
+  }
+  return false;
+}
+function singleWrite(b) {
+  const d = b?.path.node;
+  if (!b || !["var", "let", "const"].includes(b.kind) || libExports$2.isProgram(b.scope.block) || !libExports$2.isVariableDeclarator(d) || !libExports$2.isIdentifier(d.id)) return null;
+  const decl = b.path.parentPath;
+  if (!decl || !libExports$2.isVariableDeclaration(decl.node) || libExports$2.isForXStatement(decl.parent) && decl.key === "left") return null;
+  let at2, value;
+  if (d.init) {
+    if (b.constantViolations.length) return null;
+    at2 = b.path;
+    value = sub(b.path, "init");
+  } else {
+    const w = b.constantViolations[0];
+    if (b.constantViolations.length !== 1 || !libExports$2.isAssignmentExpression(w.node, { operator: "=" }) || !libExports$2.isIdentifier(w.node.left, { name: b.identifier.name })) return null;
+    at2 = w;
+    value = sub(w, "right");
+  }
+  const fn = at2.getFunctionParent();
+  if (!fn || fn.node !== b.scope.getFunctionParent()?.path.node || !alwaysRuns(at2, fn) || evalMayWrite(b.scope.block, b.identifier.name)) return null;
+  return { at: at2, value, fn };
+}
+class RunOrder {
+  /** 函数 → 直接写在它里面的函数声明 → 提到这个声明的地方 */
+  hoisted = /* @__PURE__ */ new Map();
+  early = /* @__PURE__ */ new Map();
+  hoistedOf(fn) {
+    const had = this.hoisted.get(fn.node);
+    if (had) return had;
+    const found = /* @__PURE__ */ new Map();
+    fn.traverse({
+      Function(p) {
+        if (libExports$2.isFunctionDeclaration(p.node)) {
+          const name = p.node.id?.name, b = name ? p.parentPath.scope.getBinding(name) : void 0;
+          found.set(p.node, b ? b.referencePaths : []);
+        }
+        p.skip();
+      }
+    });
+    this.hoisted.set(fn.node, found);
+    return found;
+  }
+  /** 在 w 这次赋值完成之前就可能被调用的函数声明 */
+  earlyOf(w) {
+    const had = this.early.get(w.at.node);
+    if (had) return had;
+    const out = /* @__PURE__ */ new Set(), all = this.hoistedOf(w.fn);
+    let grown = true;
+    while (grown) {
+      grown = false;
+      for (const [node2, refs] of all) {
+        if (out.has(node2)) continue;
+        const reachable = refs.some((r) => {
+          const top = topFunction(r, w.fn);
+          if (top && all.has(top.node)) return top.node !== node2 && out.has(top.node);
+          return treeOrder(w.at, r) !== -1;
+        });
+        if (reachable) {
+          out.add(node2);
+          grown = true;
+        }
+      }
+    }
+    this.early.set(w.at.node, out);
+    return out;
+  }
+  /** read 一定在 w 这次赋值之后执行 */
+  after(w, read2) {
+    const top = topFunction(read2, w.fn);
+    if (top === void 0) return false;
+    if (!top) return treeOrder(w.at, read2) === -1;
+    return libExports$2.isFunctionDeclaration(top.node) ? !this.earlyOf(w).has(top.node) : treeOrder(w.at, top) === -1;
+  }
+}
+function topFunction(p, fn) {
+  let top = null;
+  for (let x = p; x; x = x.parentPath) {
+    if (x.node === fn.node) return top;
+    if (libExports$2.isFunction(x.node)) top = x;
+  }
+  return void 0;
+}
+function iifeArgument(b) {
+  if (!b || b.kind !== "param" || b.constantViolations.length) return null;
+  const fn = b.scope.path, n = fn.node, name = b.identifier.name;
+  if (!(libExports$2.isFunctionExpression(n) || libExports$2.isArrowFunctionExpression(n)) || n.generator || n.async || n.params.some((p) => !libExports$2.isIdentifier(p))) return null;
+  const index = n.params.findIndex((p) => libExports$2.isIdentifier(p, { name }));
+  if (index < 0 || n.params.filter((p) => libExports$2.isIdentifier(p, { name })).length !== 1 || calledByName(fn)) return null;
+  let callee = fn, shift = 0;
+  while (callee.parentPath && libExports$2.isParenthesizedExpression(callee.parent)) callee = callee.parentPath;
+  const m = callee.parent;
+  if (libExports$2.isMemberExpression(m) && m.object === callee.node && !m.computed && libExports$2.isIdentifier(m.property, { name: "call" })) {
+    callee = callee.parentPath;
+    shift = 1;
+  }
+  if (!callee.parentPath || !libExports$2.isCallExpression(callee.parent) || callee.parent.callee !== callee.node) return null;
+  const args = subs(callee.parentPath, "arguments"), at2 = index + shift;
+  if (!args[at2] || args.slice(0, at2 + 1).some((x) => !libExports$2.isExpression(x.node)) || evalMayWrite(n, name) || usesArguments(fn)) return null;
+  return args[at2];
+}
+function calledByName(fn) {
+  const id = libExports$2.isFunctionExpression(fn.node) ? fn.node.id : null;
+  return !!id && !!fn.scope.getBinding(id.name)?.referenced;
+}
+function usesArguments(fn) {
+  let found = false;
+  fn.traverse({
+    Function(p) {
+      if (!libExports$2.isArrowFunctionExpression(p.node)) p.skip();
+    },
+    Identifier(p) {
+      if (p.node.name === "arguments" && p.isReferencedIdentifier()) {
+        found = true;
+        p.stop();
+      }
+    }
+  });
+  return found;
+}
+class Bail extends Error {
+}
+const bail = () => {
+  throw new Bail();
+};
+const isFn$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const prim = (v) => typeof v === "object" && v !== null ? bail() : v;
+const truthy = (v) => typeof v === "object" && v !== null ? true : !!v;
+class Env {
+  constructor(outer2, args) {
+    this.outer = outer2;
+    this.args = args;
+  }
+  vars = /* @__PURE__ */ new Map();
+  find(b) {
+    return this.vars.has(b) ? this : this.outer?.find(b) ?? null;
+  }
+  get(b) {
+    return this.vars.get(b);
+  }
+  set(b, v) {
+    this.vars.set(b, v);
+  }
+  /** 箭头函数没有自己的 arguments，用外面的 */
+  argsOf() {
+    return this.args ?? this.outer?.argsOf() ?? null;
+  }
+}
+const STRING_METHODS = /* @__PURE__ */ new Set(["charAt", "charCodeAt", "codePointAt", "indexOf", "lastIndexOf", "slice", "substring", "substr", "split", "concat", "toLowerCase", "toUpperCase", "trim"]);
+const ARRAY_READS = /* @__PURE__ */ new Set(["join", "slice", "concat", "indexOf", "map"]);
+const ARRAY_WRITES = /* @__PURE__ */ new Set(["push", "pop", "shift", "unshift", "reverse"]);
+const BUILTINS$1 = /* @__PURE__ */ new Set(["String", "Array", "Number", "parseInt", "undefined", "arguments"]);
+const MAX_STEPS$1 = 2e5;
+function readsOnly(ref) {
+  const m = ref.parent, p = ref.parentPath?.parent;
+  if (!libExports$2.isMemberExpression(m) || m.object !== ref.node || !p) return false;
+  if ((libExports$2.isCallExpression(p) || libExports$2.isNewExpression(p) || libExports$2.isOptionalCallExpression(p)) && p.callee === m) {
+    const k = memberName$3(m);
+    return k !== null && k !== "map" && libExports$2.isCallExpression(p) && ARRAY_READS.has(k);
+  }
+  return !writesMember(ref.parentPath);
+}
+function writesMember(m) {
+  const p = m.parent;
+  return libExports$2.isTaggedTemplateExpression(p) || libExports$2.isUpdateExpression(p) || libExports$2.isUnaryExpression(p, { operator: "delete" }) || libExports$2.isPattern(p) || libExports$2.isRestElement(p) || (libExports$2.isAssignmentExpression(p) || libExports$2.isForXStatement(p)) && p.left === m.node || libExports$2.isObjectProperty(p) && libExports$2.isObjectPattern(m.parentPath?.parent);
+}
+const within$1 = (b, p) => b.scope.path.node === p.node || !!b.scope.path.findParent((x) => x.node === p.node);
+function provenPure(root, inner, outside) {
+  const own = inner ?? root;
+  if (libExports$2.isArrowFunctionExpression(own.node) && usesArguments(own)) return false;
+  const fine = (p) => {
+    const n = p.node;
+    if (libExports$2.isThisExpression(n) || libExports$2.isSuper(n) || libExports$2.isAwaitExpression(n) || libExports$2.isYieldExpression(n) || libExports$2.isNewExpression(n) || libExports$2.isTaggedTemplateExpression(n) || libExports$2.isClass(n) || libExports$2.isWithStatement(n) || libExports$2.isTryStatement(n) || libExports$2.isThrowStatement(n) || libExports$2.isForInStatement(n) || libExports$2.isImport(n) || libExports$2.isMetaProperty(n) || libExports$2.isDebuggerStatement(n)) return false;
+    if (libExports$2.isFunction(n)) {
+      if (n.async || n.generator || libExports$2.isObjectMethod(n)) return false;
+      if (p.node !== root.node && libExports$2.isLoop(p.findParent((x) => x.node === root.node || libExports$2.isLoop(x.node))?.node)) return false;
+    }
+    const target = libExports$2.isAssignmentExpression(n) ? n.left : libExports$2.isUpdateExpression(n) ? n.argument : null;
+    if (libExports$2.isUnaryExpression(n, { operator: "delete" })) return false;
+    if (target) {
+      const base2 = libExports$2.isMemberExpression(target) ? target.object : target;
+      const b2 = libExports$2.isIdentifier(base2) ? p.scope.getBinding(base2.name) : void 0;
+      if (!b2 || !within$1(b2, own)) return false;
+      if (b2.kind === "param" && usesArguments(own)) return false;
+    }
+    if (!p.isReferencedIdentifier()) return true;
+    const name = n.name, b = p.scope.getBinding(name);
+    if (!b) return BUILTINS$1.has(name);
+    if (!within$1(b, root)) {
+      outside.add(b);
+      return true;
+    }
+    if (!inner || within$1(b, inner)) return true;
+    const d = b.path.node;
+    return readsOnly(p) || libExports$2.isCallExpression(p.parent) && p.parent.callee === n || libExports$2.isVariableDeclarator(d) && (libExports$2.isStringLiteral(d.init) || libExports$2.isNumericLiteral(d.init));
+  };
+  let ok = fine(root);
+  if (ok) root.traverse({ enter(p) {
+    if (!fine(p)) {
+      ok = false;
+      p.stop();
+    }
+  } });
+  return ok;
+}
+class Machine {
+  constructor(outside) {
+    this.outside = outside;
+  }
+  /** 查过写死的表，或者用过 String.fromCharCode */
+  tableUsed = false;
+  steps = 0;
+  /** 调用时传进来的：从这里面取一项不算查表 */
+  given = /* @__PURE__ */ new Set();
+  /** 正在执行的函数 */
+  active = /* @__PURE__ */ new Set();
+  run(c, args) {
+    const first = !this.active.has(c.fn.node);
+    this.active.add(c.fn.node);
+    const v = this.body(c, args);
+    if (first) this.active.delete(c.fn.node);
+    return v;
+  }
+  body(c, args) {
+    const env = new Env(c.env, libExports$2.isArrowFunctionExpression(c.fn.node) ? null : args);
+    for (const a of [args, ...args]) this.given.add(a);
+    subs(c.fn, "params").forEach((p, i) => {
+      const n = p.node;
+      if (libExports$2.isIdentifier(n)) env.set(this.bindingOf(p), args[i]);
+      else if (libExports$2.isRestElement(n) && libExports$2.isIdentifier(n.argument)) {
+        const rest = args.slice(i);
+        this.given.add(rest);
+        env.set(this.bindingOf(sub(p, "argument")), rest);
+      } else if (libExports$2.isAssignmentPattern(n) && libExports$2.isIdentifier(n.left)) env.set(this.bindingOf(sub(p, "left")), args[i] === void 0 ? this.eval(sub(p, "right"), env) : args[i]);
+      else bail();
+    });
+    const body = sub(c.fn, "body");
+    if (!libExports$2.isBlockStatement(body.node)) return this.eval(body, env);
+    const r = this.exec(body, env);
+    return r && typeof r === "object" ? r.ret : void 0;
+  }
+  bindingOf(p) {
+    return p.scope.getBinding(p.node.name) ?? bail();
+  }
+  tick() {
+    if (++this.steps > MAX_STEPS$1) bail();
+  }
+  exec(p, env) {
+    this.tick();
+    const n = p.node;
+    switch (n.type) {
+      case "BlockStatement":
+        for (const s of subs(p, "body")) {
+          const r = this.exec(s, env);
+          if (r) return r;
+        }
+        return null;
+      case "ExpressionStatement":
+        this.eval(sub(p, "expression"), env);
+        return null;
+      case "VariableDeclaration":
+        for (const d of subs(p, "declarations")) {
+          const { id, init } = d.node;
+          if (!libExports$2.isIdentifier(id)) bail();
+          if (init) env.set(this.bindingOf(sub(d, "id")), this.eval(sub(d, "init"), env));
+          else if (n.kind !== "var") env.set(this.bindingOf(sub(d, "id")), void 0);
+        }
+        return null;
+      case "ReturnStatement":
+        return { ret: n.argument ? this.eval(sub(p, "argument"), env) : void 0 };
+      case "IfStatement":
+        if (truthy(this.eval(sub(p, "test"), env))) return this.exec(sub(p, "consequent"), env);
+        return n.alternate ? this.exec(sub(p, "alternate"), env) : null;
+      case "ForOfStatement":
+        return this.forOf(p, n, env);
+      case "ForStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+        return this.loop(p, n, env);
+      case "BreakStatement":
+        return n.label ? bail() : "break";
+      case "ContinueStatement":
+        return n.label ? bail() : "continue";
+      case "FunctionDeclaration":
+      case "EmptyStatement":
+        return null;
+      default:
+        return bail();
+    }
+  }
+  forOf(p, n, env) {
+    const list = this.eval(sub(p, "right"), env);
+    if (n.await || !libExports$2.isVariableDeclaration(n.left) || !libExports$2.isIdentifier(n.left.declarations[0].id) || !(Array.isArray(list) || typeof list === "string")) return bail();
+    const id = sub(subs(sub(p, "left"), "declarations")[0], "id");
+    for (const x of list) {
+      this.tick();
+      env.set(this.bindingOf(id), x);
+      const r = this.exec(sub(p, "body"), env);
+      if (r === "break") break;
+      if (r && r !== "continue") return r;
+    }
+    return null;
+  }
+  loop(p, n, env) {
+    if (libExports$2.isForStatement(n) && n.init) {
+      if (libExports$2.isVariableDeclaration(n.init)) this.exec(sub(p, "init"), env);
+      else this.eval(sub(p, "init"), env);
+    }
+    for (let first = libExports$2.isDoWhileStatement(n); ; first = false) {
+      this.tick();
+      if (!first && n.test && !truthy(this.eval(sub(p, "test"), env))) return null;
+      const r = this.exec(sub(p, "body"), env);
+      if (r === "break") return null;
+      if (r && r !== "continue") return r;
+      if (libExports$2.isForStatement(n) && n.update) this.eval(sub(p, "update"), env);
+    }
+  }
+  read(p, env) {
+    const name = p.node.name, b = p.scope.getBinding(name);
+    if (!b) return name === "undefined" ? void 0 : name === "arguments" ? env.argsOf() ?? bail() : bail();
+    if (this.outside.has(b)) return this.outside.get(b);
+    const e = env.find(b);
+    if (e) return e.get(b);
+    if (b.kind === "hoisted" && libExports$2.isFunctionDeclaration(b.path.node) && !b.constantViolations.length) return { fn: b.path, env };
+    return b.kind === "var" && libExports$2.isVariableDeclarator(b.path.node) && this.active.has(b.scope.block) ? void 0 : bail();
+  }
+  assign(target, v, env) {
+    const n = target.node;
+    if (libExports$2.isIdentifier(n)) {
+      const b = this.bindingOf(target);
+      (env.find(b) ?? env).set(b, v);
+      return v;
+    }
+    if (!libExports$2.isMemberExpression(n) || !n.computed) return bail();
+    const o = this.eval(sub(target, "object"), env), k = prim(this.eval(sub(target, "property"), env));
+    if (!Array.isArray(o) || typeof k !== "number" || !Number.isInteger(k) || k < 0 || k > o.length) return bail();
+    o[k] = v;
+    return v;
+  }
+  eval(p, env) {
+    this.tick();
+    const n = p.node, at2 = (k) => this.eval(sub(p, k), env);
+    switch (n.type) {
+      case "StringLiteral":
+      case "NumericLiteral":
+      case "BooleanLiteral":
+        return n.value;
+      case "NullLiteral":
+        return null;
+      case "Identifier":
+        return this.read(p, env);
+      case "ParenthesizedExpression":
+        return at2("expression");
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return { fn: p, env };
+      case "SequenceExpression": {
+        let v;
+        for (const x of subs(p, "expressions")) v = this.eval(x, env);
+        return v;
+      }
+      case "ConditionalExpression":
+        return truthy(at2("test")) ? at2("consequent") : at2("alternate");
+      case "LogicalExpression": {
+        const a = at2("left");
+        return (n.operator === "&&" ? truthy(a) : n.operator === "||" ? !truthy(a) : a === null || a === void 0) ? at2("right") : a;
+      }
+      case "ArrayExpression":
+        return subs(p, "elements").map((x) => x.node && libExports$2.isExpression(x.node) ? this.eval(x, env) : bail());
+      case "TemplateLiteral": {
+        const xs = subs(p, "expressions");
+        return n.quasis.map((q2, i) => (q2.value.cooked ?? bail()) + (xs[i] ? String(prim(this.eval(xs[i], env))) : "")).join("");
+      }
+      case "UnaryExpression": {
+        const v = at2("argument");
+        switch (n.operator) {
+          case "!":
+            return !truthy(v);
+          case "-":
+            return -prim(v);
+          case "+":
+            return +prim(v);
+          case "~":
+            return ~prim(v);
+          case "void":
+            return void 0;
+          default:
+            return bail();
+        }
+      }
+      case "BinaryExpression":
+        return libExports$2.isPrivateName(n.left) ? bail() : this.binary(n.operator, prim(at2("left")), prim(at2("right")));
+      case "UpdateExpression": {
+        const old = Number(prim(at2("argument"))), next = n.operator === "++" ? old + 1 : old - 1;
+        this.assign(sub(p, "argument"), next, env);
+        return n.prefix ? next : old;
+      }
+      case "AssignmentExpression": {
+        if (n.operator === "=") return this.assign(sub(p, "left"), at2("right"), env);
+        if (/^(?:&&|\|\||\?\?)=$/.test(n.operator)) return bail();
+        const a = prim(at2("left"));
+        return this.assign(sub(p, "left"), this.binary(n.operator.slice(0, -1), a, prim(at2("right"))), env);
+      }
+      case "MemberExpression":
+        return this.member(p, n, env);
+      case "CallExpression":
+        return this.callExpression(p, n, env);
+      default:
+        return bail();
+    }
+  }
+  binary(op, a, b) {
+    switch (op) {
+      case "+":
+        return a + b;
+      case "-":
+        return a - b;
+      case "*":
+        return a * b;
+      case "/":
+        return a / b;
+      case "%":
+        return a % b;
+      case "**":
+        return a ** b;
+      case "|":
+        return a | b;
+      case "&":
+        return a & b;
+      case "^":
+        return a ^ b;
+      case "<<":
+        return a << b;
+      case ">>":
+        return a >> b;
+      case ">>>":
+        return a >>> b;
+      case "<":
+        return a < b;
+      case "<=":
+        return a <= b;
+      case ">":
+        return a > b;
+      case ">=":
+        return a >= b;
+      case "===":
+        return a === b;
+      case "!==":
+        return a !== b;
+      // eslint-disable-next-line eqeqeq
+      case "==":
+        return a == b;
+      // eslint-disable-next-line eqeqeq
+      case "!=":
+        return a != b;
+      default:
+        return bail();
+    }
+  }
+  member(p, n, env) {
+    const o = this.eval(sub(p, "object"), env);
+    if (typeof o !== "string" && !Array.isArray(o)) return bail();
+    const k = n.computed ? prim(this.eval(sub(p, "property"), env)) : memberName$3(n);
+    if (k === "length") return o.length;
+    const i = typeof k === "string" && /^(?:0|[1-9]\d{0,9})$/.test(k) ? Number(k) : k;
+    if (typeof i !== "number" || !Number.isInteger(i) || i < 0) return bail();
+    if (i >= o.length) return o === env.argsOf() ? void 0 : bail();
+    if (!this.given.has(o)) this.tableUsed = true;
+    return o[i];
+  }
+  callExpression(p, n, env) {
+    const callee = sub(p, "callee"), c = callee.node;
+    const args = () => subs(p, "arguments").flatMap((a) => {
+      if (!libExports$2.isSpreadElement(a.node)) return [this.eval(a, env)];
+      const v = this.eval(sub(a, "argument"), env);
+      return Array.isArray(v) ? v : bail();
+    });
+    if (libExports$2.isIdentifier(c) && !callee.scope.getBinding(c.name)) {
+      const v = args().map(prim);
+      if (c.name === "parseInt" && v.length && v.length <= 2) return parseInt(String(v[0]), v[1] === void 0 ? void 0 : Number(v[1]));
+      if (c.name === "String" && v.length === 1) return String(v[0]);
+      if (c.name === "Number" && v.length === 1) return Number(v[0]);
+      return bail();
+    }
+    if (libExports$2.isMemberExpression(c)) {
+      const k = memberName$3(c), whole = builtinPath(callee);
+      if (k === null) return bail();
+      if (whole === "String.fromCharCode" || whole === "String.fromCharCode.apply") {
+        const v = args(), codes = whole.endsWith("apply") ? v[1] : v;
+        if (!Array.isArray(codes)) return bail();
+        this.tableUsed = true;
+        return String.fromCharCode(...codes.map((x) => Number(prim(x))));
+      }
+      const via = whole === "Array.from" ? "slice" : k === "call" ? arrayMethod(sub(callee, "object")) : null;
+      if (via) {
+        const v = args();
+        if (!Array.isArray(v[0]) || !ARRAY_READS.has(via) || whole === "Array.from" && v.length !== 1) return bail();
+        const r = this.method(v[0], via, v.slice(1));
+        if (this.given.has(v[0]) && via === "slice") this.given.add(r);
+        return r;
+      }
+      const o = this.eval(sub(callee, "object"), env);
+      return isFn$1(o) ? bail() : this.method(o, k, args());
+    }
+    const f = this.eval(callee, env);
+    return isFn$1(f) ? this.run(f, args()) : bail();
+  }
+  method(o, k, args) {
+    if (typeof o === "string") {
+      if (!STRING_METHODS.has(k)) return bail();
+      if (k === "charAt" || k === "charCodeAt" || k === "codePointAt") {
+        const i = args.length ? Number(prim(args[0])) : 0;
+        if (!(i >= 0 && i < o.length)) return bail();
+        if (!this.given.has(o)) this.tableUsed = true;
+      }
+      return o[k](...args.map(prim));
+    }
+    if (Array.isArray(o)) {
+      if (k === "map") {
+        const f = args[0];
+        return isFn$1(f) && f.fn.node.params.length <= 2 && !usesArguments(f.fn) ? o.map((x, i) => this.run(f, [x, i])) : bail();
+      }
+      if (k === "join") return o.some((x) => typeof x === "object" && x !== null) ? bail() : o.join(args.length ? String(prim(args[0])) : ",");
+      return ARRAY_READS.has(k) || ARRAY_WRITES.has(k) ? o[k](...args) : bail();
+    }
+    if (typeof o === "number" && k === "toString") return o.toString(args.length ? Number(prim(args[0])) : 10);
+    return bail();
+  }
+}
+function builtinPath(p) {
+  const n = p.node;
+  if (libExports$2.isIdentifier(n)) return p.scope.getBinding(n.name) ? null : n.name;
+  if (!libExports$2.isMemberExpression(n)) return null;
+  const k = memberName$3(n), o = builtinPath(sub(p, "object"));
+  return k && o ? o + "." + k : null;
+}
+function arrayMethod(p) {
+  const n = p.node;
+  if (!libExports$2.isMemberExpression(n)) return null;
+  return builtinPath(sub(p, "object")) === "Array.prototype" || libExports$2.isArrayExpression(n.object) && !n.object.elements.length ? memberName$3(n) : null;
+}
+const quiet = (f) => {
+  try {
+    return f();
+  } catch (e) {
+    if (e instanceof Bail || e instanceof RangeError) return null;
+    throw e;
+  }
+};
+function constant(p) {
+  let plain = true;
+  libExports$2.traverseFast(p.node, (n) => {
+    if (libExports$2.isIdentifier(n) || libExports$2.isFunction(n) || libExports$2.isThisExpression(n)) plain = plain && libExports$2.isIdentifier(n);
+  });
+  return plain ? quiet(() => ({ v: new Machine(/* @__PURE__ */ new Map()).eval(p, new Env(null, null)) })) : null;
+}
+function constantArgument(p) {
+  const n = p.node;
+  if (libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isBooleanLiteral(n)) return { v: n.value };
+  if (!libExports$2.isUnaryExpression(n) && !libExports$2.isBinaryExpression(n) && !libExports$2.isParenthesizedExpression(n)) return null;
+  const c = constant(p);
+  return c && (typeof c.v === "string" || typeof c.v === "number" || typeof c.v === "boolean") ? { v: c.v } : null;
+}
+const flat$1 = (v) => Array.isArray(v) ? v.length > 0 && v.every((x) => typeof x !== "object") : !isFn$1(v);
+const isPlain = (n) => libExports$2.isFunctionExpression(n) || libExports$2.isArrowFunctionExpression(n);
+function pureDecoderOf(b) {
+  const writes = [];
+  let expr = null;
+  if (b.kind === "hoisted") {
+    if (libExports$2.isFunctionDeclaration(b.path.node) && !b.constantViolations.length && !libExports$2.isProgram(b.scope.block) && !evalMayWrite(b.scope.block, b.identifier.name)) expr = b.path;
+  } else if (b.kind === "param") expr = iifeArgument(b);
+  else {
+    const w = singleWrite(b);
+    if (w) {
+      writes.push(w);
+      expr = w.value;
+    }
+  }
+  if (!expr) return null;
+  expr = strip(expr);
+  let root = expr, inner = null;
+  if (!libExports$2.isFunction(expr.node)) {
+    if (!libExports$2.isCallExpression(expr.node)) return null;
+    const maker = strip(sub(expr, "callee"));
+    if (!isPlain(maker.node) || calledByName(maker)) return null;
+    root = maker;
+    let ret = sub(maker, "body");
+    if (libExports$2.isBlockStatement(ret.node)) {
+      const last = subs(ret, "body").slice(-1)[0];
+      ret = last && libExports$2.isReturnStatement(last.node) && last.node.argument ? sub(last, "argument") : null;
+    }
+    inner = ret && isPlain(strip(ret).node) ? strip(ret) : null;
+    if (!inner) return null;
+  }
+  const used = /* @__PURE__ */ new Set();
+  if (!provenPure(root, inner, used)) return null;
+  const outside = /* @__PURE__ */ new Map();
+  for (const o of used) {
+    if (o === b) return null;
+    let from = iifeArgument(o);
+    if (!from) {
+      const w = singleWrite(o);
+      if (!w) return null;
+      writes.push(w);
+      from = w.value;
+    }
+    const c = constant(from);
+    if (!c || !flat$1(c.v) || Array.isArray(c.v) && !o.referencePaths.every(readsOnly)) return null;
+    outside.set(o, c.v);
+  }
+  const none = new Env(null, null);
+  let made = { fn: root, env: none };
+  if (inner) {
+    const args = subs(expr, "arguments").map((a) => libExports$2.isExpression(a.node) ? constant(a) : null);
+    if (args.some((a) => !a || !flat$1(a.v))) return null;
+    made = quiet(() => new Machine(outside).run({ fn: root, env: none }, args.map((a) => a.v)));
+    if (made === null || !isFn$1(made) || made.fn.node !== inner.node) return null;
+  }
+  const fn = made, seen = /* @__PURE__ */ new Map();
+  return {
+    name: b.identifier.name,
+    writes,
+    call(args) {
+      const key2 = JSON.stringify(args);
+      let r = seen.get(key2);
+      if (r === void 0) {
+        const m = new Machine(outside), v = quiet(() => m.run(fn, args.slice()));
+        r = typeof v === "string" && m.tableUsed ? v : null;
+        seen.set(key2, r);
+      }
+      return r;
+    }
+  };
+}
+const decoderReady = (d, at2, order) => d.writes.every((w) => order.after(w, at2));
+const newPureDecodeState = () => ({ scopes: /* @__PURE__ */ new Set() });
+const compact = (n) => generate$1(n, { compact: true, comments: false }).code;
+const rangeOf = (n) => ({ start: n.start ?? null, end: n.end ?? null });
+const at = (n, from) => {
+  n.start = from.start;
+  n.end = from.end;
+  n.loc = from.loc;
+  return n;
+};
+function argumentOf(p) {
+  const n = p.node;
+  if (libExports$2.isAssignmentExpression(n, { operator: "=" }) && libExports$2.isIdentifier(n.left)) {
+    const c = constantArgument(sub(p, "right"));
+    return c ? { v: c.v, effect: n } : null;
+  }
+  return constantArgument(p);
+}
+function hasCandidate$1(ast) {
+  let found = false;
+  const fixed2 = (a) => libExports$2.isLiteral(a) || libExports$2.isUnaryExpression(a) || libExports$2.isBinaryExpression(a) || libExports$2.isAssignmentExpression(a) || libExports$2.isParenthesizedExpression(a);
+  libExports$2.traverseFast(ast.program, (n) => {
+    if (!found && libExports$2.isCallExpression(n) && libExports$2.isIdentifier(n.callee) && n.arguments.length && n.arguments.every(fixed2)) found = true;
+  });
+  return found;
+}
+const isCallee = (p) => (libExports$2.isCallExpression(p.parent) || libExports$2.isOptionalCallExpression(p.parent) || libExports$2.isNewExpression(p.parent)) && p.parent.callee === p.node || libExports$2.isTaggedTemplateExpression(p.parent) && p.parent.tag === p.node;
+function decodeCalls(ast, scopes, out) {
+  traverse$6.cache?.clear?.();
+  const calls = /* @__PURE__ */ new Map();
+  traverse$6(ast, {
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports$2.isIdentifier(c) || !p.node.arguments.length || isCallee(p)) return;
+      const b = p.scope.getBinding(c.name);
+      if (!b || libExports$2.isProgram(b.scope.block)) return;
+      const list = calls.get(b);
+      if (list) list.push(p);
+      else calls.set(b, [p]);
+    }
+  });
+  const order = new RunOrder(), todo = [];
+  for (const [b, list] of calls) {
+    const ready = list.map((p) => ({ p, args: subs(p, "arguments").map(argumentOf) })).filter((x) => x.args.every((a) => a !== null));
+    const d = ready.length ? pureDecoderOf(b) : null;
+    if (!d) continue;
+    for (const { p, args } of ready) {
+      const value = d.call(args.map((a) => a.v));
+      if (value === null || !decoderReady(d, p, order)) continue;
+      todo.push({ p, value, effects: args.flatMap((a) => a.effect ? [a.effect] : []) });
+      const fn = b.scope.getFunctionParent();
+      if (fn) scopes.add(fn.block);
+    }
+  }
+  for (const { p, value, effects } of todo) {
+    const n = p.node, lit2 = at(libExports$2.stringLiteral(value), n), next = effects.length ? at(libExports$2.sequenceExpression([...effects, lit2]), n) : lit2;
+    out.push({ rule: "pure-decoder", range: rangeOf(n), original: compact(n), replaced: compact(next) });
+    p.replaceWith(next);
+    p.skip();
+  }
+}
+function literalOf$2(n) {
+  if (libExports$2.isParenthesizedExpression(n)) return literalOf$2(n.expression);
+  if (libExports$2.isSequenceExpression(n)) return literalOf$2(n.expressions[n.expressions.length - 1]);
+  if (libExports$2.isUnaryExpression(n, { operator: "-" }) && libExports$2.isNumericLiteral(n.argument)) return n;
+  return libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isBooleanLiteral(n) ? n : null;
+}
+function inlineAliases(ast, scopes, out) {
+  traverse$6.cache?.clear?.();
+  const fns = [];
+  traverse$6(ast, { Function(p) {
+    if (scopes.has(p.node)) fns.push(p);
+  } });
+  const order = new RunOrder(), todo = [];
+  for (const fn of fns) {
+    for (const [name, b] of Object.entries(fn.scope.bindings)) {
+      if (!b.referenced) continue;
+      const w = singleWrite(b), value = w ? literalOf$2(w.value.node) : null;
+      if (!w || !value) continue;
+      for (const r of b.referencePaths) {
+        if (!libExports$2.isIdentifier(r.node, { name }) || isCallee(r) || libExports$2.isUnaryExpression(r.parent, { operator: "delete" }) || libExports$2.isUnaryExpression(r.parent, { operator: "typeof" })) continue;
+        if (order.after(w, r)) todo.push({ r, value, name });
+      }
+    }
+  }
+  for (const { r, value, name } of todo) {
+    const n = r.node, parent = r.parent, lit2 = at(libExports$2.cloneNode(value, true, true), n);
+    if (libExports$2.isObjectProperty(parent) && parent.shorthand && parent.value === n) parent.shorthand = false;
+    out.push({ rule: "decoded-local", range: rangeOf(n), original: name, replaced: compact(lit2) });
+    r.replaceWith(lit2);
+    r.skip();
+  }
+}
+function inlinePureDecoders(ast, state) {
+  const out = [], { scopes } = state;
+  if (!scopes) return out;
+  if (hasCandidate$1(ast)) decodeCalls(ast, scopes, out);
+  if (!scopes.size) {
+    state.scopes = null;
+    return out;
+  }
+  inlineAliases(ast, scopes, out);
+  return out;
+}
+const keyOf$3 = (p) => {
+  if (p.computed) return null;
+  const k = p.key;
+  return libExports$2.isIdentifier(k) ? k.name : libExports$2.isStringLiteral(k) ? k.value : libExports$2.isNumericLiteral(k) ? String(k.value) : null;
+};
+function ignoresThis(fn) {
+  let ok = true;
+  libExports$2.traverseFast(fn, (n) => {
+    if (libExports$2.isThisExpression(n) || libExports$2.isWithStatement(n) || libExports$2.isSuper(n) || (libExports$2.isCallExpression(n) || libExports$2.isOptionalCallExpression(n)) && libExports$2.isIdentifier(n.callee, { name: "eval" })) ok = false;
+  });
+  return ok;
+}
+class Definitions {
+  exportsOf = /* @__PURE__ */ new Map();
+  objects = /* @__PURE__ */ new Map();
+  tables = /* @__PURE__ */ new Map();
+  /** 表达式的值一定是哪个函数；不知道：null */
+  resolve(expr, depth = 0) {
+    if (depth > 8) return null;
+    const p = strip(expr), n = p.node;
+    if (libExports$2.isFunctionExpression(n) || libExports$2.isArrowFunctionExpression(n)) return p;
+    if (libExports$2.isIdentifier(n)) {
+      const b = p.scope.getBinding(n.name);
+      if (!b) return null;
+      if (b.kind === "hoisted") {
+        if (depth && libExports$2.isProgram(b.scope.block)) return null;
+        return libExports$2.isFunctionDeclaration(b.path.node) && !b.constantViolations.length && !evalMayWrite(b.scope.block, n.name) ? b.path : null;
+      }
+      const from = b.kind === "param" ? iifeArgument(b) : singleWrite(b)?.value;
+      return from ? this.resolve(from, depth + 1) : null;
+    }
+    if (libExports$2.isMemberExpression(n)) {
+      const k = memberName$3(n), v = k === null ? void 0 : this.members(sub(p, "object"), depth + 1)?.get(k);
+      return !v ? null : libExports$2.isObjectMethod(v.node) ? v : this.resolve(v, depth + 1);
+    }
+    return null;
+  }
+  /** 一个对象有哪些属性（名字 → 值）；不知道：null */
+  members(obj, depth) {
+    const p = strip(obj), n = p.node;
+    if (depth > 8) return null;
+    if (libExports$2.isCallExpression(n)) return this.required(p, n);
+    const b = libExports$2.isIdentifier(n) ? p.scope.getBinding(n.name) : void 0, w = singleWrite(b);
+    if (!b || !w) return null;
+    const v = strip(w.value);
+    if (libExports$2.isCallExpression(v.node)) return this.required(v, v.node);
+    return libExports$2.isObjectExpression(v.node) ? this.literal(b, v) : null;
+  }
+  /** e(21725)：那个模块导出的 */
+  required(call, n) {
+    const callee = strip(sub(call, "callee")), id = n.arguments[0];
+    if (!libExports$2.isIdentifier(callee.node) || n.arguments.length !== 1 || !(libExports$2.isNumericLiteral(id) || libExports$2.isStringLiteral(id))) return null;
+    const name = callee.node.name, b = callee.scope.getBinding(name), from = b?.scope.path;
+    if (!b || !from || b.kind !== "param" || b.constantViolations.length || !libExports$2.isFunction(from.node) || !libExports$2.isIdentifier(from.node.params[2], { name }) || evalMayWrite(from.node, name)) return null;
+    const target = this.moduleTable(from)?.get(String(id.value));
+    return target ? this.exported(target) : null;
+  }
+  /** 模块函数 (module, exports, require) 用 require.d 导出的名字 → 取值函数返回的表达式 */
+  exported(fn) {
+    const had = this.exportsOf.get(fn.node);
+    if (had !== void 0) return had;
+    this.exportsOf.set(fn.node, null);
+    const ps = fn.node.params;
+    if (ps.length !== 3 || ps.some((p) => !libExports$2.isIdentifier(p))) return null;
+    const [mod, exp, req] = ps.map((p) => fn.scope.getOwnBinding(p.name));
+    if (!mod || !exp || !req || mod === exp || [mod, exp, req].some((b) => b.constantViolations.length) || mod.referenced || evalMayWrite(fn.node, exp.identifier.name) || usesArguments(fn)) return null;
+    const out = /* @__PURE__ */ new Map();
+    const add = (k, getter) => {
+      const g = getter.node;
+      if (k === null || out.has(k) || !(libExports$2.isFunctionExpression(g) || libExports$2.isArrowFunctionExpression(g) || libExports$2.isObjectMethod(g, { kind: "method" })) || g.params.length) return false;
+      let value = sub(getter, "body");
+      if (libExports$2.isBlockStatement(value.node)) {
+        const [first, ...more] = subs(value, "body");
+        value = first && !more.length && libExports$2.isReturnStatement(first.node) && first.node.argument ? sub(first, "argument") : null;
+      }
+      if (!value) return false;
+      out.set(k, value);
+      return true;
+    };
+    for (const r of exp.referencePaths) {
+      const call = r.parentPath;
+      if (!call || !libExports$2.isCallExpression(call.node) || call.node.arguments[0] !== r.node) return null;
+      const c = strip(sub(call, "callee"));
+      if (!libExports$2.isMemberExpression(c.node) || !libExports$2.isIdentifier(c.node.object) || c.scope.getBinding(c.node.object.name) !== req) return null;
+      const how = memberName$3(c.node), args = subs(call, "arguments"), what = args[1]?.node;
+      if (how === "r" && args.length === 1) continue;
+      if (how !== "d") return null;
+      if (args.length === 3 && libExports$2.isStringLiteral(what)) {
+        if (!add(what.value, strip(args[2]))) return null;
+        continue;
+      }
+      if (args.length !== 2 || !libExports$2.isObjectExpression(what)) return null;
+      for (const p of subs(args[1], "properties")) {
+        if (libExports$2.isSpreadElement(p.node) || !add(keyOf$3(p.node), libExports$2.isObjectMethod(p.node) ? p : strip(sub(p, "value")))) return null;
+      }
+    }
+    this.exportsOf.set(fn.node, out);
+    return out;
+  }
+  /** var obj = { … }：只按名字读、没有传出去、没有改过；用 obj.x(…) 调用的都不碰 this（碰 this 的能改 obj） */
+  literal(b, v) {
+    const had = this.objects.get(b);
+    if (had !== void 0) return had;
+    this.objects.set(b, null);
+    const out = /* @__PURE__ */ new Map();
+    for (const p of subs(v, "properties")) {
+      const n = p.node, k = libExports$2.isObjectProperty(n) || libExports$2.isObjectMethod(n, { kind: "method" }) ? keyOf$3(n) : null;
+      if (k === null || k === "__proto__" || out.has(k)) return null;
+      out.set(k, libExports$2.isObjectProperty(n) ? strip(sub(p, "value")) : p);
+    }
+    for (const r of b.referencePaths) {
+      const m = r.parentPath;
+      if (!m || !libExports$2.isMemberExpression(m.node) || m.node.object !== r.node || writesMember(m)) return null;
+      const k = memberName$3(m.node), p = m.parent;
+      if (k === null) return null;
+      if ((libExports$2.isCallExpression(p) || libExports$2.isOptionalCallExpression(p)) && p.callee === m.node) {
+        const f = out.get(k)?.node;
+        if (!f || !libExports$2.isFunction(f) || !ignoresThis(f)) return null;
+      }
+    }
+    this.objects.set(b, out);
+    return out;
+  }
+  /**
+   * 模块函数所在的模块表：编号 → 模块函数。认得的三种：(… = … || []).push([[块编号], { 编号: 函数 }])、
+   * webpack 4 的 (function (modules) {…})({ 编号: 函数 }) / ([函数, 函数])、var modules = { 编号: 函数 }
+   */
+  moduleTable(fn) {
+    const cached = this.tables.get(fn.node);
+    if (cached !== void 0) return cached;
+    const holder = libExports$2.isObjectMethod(fn.node) ? fn : libExports$2.isObjectProperty(fn.parent) && fn.parent.value === fn.node ? fn.parentPath : null;
+    const box = holder ? holder.parentPath : fn.parentPath;
+    let out = null;
+    if (box && (holder ? libExports$2.isObjectExpression(box.node) : libExports$2.isArrayExpression(box.node)) && isModuleTable(box)) {
+      out = /* @__PURE__ */ new Map();
+      const list = !holder;
+      for (const [i, p] of subs(box, list ? "elements" : "properties").entries()) {
+        const n = p.node;
+        if (list && !n) continue;
+        const k = list ? String(i) : libExports$2.isObjectProperty(n) || libExports$2.isObjectMethod(n, { kind: "method" }) ? keyOf$3(n) : null;
+        const f = libExports$2.isObjectProperty(n) ? strip(sub(p, "value")) : p;
+        if (k === null || !libExports$2.isFunction(f.node) || out.has(k)) {
+          out = null;
+          break;
+        }
+        out.set(k, f);
+      }
+    }
+    for (const f of out?.values() ?? [fn]) this.tables.set(f.node, out);
+    return out;
+  }
+}
+function isModuleTable(box) {
+  const p = box.parent;
+  if (libExports$2.isArrayExpression(p) && box.key === 1 && libExports$2.isArrayExpression(p.elements[0]) && p.elements[0].elements.every((x) => libExports$2.isNumericLiteral(x) || libExports$2.isStringLiteral(x))) {
+    const call = box.parentPath.parent;
+    return libExports$2.isCallExpression(call) && call.arguments[0] === p && libExports$2.isMemberExpression(call.callee) && memberName$3(call.callee) === "push";
+  }
+  if (libExports$2.isCallExpression(p)) return p.arguments[0] === box.node && libExports$2.isFunctionExpression(strip(sub(box.parentPath, "callee")).node);
+  return libExports$2.isVariableDeclarator(p) && p.init === box.node;
+}
 const isZeroPair = (n) => libExports$2.isSequenceExpression(n) && n.expressions.length === 2 && libExports$2.isNumericLiteral(n.expressions[0], { value: 0 });
 function needsValue(parent, key2) {
   if (libExports$2.isCallExpression(parent) || libExports$2.isOptionalCallExpression(parent)) return key2 === "callee";
@@ -49795,6 +50724,17 @@ function shortText(n) {
   const text2 = generate$1(n, { compact: true, comments: false }).code;
   return text2.length > 400 ? text2.slice(0, 400) + "…" : text2;
 }
+function unwrapped(n) {
+  const x = n.expressions[1], value = shortText(x);
+  if (typeof x.start !== "number" && typeof n.start === "number") {
+    x.start = n.start;
+    x.end = n.end;
+    x.loc = n.loc;
+  }
+  libExports$2.inheritLeadingComments(x, n.expressions[0]);
+  libExports$2.inheritTrailingComments(x, n.expressions[0]);
+  return { range: { start: n.start ?? null, end: n.end ?? null }, original: "0," + value, replaced: value, node: x };
+}
 function unwrapValueSequences(ast) {
   const out = [];
   if (!hasCandidate(ast)) return out;
@@ -49810,19 +50750,45 @@ function unwrapValueSequences(ast) {
         const x = n.expressions[1];
         if (libExports$2.isIdentifier(bare(x), { name: "eval" }) || insideWith(path2)) return;
         if (libExports$2.isExpressionStatement(top.parent) && libExports$2.isStringLiteral(bare(x))) return;
-        const value = shortText(x);
-        out.push({ range: { start: n.start ?? null, end: n.end ?? null }, original: "0," + value, replaced: value, node: x });
-        if (typeof x.start !== "number" && typeof n.start === "number") {
-          x.start = n.start;
-          x.end = n.end;
-          x.loc = n.loc;
-        }
-        libExports$2.inheritLeadingComments(x, n.expressions[0]);
-        libExports$2.inheritTrailingComments(x, n.expressions[0]);
+        out.push(unwrapped(n));
         path2.replaceWith(x);
       }
     }
   });
+  return out;
+}
+function unwrapSafeCallees(ast) {
+  const out = [];
+  const target = (n) => {
+    const c = n && bare(n);
+    return isZeroPair(c) && (libExports$2.isMemberExpression(bare(c.expressions[1])) || libExports$2.isIdentifier(bare(c.expressions[1]))) ? bare(c.expressions[1]) : null;
+  };
+  let any = false;
+  libExports$2.traverseFast(ast.program, (n) => {
+    if (!any && libExports$2.isCallExpression(n) && target(n.callee)) any = true;
+  });
+  if (!any) return out;
+  traverse$6.cache?.clear?.();
+  const todo = [], defs = new Definitions(), known = /* @__PURE__ */ new Map();
+  traverse$6(ast, {
+    CallExpression(p) {
+      const x = target(p.node.callee);
+      if (!x || libExports$2.isIdentifier(x, { name: "eval" }) || insideWith(p)) return;
+      const callee = strip(p.get("callee")), fn = defs.resolve(subs(callee, "expressions")[1]);
+      if (!fn) return;
+      let safe = known.get(fn.node);
+      if (safe === void 0) {
+        safe = ignoresThis(fn.node);
+        known.set(fn.node, safe);
+      }
+      if (safe) todo.push(callee);
+    }
+  });
+  for (const p of todo) {
+    const n = p.node;
+    out.push(unwrapped(n));
+    p.replaceWith(n.expressions[1]);
+  }
   return out;
 }
 function canonical(binding2, written2) {
@@ -50889,12 +51855,12 @@ const VM_KIND_TEXT = {
   operand: "读操作数",
   other: "其他"
 };
-function keyOf$2(n, sub) {
+function keyOf$2(n, sub2) {
   if (!n) return null;
-  if (libExports$2.isIdentifier(n)) return sub?.get(n.name) ?? n.name;
+  if (libExports$2.isIdentifier(n)) return sub2?.get(n.name) ?? n.name;
   if (libExports$2.isThisExpression(n)) return "this";
   if (libExports$2.isMemberExpression(n)) {
-    const o = keyOf$2(n.object, sub);
+    const o = keyOf$2(n.object, sub2);
     if (o === null) return null;
     const p = n.property;
     if (!n.computed && libExports$2.isIdentifier(p)) return o + "." + p.name;
@@ -50949,27 +51915,27 @@ function pcOfIndex(i) {
   }
   return null;
 }
-function readAt(n, sub) {
+function readAt(n, sub2) {
   if (libExports$2.isMemberExpression(n) && n.computed) {
     const pc = pcOfIndex(n.property);
-    const pk = pc ? keyOf$2(pc, sub) : null;
-    const prk = keyOf$2(n.object, sub);
+    const pk = pc ? keyOf$2(pc, sub2) : null;
+    const prk = keyOf$2(n.object, sub2);
     if (pc && pk && prk && pk !== prk && !pk.startsWith(prk + ".")) return { program: n.object, programKey: prk, pc, pcKey: pk, node: n };
   }
   if (libExports$2.isCallExpression(n) && n.arguments.length === 1 && ["charCodeAt", "codePointAt", "charAt"].includes(memberName$2(n.callee) ?? "")) {
     const callee = n.callee;
     const pc = pcOfIndex(n.arguments[0]);
-    const pk = pc ? keyOf$2(pc, sub) : null;
-    const prk = keyOf$2(callee.object, sub);
+    const pk = pc ? keyOf$2(pc, sub2) : null;
+    const prk = keyOf$2(callee.object, sub2);
     if (pc && pk && prk && pk !== prk) return { program: callee.object, programKey: prk, pc, pcKey: pk, node: n };
   }
   return null;
 }
-function readsIn(n, sub) {
+function readsIn(n, sub2) {
   const out = [];
   const walk2 = (x) => {
     if (!x || typeof x.type !== "string" || libExports$2.isFunction(x)) return;
-    const r = readAt(x, sub);
+    const r = readAt(x, sub2);
     if (r) out.push(r);
     for (const k of libExports$2.VISITOR_KEYS[x.type] ?? []) {
       const v = x[k];
@@ -51261,14 +52227,14 @@ function rootsOf(key2, level) {
   }
   return out;
 }
-function relocated(x, sub) {
+function relocated(x, sub2) {
   if (!libExports$2.isAssignmentExpression(x)) return null;
-  const k = keyOf$2(x.left, sub);
+  const k = keyOf$2(x.left, sub2);
   if (!k) return null;
   const v = x.right;
   const lit2 = (n) => libExports$2.isNumericLiteral(n) || libExports$2.isUnaryExpression(n, { operator: "-" }) && libExports$2.isNumericLiteral(n.argument);
   if ((x.operator === "+=" || x.operator === "-=") && lit2(v)) return null;
-  const step = (n) => libExports$2.isBinaryExpression(n) && (n.operator === "|" || n.operator === ">>>") && libExports$2.isNumericLiteral(n.right, { value: 0 }) ? step(n.left) : libExports$2.isBinaryExpression(n) && (n.operator === "+" || n.operator === "-") && (keyOf$2(n.left, sub) === k && lit2(n.right) || n.operator === "+" && lit2(n.left) && keyOf$2(n.right, sub) === k);
+  const step = (n) => libExports$2.isBinaryExpression(n) && (n.operator === "|" || n.operator === ">>>") && libExports$2.isNumericLiteral(n.right, { value: 0 }) ? step(n.left) : libExports$2.isBinaryExpression(n) && (n.operator === "+" || n.operator === "-") && (keyOf$2(n.left, sub2) === k && lit2(n.right) || n.operator === "+" && lit2(n.left) && keyOf$2(n.right, sub2) === k);
   if (x.operator === "=" && step(v)) return null;
   return k;
 }
@@ -51311,7 +52277,7 @@ function helperReads(h, level, accept) {
   }
   return out;
 }
-function factsOf$1(h, programKey, pcKey, sub, level) {
+function factsOf$1(h, programKey, pcKey, sub2, level) {
   const f = { mainReads: 0, otherReads: [], writes: /* @__PURE__ */ new Set(), vmJump: false, carried: /* @__PURE__ */ new Set(), stackUses: /* @__PURE__ */ new Map(), operandIndexed: /* @__PURE__ */ new Map() };
   const getters = level ? helperReads(h, level) : [];
   const take = (r, written2, helper, helperNode = null) => {
@@ -51324,17 +52290,17 @@ function factsOf$1(h, programKey, pcKey, sub, level) {
   const operandTemps = /* @__PURE__ */ new Set();
   eachNode(h, (x) => {
     const own = (r) => !!r && r.programKey === programKey && r.pcKey === pcKey;
-    if (libExports$2.isVariableDeclarator(x) && libExports$2.isIdentifier(x.id) && x.init && own(readAt(x.init, sub))) operandTemps.add(x.id.name);
-    if (libExports$2.isAssignmentExpression(x, { operator: "=" }) && libExports$2.isIdentifier(x.left) && own(readAt(x.right, sub))) operandTemps.add(x.left.name);
+    if (libExports$2.isVariableDeclarator(x) && libExports$2.isIdentifier(x.id) && x.init && own(readAt(x.init, sub2))) operandTemps.add(x.id.name);
+    if (libExports$2.isAssignmentExpression(x, { operator: "=" }) && libExports$2.isIdentifier(x.left) && own(readAt(x.right, sub2))) operandTemps.add(x.left.name);
   });
-  const isOperand = (p) => readAt(p, sub)?.programKey === programKey || libExports$2.isIdentifier(p) && operandTemps.has(p.name);
+  const isOperand = (p) => readAt(p, sub2)?.programKey === programKey || libExports$2.isIdentifier(p) && operandTemps.has(p.name);
   const getterCalls = new Set(getters.filter((g) => g.reads.some((r) => r.programKey !== programKey && advances(r))).map((g) => g.call));
   const dataTemps = /* @__PURE__ */ new Set();
   const fromData = (v) => {
     let hit = false;
     const walk2 = (y) => {
       if (hit || !y || typeof y.type !== "string" || libExports$2.isFunction(y)) return;
-      const r = readAt(y, sub);
+      const r = readAt(y, sub2);
       if (r && r.programKey !== programKey && advances(r) || getterCalls.has(y) || libExports$2.isIdentifier(y) && dataTemps.has(y.name)) {
         hit = true;
         return;
@@ -51352,31 +52318,31 @@ function factsOf$1(h, programKey, pcKey, sub, level) {
     for (let round = 0; round < 2; round++) {
       eachNode(h, (x) => {
         if (libExports$2.isVariableDeclarator(x) && libExports$2.isIdentifier(x.id) && x.init && fromData(x.init)) dataTemps.add(x.id.name);
-        if (libExports$2.isAssignmentExpression(x, { operator: "=" }) && libExports$2.isIdentifier(x.left) && keyOf$2(x.left, sub) !== pcKey && fromData(x.right)) dataTemps.add(x.left.name);
+        if (libExports$2.isAssignmentExpression(x, { operator: "=" }) && libExports$2.isIdentifier(x.left) && keyOf$2(x.left, sub2) !== pcKey && fromData(x.right)) dataTemps.add(x.left.name);
       });
     }
   }
   eachNode(h, (x, parent, key2) => {
     if (libExports$2.isFunction(x) && x !== h.fn?.node) return;
-    const r = readAt(x, sub);
+    const r = readAt(x, sub2);
     if (r) take(r, isWriteTarget(parent, key2), null);
-    if (level && libExports$2.isAssignmentExpression(x) && keyOf$2(x.left, sub) === pcKey) {
+    if (level && libExports$2.isAssignmentExpression(x) && keyOf$2(x.left, sub2) === pcKey) {
       const v = x.right;
       const far = (n) => !(libExports$2.isNumericLiteral(n) && n.value < 2);
-      const back2 = x.operator === "-=" && far(v) || x.operator === "+=" && libExports$2.isUnaryExpression(v, { operator: "-" }) && far(v.argument) || x.operator === "=" && libExports$2.isBinaryExpression(v, { operator: "-" }) && keyOf$2(v.left, sub) === pcKey && far(v.right);
+      const back2 = x.operator === "-=" && far(v) || x.operator === "+=" && libExports$2.isUnaryExpression(v, { operator: "-" }) && far(v.argument) || x.operator === "=" && libExports$2.isBinaryExpression(v, { operator: "-" }) && keyOf$2(v.left, sub2) === pcKey && far(v.right);
       if (back2 || (x.operator === "=" || x.operator === "+=") && fromData(v)) f.vmJump = true;
     }
     if (libExports$2.isMemberExpression(x) && x.computed && isWriteTarget(parent, key2)) {
-      const k = keyOf$2(x.object, sub);
+      const k = keyOf$2(x.object, sub2);
       if (k) f.writes.add(k);
     }
     if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && STACK_METHODS.has(memberName$2(x.callee) ?? "")) {
-      const k = keyOf$2(x.callee.object, sub);
+      const k = keyOf$2(x.callee.object, sub2);
       if (k) f.writes.add(k);
       if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
     }
     if (libExports$2.isMemberExpression(x) && x.computed && isOperand(x.property)) {
-      const k = keyOf$2(x.object, sub);
+      const k = keyOf$2(x.object, sub2);
       if (k && k !== programKey) {
         const written2 = libExports$2.isAssignmentExpression(parent) && key2 === "left";
         f.operandIndexed.set(k, (f.operandIndexed.get(k) ?? false) || written2);
@@ -51387,15 +52353,15 @@ function factsOf$1(h, programKey, pcKey, sub, level) {
   if (level) {
     const relocEnd = /* @__PURE__ */ new Map();
     eachNode(h, (x) => {
-      const k = relocated(x, sub);
+      const k = relocated(x, sub2);
       if (k) relocEnd.set(k, Math.min(relocEnd.get(k) ?? Infinity, x.end ?? 0));
     });
-    const carry = (pcKey2, at) => {
-      if (!((relocEnd.get(pcKey2) ?? Infinity) < (at ?? 0))) f.carried.add(pcKey2);
+    const carry = (pcKey2, at2) => {
+      if (!((relocEnd.get(pcKey2) ?? Infinity) < (at2 ?? 0))) f.carried.add(pcKey2);
     };
     eachNode(h, (x, parent, key2) => {
       if (libExports$2.isFunction(x) && x !== h.fn?.node) return;
-      const r = readAt(x, sub);
+      const r = readAt(x, sub2);
       if (r && r.programKey !== programKey && advances(r) && !isWriteTarget(parent, key2)) carry(r.pcKey, x.start);
     });
     for (const g of getters) for (const r of g.reads) if (r.programKey !== programKey && advances(r)) carry(r.pcKey, g.call.start);
@@ -51405,14 +52371,14 @@ function factsOf$1(h, programKey, pcKey, sub, level) {
 const ARITH = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
 const COMPARE$1 = /* @__PURE__ */ new Set(["<", ">", "<=", ">=", "==", "===", "!=", "!==", "in", "instanceof"]);
 function classify(h, ctx) {
-  const { sub } = ctx;
+  const { sub: sub2 } = ctx;
   const isStackExpr = (x) => {
     if (!ctx.stackKey || !x) return false;
-    if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee.object, sub) === ctx.stackKey && ["pop", "shift", "splice"].includes(memberName$2(x.callee) ?? "")) return true;
-    if (libExports$2.isMemberExpression(x) && x.computed && keyOf$2(x.object, sub) === ctx.stackKey) return true;
+    if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee.object, sub2) === ctx.stackKey && ["pop", "shift", "splice"].includes(memberName$2(x.callee) ?? "")) return true;
+    if (libExports$2.isMemberExpression(x) && x.computed && keyOf$2(x.object, sub2) === ctx.stackKey) return true;
     return false;
   };
-  const isRegRead = (y) => libExports$2.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf$2(y.object, sub) ?? "");
+  const isRegRead = (y) => libExports$2.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf$2(y.object, sub2) ?? "");
   const temps = /* @__PURE__ */ new Set();
   const fromStack = (x) => {
     let hit = false;
@@ -51473,33 +52439,33 @@ function classify(h, ctx) {
     if (libExports$2.isReturnStatement(x) && (!ctx.functionHandlers || x.argument)) ret = true;
     if (libExports$2.isThrowStatement(x)) thr = true;
     if (libExports$2.isTryStatement(x)) tryS = true;
-    if (libExports$2.isAssignmentExpression(x) && keyOf$2(x.left, sub) === ctx.pcKey && !(x.operator === "+=" && libExports$2.isNumericLiteral(x.right))) {
+    if (libExports$2.isAssignmentExpression(x) && keyOf$2(x.left, sub2) === ctx.pcKey && !(x.operator === "+=" && libExports$2.isNumericLiteral(x.right))) {
       const cond = libExports$2.isConditionalExpression(x.right) || anc.some((a) => libExports$2.isIfStatement(a) || libExports$2.isConditionalExpression(a) || libExports$2.isLogicalExpression(a));
       jump = cond ? "cond" : jump ?? "plain";
     }
     if (isGetterCall(x)) operandRead = true;
     else if (libExports$2.isCallExpression(x)) {
       const name = memberName$2(x.callee);
-      const objKey = libExports$2.isMemberExpression(x.callee) ? keyOf$2(x.callee.object, sub) : null;
+      const objKey = libExports$2.isMemberExpression(x.callee) ? keyOf$2(x.callee.object, sub2) : null;
       if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
       else if (name === "apply" || name === "call") call ??= name;
       else if (libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee) === "Reflect.apply") call ??= "Reflect.apply";
       else if (libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee) === "Reflect.construct") nw = true;
       else if (isValue(x.callee)) call ??= "栈上的函数";
-      else if (!readAt(x, sub)) call ??= keyOf$2(x.callee) ?? text(x.callee).slice(0, 40);
+      else if (!readAt(x, sub2)) call ??= keyOf$2(x.callee) ?? text(x.callee).slice(0, 40);
     }
     if (libExports$2.isNewExpression(x)) nw = true;
     if (libExports$2.isAssignmentExpression(x) && libExports$2.isMemberExpression(x.left)) {
-      const ok = keyOf$2(x.left.object, sub);
+      const ok = keyOf$2(x.left.object, sub2);
       if (ok && ctx.registers.has(ok) && x.left.computed) store = true;
       else if (isValue(x.left.object)) setProp = true;
     }
     if (libExports$2.isMemberExpression(x) && !(libExports$2.isAssignmentExpression(parent) && key2 === "left") && !(libExports$2.isCallExpression(parent) && key2 === "callee")) {
-      const ok = keyOf$2(x.object, sub);
+      const ok = keyOf$2(x.object, sub2);
       if (x.computed && ok && ctx.registers.has(ok)) load ??= "寄存器";
       else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= "常量表";
       else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
-      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && (readsIn(x.property, sub).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$2(x.property.object, sub) ?? "") ? 1 : 0) > 0 || hasGetterCall(x.property))) {
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && (readsIn(x.property, sub2).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$2(x.property.object, sub2) ?? "") ? 1 : 0) > 0 || hasGetterCall(x.property))) {
         load ??= ok;
         loadNode ??= x.object;
       }
@@ -51509,9 +52475,9 @@ function classify(h, ctx) {
       else if (COMPARE$1.has(x.operator)) compare ??= x.operator;
     }
     if (libExports$2.isUnaryExpression(x) && isValue(x.argument)) unary2 ??= x.operator;
-    if (libExports$2.isCallExpression(parent) && key2 === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName$2(parent.callee) === "push" && keyOf$2(parent.callee.object, sub) === ctx.stackKey) {
+    if (libExports$2.isCallExpression(parent) && key2 === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName$2(parent.callee) === "push" && keyOf$2(parent.callee.object, sub2) === ctx.stackKey) {
       if (libExports$2.isArrayExpression(x) || libExports$2.isObjectExpression(x)) alloc = true;
-      else if (readAt(x, sub) || isGetterCall(x)) pushConst ??= "字节码里的数";
+      else if (readAt(x, sub2) || isGetterCall(x)) pushConst ??= "字节码里的数";
       else if (libExports$2.isLiteral(x) || libExports$2.isUnaryExpression(x, { operator: "void" }) || libExports$2.isIdentifier(x, { name: "undefined" })) pushConst ??= "字面量";
     }
   });
@@ -51545,7 +52511,7 @@ function fnNameOf(fn) {
   if (p?.isObjectProperty()) return text(p.node.key);
   return null;
 }
-function programLiteralOf(read2, at, fn) {
+function programLiteralOf(read2, at2, fn) {
   const lit2 = (n) => libExports$2.isArrayExpression(n) ? { length: n.elements.length, numeric: n.elements.length > 0 && n.elements.every((e) => libExports$2.isNumericLiteral(e) || libExports$2.isUnaryExpression(e) && e.operator === "-" && libExports$2.isNumericLiteral(e.argument)) } : libExports$2.isStringLiteral(n) ? { length: n.value.length, numeric: false } : null;
   const ofIdentifier = (scope2, name, depth = 0) => {
     const b = scope2.scope.getBinding(name);
@@ -51568,10 +52534,10 @@ function programLiteralOf(read2, at, fn) {
     }
     return null;
   };
-  if (libExports$2.isIdentifier(read2.program)) return ofIdentifier(at, read2.program.name);
+  if (libExports$2.isIdentifier(read2.program)) return ofIdentifier(at2, read2.program.name);
   const p = read2.program;
   if (libExports$2.isMemberExpression(p) && libExports$2.isIdentifier(p.object)) {
-    const b = at.scope.getBinding(p.object.name);
+    const b = at2.scope.getBinding(p.object.name);
     const name = memberName$2(p);
     const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
     if (name && libExports$2.isObjectExpression(init)) {
@@ -51583,9 +52549,9 @@ function programLiteralOf(read2, at, fn) {
   }
   return null;
 }
-function entryOf(read2, at) {
+function entryOf(read2, at2) {
   if (!libExports$2.isIdentifier(read2.pc)) return null;
-  const b = at.scope.getBinding(read2.pc.name);
+  const b = at2.scope.getBinding(read2.pc.name);
   const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
   return libExports$2.isNumericLiteral(init) && init.value > 0 ? init.value : null;
 }
@@ -51624,10 +52590,10 @@ function nameBindingOf(fn) {
 function linkInterpreters(vms) {
   const fnOf = (v) => evalExtra.get(v)?.fn ?? null;
   const label = (v) => v.fnName ?? "(匿名函数，第 " + (v.fn?.start ?? 0) + " 字符起)";
-  const innermost = (at, except) => {
+  const innermost = (at2, except) => {
     let best = null;
     for (const v of vms) {
-      if (v === except || except && v.fn === except.fn || !v.fn || v.fn.start == null || v.fn.end == null || at < v.fn.start || at >= v.fn.end) continue;
+      if (v === except || except && v.fn === except.fn || !v.fn || v.fn.start == null || v.fn.end == null || at2 < v.fn.start || at2 >= v.fn.end) continue;
       if (!best || v.fn.start >= best.fn.start) best = v;
     }
     return best;
@@ -51692,9 +52658,9 @@ function linkInterpreters(vms) {
     b.unclear.push("和 " + label(a) + "：两边的代码里都没有对方的直接调用，关系不明");
   }
 }
-function looksLikeFlatteningOrder(read2, at) {
+function looksLikeFlatteningOrder(read2, at2) {
   if (!libExports$2.isIdentifier(read2.program)) return false;
-  const b = at.scope.getBinding(read2.program.name);
+  const b = at2.scope.getBinding(read2.program.name);
   const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
   if (libExports$2.isCallExpression(init) && memberName$2(init.callee) === "split") return true;
   if (libExports$2.isArrayExpression(init) && init.elements.length > 0 && init.elements.every((e) => libExports$2.isStringLiteral(e))) return true;
@@ -51878,8 +52844,8 @@ function adoptLeadHelpers(v, lead) {
   v.operandVia = [...used].map((helper) => ({ helper, owner }));
   if (v.evidence[0]?.startsWith("取指 ") && !v.evidence[0].includes(" / 操作数 ")) v.evidence[0] = "取指 " + v.streams[0] + " / 操作数 " + v.streams.slice(1).join("、");
   const line = n + " 个分支经 " + owner + " 的同层 " + [...used].join("、") + " 从 " + [...streams].join("、") + " 读操作数";
-  const at = v.evidence.findIndex((e) => / 个分支从字节码读操作数/.test(e));
-  if (at >= 0) v.evidence[at] = xv.operandHandlers === 0 ? line : v.evidence[at] + "；另有 " + line;
+  const at2 = v.evidence.findIndex((e) => / 个分支从字节码读操作数/.test(e));
+  if (at2 >= 0) v.evidence[at2] = xv.operandHandlers === 0 ? line : v.evidence[at2] + "；另有 " + line;
   else v.evidence.push(line);
   return { owner, helpers: [...used], handlers: n };
 }
@@ -52042,10 +53008,10 @@ function evaluate(kind, raw, r, lp, stateBase) {
 function findKeyNode(raw, key2, subOf) {
   for (const h of raw) {
     let hit = null;
-    const sub = subOf(h);
-    if (sub.size) continue;
+    const sub2 = subOf(h);
+    if (sub2.size) continue;
     eachNode(h, (x) => {
-      if (!hit && (libExports$2.isIdentifier(x) || libExports$2.isMemberExpression(x)) && keyOf$2(x, sub) === key2) hit = x;
+      if (!hit && (libExports$2.isIdentifier(x) || libExports$2.isMemberExpression(x)) && keyOf$2(x, sub2) === key2) hit = x;
     });
     if (hit) return hit;
   }
@@ -53041,15 +54007,15 @@ function writtenGlobals(ast, depth = 0) {
   const out = /* @__PURE__ */ new Set();
   const fromCode = (code, asFunctionBody) => {
     if (depth >= 3 || code.length > 2e5) return;
-    let sub;
+    let sub2;
     try {
-      sub = parseCode(asFunctionBody ? "(function(){" + code + "\n})" : code);
+      sub2 = parseCode(asFunctionBody ? "(function(){" + code + "\n})" : code);
     } catch {
       return;
     }
-    for (const n of writtenGlobals(sub, depth + 1)) out.add(n);
+    for (const n of writtenGlobals(sub2, depth + 1)) out.add(n);
     if (asFunctionBody) return;
-    for (const st of sub.program.body) {
+    for (const st of sub2.program.body) {
       if (libExports$2.isVariableDeclaration(st) && st.kind === "var") for (const d of st.declarations) for (const name of Object.keys(libExports$2.getBindingIdentifiers(d.id))) out.add(name);
       else if (libExports$2.isFunctionDeclaration(st) && st.id) out.add(st.id.name);
     }
@@ -53213,7 +54179,7 @@ function looksLikeTime(value) {
   return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value);
 }
 const EXCLUDED_RULES = [
-  { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
+  { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数（本视图只换断点核对过的，和证明了是纯函数的：pure-decoder）" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
   { rule: "object-mapping", reason: "CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）" },
   { rule: "dead-decoder-removal", reason: "CLI 按名字删解码函数，未观测的调用仍需要它；本视图只在解码调用全部换成值、字符串数组与解码函数别处已没有引用时删（dead-decoder）" },
@@ -53283,13 +54249,24 @@ async function buildRestoredView(script, dry, opts = {}) {
   splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ":" + (dStarts[i] + a.replaced.length)));
   const isVerifiedLiteral = (n) => typeof n.start === "number" && typeof n.end === "number" && verifiedSpans.has(n.start + ":" + n.end);
   const raws = [];
-  const unwrapped = [];
+  const unwrapped2 = [];
   let dispatchRejections = [];
   let objectRejections = [];
   const provenObjects = /* @__PURE__ */ new Map();
+  const pureDecoders = newPureDecodeState();
+  const decodedSpans = [];
+  const unwrap = (a) => {
+    const raw = { rule: "value-sequence", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
+    raws.push(raw);
+    unwrapped2.push({ raw, node: a.node });
+  };
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
+    for (const a of inlinePureDecoders(ast, pureDecoders)) {
+      raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+      if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
+    }
     for (const a of inlineArrayConstants(ast)) {
       raws.push({ rule: "array-constant", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
     }
@@ -53310,11 +54287,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
       provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
     }
-    for (const a of unwrapValueSequences(ast)) {
-      const raw = { rule: "value-sequence", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
-      raws.push(raw);
-      unwrapped.push({ raw, node: a.node });
-    }
+    for (const a of unwrapValueSequences(ast)) unwrap(a);
     radixNumbers(ast, raws);
     plainStrings(ast);
     constantBranches(ast, raws);
@@ -53371,7 +54344,7 @@ async function buildRestoredView(script, dry, opts = {}) {
   } catch {
     apiItems = [];
   }
-  const locSpans = [];
+  const locSpans = decodedSpans;
   const keepLoc = (n, from) => {
     if (typeof from.start === "number" && typeof from.end === "number" && n.start == null) {
       n.start = from.start;
@@ -53530,7 +54503,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });
   }
   if (locSpans.length) staticMembers(ast, raws);
-  if (locSpans.length) for (const u of unwrapped) u.raw.replaced = shortText(u.node);
+  for (const a of unwrapSafeCallees(ast)) unwrap(a);
+  if (locSpans.length) for (const u of unwrapped2) u.raw.replaced = shortText(u.node);
   const fixedBindings = [];
   traverse$6(ast, {
     Scope(q2) {
@@ -53632,7 +54606,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       }
       return r;
     };
-    const usesArguments = (fn) => {
+    const usesArguments2 = (fn) => {
       let r = false;
       libExports$2.traverseFast(fn, (n) => {
         if (libExports$2.isIdentifier(n, { name: "arguments" })) r = true;
@@ -53740,7 +54714,7 @@ async function buildRestoredView(script, dry, opts = {}) {
             skipAll("所在作用域里有 with 或直接 eval");
             continue;
           }
-          if (b.kind === "param" && usesArguments(fnPath.node)) {
+          if (b.kind === "param" && usesArguments2(fnPath.node)) {
             skipAll("所在函数用到 arguments，可能经它换掉或改写这个对象");
             continue;
           }
@@ -54381,14 +55355,14 @@ function digestCalls(ast, code, offsets, hashCall) {
       const pieces = [];
       flatten$1(arg, pieces);
       const parts = pieces.map((p) => {
-        const at = p.start ?? node2.start ?? 0;
-        if (libExports$2.isStringLiteral(p)) return { kind: "lit", text: p.value, at };
-        if (libExports$2.isNumericLiteral(p)) return { kind: "lit", text: String(p.value), at };
+        const at2 = p.start ?? node2.start ?? 0;
+        if (libExports$2.isStringLiteral(p)) return { kind: "lit", text: p.value, at: at2 };
+        if (libExports$2.isNumericLiteral(p)) return { kind: "lit", text: String(p.value), at: at2 };
         if (libExports$2.isIdentifier(p)) {
           const binding2 = path2.scope.getBinding(p.name);
-          if (!binding2) return { kind: "ref", name: p.name, at, field: null, source: "other" };
+          if (!binding2) return { kind: "ref", name: p.name, at: at2, field: null, source: "other" };
           const fld = fieldOf(binding2, { start: node2.start ?? 0, end: node2.end ?? 0 });
-          const base2 = { kind: "ref", name: p.name, at, field: fld?.field ?? null, ...fld ? { fieldAt: fld.at } : {} };
+          const base2 = { kind: "ref", name: p.name, at: at2, field: fld?.field ?? null, ...fld ? { fieldAt: fld.at } : {} };
           if (binding2.kind === "param") return { ...base2, source: "param" };
           const decl = binding2.path.node;
           if (libExports$2.isVariableDeclarator(decl) && decl.init) {
@@ -54397,7 +55371,7 @@ function digestCalls(ast, code, offsets, hashCall) {
           }
           return { ...base2, source: "other" };
         }
-        return { kind: "other", text: text2(p).slice(0, 120), at };
+        return { kind: "other", text: text2(p).slice(0, 120), at: at2 };
       });
       const fnNode = fnPath.node;
       const fnName2 = libExports$2.isFunctionDeclaration(fnNode) && fnNode.id ? fnNode.id.name : libExports$2.isVariableDeclarator(fnPath.parent) && libExports$2.isIdentifier(fnPath.parent.id) ? fnPath.parent.id.name : libExports$2.isObjectProperty(fnPath.parent) && libExports$2.isIdentifier(fnPath.parent.key) ? fnPath.parent.key.name : null;
@@ -54927,12 +55901,12 @@ function des(key2) {
   const SP = DES_SP();
   const cd = permute(toBits(key2, 0, 8), DES_PC1);
   let c = cd.slice(0, 28), d = cd.slice(28);
-  const sub = [];
+  const sub2 = [];
   for (const sh of DES_SHIFTS) {
     c = Uint8Array.from([...c.slice(sh), ...c.slice(0, sh)]);
     d = Uint8Array.from([...d.slice(sh), ...d.slice(0, sh)]);
     const k = permute(Uint8Array.from([...c, ...d]), DES_PC2);
-    sub.push(Uint8Array.from({ length: 8 }, (_, j) => {
+    sub2.push(Uint8Array.from({ length: 8 }, (_, j) => {
       let v = 0;
       for (let n = 0; n < 6; n++) v = v << 1 | k[j * 6 + n];
       return v;
@@ -54947,7 +55921,7 @@ function des(key2) {
     const bits2 = permute(toBits(src, so, 8), DES_IP);
     let l = word(bits2, 0), r = word(bits2, 32);
     for (let i = 0; i < 16; i++) {
-      const k = sub[dec ? 15 - i : i];
+      const k = sub2[dec ? 15 - i : i];
       let f = 0;
       for (let j = 0; j < 8; j++) f |= SP[j][rotl(r, (4 * j + 5) % 32) & 63 ^ k[j]];
       const nr = (l ^ f) >>> 0;
@@ -55375,15 +56349,15 @@ function fnBodyPath(b) {
   }
   return null;
 }
-function outerRefs(at, root) {
+function outerRefs(at2, root) {
   const out = /* @__PURE__ */ new Map();
   const see = (p) => {
     if (!p.isReferencedIdentifier()) return;
     const b = p.scope.getBinding(p.node.name);
     if (b && !inside$1(b, root) && !out.has(p.node.name)) out.set(p.node.name, b);
   };
-  if (at.isIdentifier()) see(at);
-  at.traverse({ Identifier: see });
+  if (at2.isIdentifier()) see(at2);
+  at2.traverse({ Identifier: see });
   return out;
 }
 function decryptSites(ast, kind = "decrypt") {
@@ -55432,8 +56406,8 @@ function decryptSites(ast, kind = "decrypt") {
         let layer = [{ at: f, root: fnNode }];
         for (let depth = 0; depth < 3 && layer.length && reads.length < MAX_READS; depth++) {
           const next = [];
-          for (const { at, root } of layer) {
-            for (const [nm, b] of outerRefs(at, root)) {
+          for (const { at: at2, root } of layer) {
+            for (const [nm, b] of outerRefs(at2, root)) {
               if (seen.has(nm) || reads.length >= MAX_READS) continue;
               seen.add(nm);
               if (inside$1(b, fnNode)) continue;
@@ -55588,21 +56562,21 @@ function nearRanges(ast, sites) {
 function secretLiterals(ast, near2, script, max = 8e3) {
   const out = [];
   const seen = /* @__PURE__ */ new Map();
-  const isNear = (at) => near2.some((r) => at >= r.start && at < r.end);
+  const isNear = (at2) => near2.some((r) => at2 >= r.start && at2 < r.end);
   let far = 0;
-  const add = (text2, at) => {
+  const add = (text2, at2) => {
     if (text2.length < 1 || text2.length > 512) return;
-    const n = isNear(at);
+    const n = isNear(at2);
     const had = seen.get(text2);
     if (had) {
       if (n && !had.near) {
         had.near = true;
-        had.at = at;
+        had.at = at2;
       }
       return;
     }
     if (!n && (text2.length < 4 || text2.length > 256 || ++far > max)) return;
-    const s = { from: "字面量 " + JSON.stringify(text2.length > 48 ? text2.slice(0, 48) + "…" : text2), text: text2, at, script, ...n ? { near: true } : {} };
+    const s = { from: "字面量 " + JSON.stringify(text2.length > 48 ? text2.slice(0, 48) + "…" : text2), text: text2, at: at2, script, ...n ? { near: true } : {} };
     seen.set(text2, s);
     out.push(s);
   };
@@ -55628,7 +56602,7 @@ function secretLiterals(ast, near2, script, max = 8e3) {
   return out;
 }
 function numberLiterals(ast, near2, offsets, max = 64) {
-  const isNear = (at) => near2.some((r) => at >= r.start && at < r.end);
+  const isNear = (at2) => near2.some((r) => at2 >= r.start && at2 < r.end);
   const fold = (n, depth = 0) => {
     if (depth > 12) return null;
     if (libExports$2.isNumericLiteral(n)) return n.value;
@@ -55645,9 +56619,9 @@ function numberLiterals(ast, near2, offsets, max = 64) {
     return null;
   };
   const found = [];
-  const keep = (v, at) => {
+  const keep = (v, at2) => {
     if (v === null || !Number.isSafeInteger(v) || Math.abs(v) < 1e3 || Math.abs(v) >= 1e16) return;
-    found.push({ text: String(Math.abs(v)), at });
+    found.push({ text: String(Math.abs(v)), at: at2 });
   };
   traverse$6(ast, {
     noScope: true,
@@ -55661,7 +56635,7 @@ function numberLiterals(ast, near2, offsets, max = 64) {
       keep(fold(p.node), p.node.start);
     }
   });
-  const dist = (at) => Math.min(Infinity, ...offsets.map((o) => Math.abs(o - at)));
+  const dist = (at2) => Math.min(Infinity, ...offsets.map((o) => Math.abs(o - at2)));
   const out = [];
   for (const x of found.sort((a, b) => dist(a.at) - dist(b.at))) {
     if (!out.includes(x.text)) out.push(x.text);
@@ -56131,7 +57105,7 @@ function factsOf(p) {
       const c = r.parentPath;
       if (c?.isCallExpression() && c.node.callee === r.node) calls.push({ c, at: idx });
     }
-    return calls.map(({ c, at }) => c.get("arguments")[at]).filter((a) => !!a?.node && !a.isSpreadElement());
+    return calls.map(({ c, at: at2 }) => c.get("arguments")[at2]).filter((a) => !!a?.node && !a.isSpreadElement());
   };
   const valuesOf = (b) => {
     const out = [];
@@ -56346,7 +57320,7 @@ function factsOf(p) {
     return !!a?.isAssignmentExpression({ operator: "=" }) && a.node.left === q2.node && (libExports$2.isFunctionExpression(a.node.right) || libExports$2.isArrowFunctionExpression(a.node.right));
   };
   const topFnReplaced = (fb) => !F.module && !!fb.path.parentPath?.isProgram() && replacedName(fb.identifier.name);
-  const usesArguments = (fn) => {
+  const usesArguments2 = (fn) => {
     let u = false;
     fn.traverse({ Identifier(x) {
       if (x.node.name === "arguments") {
@@ -56407,7 +57381,7 @@ function factsOf(p) {
       if (!fb?.constant || !fn?.isFunctionDeclaration()) return null;
       const param = fn.node.params[call2.node.arguments.indexOf(q2.node)];
       const pb = libExports$2.isIdentifier(param) ? fn.scope.getBinding(param.name) : void 0;
-      if (!pb?.constant || !pb.referencePaths.every((r) => inertUse(r)) || usesArguments(fn)) return null;
+      if (!pb?.constant || !pb.referencePaths.every((r) => inertUse(r)) || usesArguments2(fn)) return null;
       return () => !topFnReplaced(fb);
     }
     if ((call2?.isMemberExpression() || call2?.isOptionalMemberExpression()) && call2.node.object === q2.node && !written(call2)) {
@@ -56666,7 +57640,7 @@ function factsOf(p) {
     const once = up.isVariableDeclarator() ? b.path.node === up.node && b.constantViolations.length === 0 : !b.path.node.init && b.constantViolations.length === 1 && b.constantViolations[0].node === up.node;
     if (!once) return false;
     const box = stmt.parentPath.node, list = stmt.listKey, at0 = stmt.key, fn = stmt.getFunctionParent()?.node ?? null;
-    const at = (r) => {
+    const at2 = (r) => {
       const x = r.findParent((y) => y.parentPath?.node === box && y.listKey === list);
       return x && typeof x.key === "number" ? x.key : -1;
     };
@@ -56682,7 +57656,7 @@ function factsOf(p) {
         if (es && es.parentPath?.node === box && es.listKey === list && typeof es.key === "number" && es.key > at0) srcAt = Math.min(srcAt, es.key);
       }
     }
-    for (const r of inserts) if ((r.getFunctionParent()?.node ?? null) !== fn || at(r) <= srcAt) return false;
+    for (const r of inserts) if ((r.getFunctionParent()?.node ?? null) !== fn || at2(r) <= srcAt) return false;
     const top = !F.module && b.kind === "var" && b.scope.path.isProgram() ? id.name : null;
     afterAll.push(() => {
       const exposed = top !== null && (F.written.has(top) || F.read.has(top) || hits(top, F.writePrefixes) || hits(top, F.readPrefixes));
@@ -57171,25 +58145,25 @@ function primitiveValue(b) {
 const requireCall = (n) => libExports$2.isCallExpression(n) && libExports$2.isIdentifier(n.callee, { name: "require" }) && n.arguments.length === 1 && libExports$2.isStringLiteral(n.arguments[0]);
 const cjsAt = /* @__PURE__ */ new WeakMap();
 function cjsBefore(prog, decl) {
-  let at = cjsAt.get(prog.node);
-  if (at === void 0) {
-    at = -1;
+  let at2 = cjsAt.get(prog.node);
+  if (at2 === void 0) {
+    at2 = -1;
     const F = factsOf(prog);
     if (!prog.scope.hasBinding("require", { noGlobals: true }) && !F.dynamic && !F.globalCodeRaw && !F.unknownWrites && !F.signs && !F.written.has("require") && !hits("require", F.writePrefixes)) {
-      at = prog.node.body.findIndex((x) => libExports$2.isExpressionStatement(x) && requireCall(x.expression) || libExports$2.isVariableDeclaration(x) && x.declarations.some((d) => requireCall(d.init)));
+      at2 = prog.node.body.findIndex((x) => libExports$2.isExpressionStatement(x) && requireCall(x.expression) || libExports$2.isVariableDeclaration(x) && x.declarations.some((d) => requireCall(d.init)));
     }
-    cjsAt.set(prog.node, at);
+    cjsAt.set(prog.node, at2);
   }
-  return at >= 0 && at < prog.node.body.indexOf(decl);
+  return at2 >= 0 && at2 < prog.node.body.indexOf(decl);
 }
 function topLabel(b) {
   const decl = b.path.parentPath;
   const prog = decl?.parentPath;
   if (!decl?.isVariableDeclaration() || !prog?.isProgram() || !b.path.isVariableDeclarator()) return null;
-  const prim = primitiveValue(b);
+  const prim2 = primitiveValue(b);
   const closed = factsOf(b.path).closed;
-  if (prog.node.sourceType === "module" || cjsBefore(prog, decl.node)) return !prim ? { why: TOP_OBJ_MODULE, prim: false } : closed ? null : { why: TOP_OPEN, prim: false };
-  if (!prim) return { why: TOP_OBJ_PAGE, prim: false };
+  if (prog.node.sourceType === "module" || cjsBefore(prog, decl.node)) return !prim2 ? { why: TOP_OBJ_MODULE, prim: false } : closed ? null : { why: TOP_OPEN, prim: false };
+  if (!prim2) return { why: TOP_OBJ_PAGE, prim: false };
   if (decl.node.kind !== "const") return { why: TOP_PRIM_PAGE, prim: true };
   return closed ? { why: "", prim: true } : { why: TOP_OPEN, prim: true };
 }
@@ -57598,8 +58572,8 @@ function moduleAt(ast, offsets) {
   });
   return out;
 }
-function paramOf(at, name, index) {
-  const b = at.scope.getBinding(name);
+function paramOf(at2, name, index) {
+  const b = at2.scope.getBinding(name);
   if (!b || b.kind !== "param") return null;
   const M = b.scope.path;
   if (!M.isFunction() || M.node.params.length < 2 || M.node.params.length > 3) return null;
@@ -57609,11 +58583,11 @@ function paramOf(at, name, index) {
 function exportOf(ref) {
   const p = ref.parentPath;
   if (!p) return null;
-  const made = (target, name, at, viaModule = false) => {
+  const made = (target, name, at2, viaModule = false) => {
     if (name === null || !libExports$2.isIdentifier(target)) return null;
     const M = paramOf(ref, target.name, viaModule ? 0 : 1);
     const id = M ? moduleIdOf(M) : null;
-    return id === null ? null : { how: "export", at, exported: { id, name } };
+    return id === null ? null : { how: "export", at: at2, exported: { id, name } };
   };
   let getter = null;
   if (p.isReturnStatement()) {
@@ -57646,8 +58620,8 @@ function exportOf(ref) {
   }
   return null;
 }
-function hostFn(at) {
-  let g = at.getFunctionParent();
+function hostFn(at2) {
+  let g = at2.getFunctionParent();
   while (g) {
     const b = boundOf(g);
     if (b.kind !== "iife") break;
@@ -57862,14 +58836,14 @@ const toBytes = (x, len) => {
 const xor = (a, b) => a.map((x, i) => x ^ b[i]);
 function mgf1(hash, seed, len) {
   const out = new Uint8Array(len);
-  let at = 0;
-  for (let c = 0; at < len; c++) {
+  let at2 = 0;
+  for (let c = 0; at2 < len; c++) {
     const block = new Uint8Array(seed.length + 4);
     block.set(seed);
     block.set([c >>> 24, c >>> 16 & 255, c >>> 8 & 255, c & 255], seed.length);
     const h = hash(block);
-    out.set(h.subarray(0, Math.min(h.length, len - at)), at);
-    at += h.length;
+    out.set(h.subarray(0, Math.min(h.length, len - at2)), at2);
+    at2 += h.length;
   }
   return out;
 }
@@ -57999,9 +58973,9 @@ function decryptByModPow(value, calls, maxMs = 1500) {
             const k = nBits + 7 >> 3;
             const sp = splitPadding(out, k);
             if (sp.padding.kind === "unknown") continue;
-            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body) };
+            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body), used: [{ m: n, e }] };
           }
-          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, m: out });
+          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, e, m: out });
           break;
         }
       }
@@ -58018,7 +58992,7 @@ function decryptByModPow(value, calls, maxMs = 1500) {
       const m = b.m + h * b.p;
       const sp = splitPadding(m, nBits + 7 >> 3);
       if (sp.padding.kind === "unknown") continue;
-      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body) };
+      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body), used: [{ m: a.p, e: a.e }, { m: b.p, e: b.e }] };
     }
   }
   return null;
@@ -58027,8 +59001,8 @@ function modulusSpot(code, nHex) {
   const n = nHex.toLowerCase().replace(/^0+/, "");
   if (n.length < 64) return null;
   const lower = code.length <= 8e6 ? code.toLowerCase() : "";
-  const at = lower ? lower.indexOf(n) : -1;
-  if (at >= 0) return { start: at, end: at + n.length, how: "hex" };
+  const at2 = lower ? lower.indexOf(n) : -1;
+  if (at2 >= 0) return { start: at2, end: at2 + n.length, how: "hex" };
   const re = /[A-Za-z0-9+/_-]{64,}={0,2}/g;
   const want = n.length % 2 ? "0" + n : n;
   for (let m = re.exec(code); m; m = re.exec(code)) {
@@ -58679,10 +59653,10 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
       return b;
     });
     const o = new Uint8Array(len);
-    let at = 0;
+    let at2 = 0;
     for (const b of bs) {
-      o.set(b, at);
-      at += b.length;
+      o.set(b, at2);
+      at2 += b.length;
     }
     return o;
   };
@@ -58699,8 +59673,8 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
         if (same2(d)) return { kind: k, parts, output, ...hmacKey ? { hmacKey } : {} };
         continue;
       }
-      const at = hexOf(d).indexOf(wantHex);
-      if (at >= 0 && at % 2 === 0) return { kind: k, parts, output, slice: { from: at, to: at + wantHex.length }, ...hmacKey ? { hmacKey } : {} };
+      const at2 = hexOf(d).indexOf(wantHex);
+      if (at2 >= 0 && at2 % 2 === 0) return { kind: k, parts, output, slice: { from: at2, to: at2 + wantHex.length }, ...hmacKey ? { hmacKey } : {} };
     }
     return null;
   };
@@ -58991,12 +59965,12 @@ function staticMember(ref) {
   if (m.node.computed && libExports$2.isStringLiteral(m.node.property)) return m.node.property.value;
   return null;
 }
-function findTarget(ast, at) {
+function findTarget(ast, at2) {
   const hits2 = [];
   traverse$6(ast, {
     Function(p) {
       const n = p.node;
-      if (typeof n.start === "number" && typeof n.end === "number" && at >= n.start && at <= n.end) hits2.push(p);
+      if (typeof n.start === "number" && typeof n.end === "number" && at2 >= n.start && at2 <= n.end) hits2.push(p);
     }
   });
   if (hits2.length === 0) return { ok: false, message: "选中的位置不在任何函数里：在要导出的函数里面点右键" };
@@ -59029,14 +60003,14 @@ function isStrictAt(p, ast) {
   return !!p.findParent((q2) => q2.isFunction() && libExports$2.isBlockStatement(q2.node.body) && (q2.node.body.directives ?? []).some((d) => d.value.value === "use strict"));
 }
 const MAX_PIECES = 400;
-function planFunctionExport(code, at) {
+function planFunctionExport(code, at2) {
   let ast;
   try {
     ast = parseCode(code);
   } catch (e) {
     return { ok: false, message: "还原后的代码解析失败：" + String(e?.message ?? e) };
   }
-  const found = findTarget(ast, at);
+  const found = findTarget(ast, at2);
   if ("ok" in found) return found;
   const { fn, form } = found;
   const usesThis2 = ownThis(fn).length > 0 && !fn.isArrowFunctionExpression();
@@ -59656,8 +60630,8 @@ function matchCalls(value, calls, opts = {}) {
     res.tried++;
     if (isFull) return same2(d) ? { output: outputName(shape2.enc) } : null;
     const h = hexOf(d);
-    const at = h.indexOf(lower);
-    return at >= 0 ? { output: /[A-F]/.test(v) ? "十六进制（大写）" : "十六进制（小写）", slice: { from: at, to: at + lower.length, of: h.length } } : null;
+    const at2 = h.indexOf(lower);
+    return at2 >= 0 ? { output: /[A-F]/.test(v) ? "十六进制（大写）" : "十六进制（小写）", slice: { from: at2, to: at2 + lower.length, of: h.length } } : null;
   };
   const seenArgs = /* @__PURE__ */ new Set();
   for (const c of calls) {
@@ -60068,13 +61042,13 @@ function calleesOf(fp, focus) {
   }
   return { list: list.slice(0, MAX_CALLEES), more: Math.max(0, list.length - MAX_CALLEES) };
 }
-function traceFns(ast, at) {
-  const picks = at.map(() => null);
+function traceFns(ast, at2) {
+  const picks = at2.map(() => null);
   traverse$6(ast, {
     Function(p) {
       const f = p.node;
       if (f.start == null || f.end == null || f.body.start == null) return;
-      at.forEach((a, i) => {
+      at2.forEach((a, i) => {
         const ok = a.mode === "loc" ? a.offset >= f.start && a.offset <= f.body.start : a.offset >= f.start && a.offset < f.end;
         if (!ok) return;
         const cur = picks[i];
@@ -60085,7 +61059,7 @@ function traceFns(ast, at) {
   return picks.map((p, i) => {
     if (!p) return null;
     const f = p.node;
-    const a = at[i];
+    const a = at2[i];
     const c = calleesOf(p, a.mode === "write" ? { start: a.offset, end: Math.max(a.end ?? 0, a.offset + 1) } : null);
     return { start: f.start, end: f.end, bodyStart: f.body.start, name: fnName$2(p), callees: c.list, more: c.more };
   });
@@ -60274,7 +61248,7 @@ function ownNames(ast, offset, mode) {
   });
   return [...names2].slice(0, 5e3);
 }
-function namesIn(n, at) {
+function namesIn(n, at2) {
   const out = [];
   for (let x = n; x; ) {
     if (libExports$2.isIdentifier(x)) {
@@ -60282,7 +61256,7 @@ function namesIn(n, at) {
       break;
     }
     if (libExports$2.isMemberExpression(x) || libExports$2.isOptionalMemberExpression(x)) {
-      const k = keyOf(x.property, x.computed) ?? (at && x.computed ? constString(at, x.property)?.value ?? null : null);
+      const k = keyOf(x.property, x.computed) ?? (at2 && x.computed ? constString(at2, x.property)?.value ?? null : null);
       if (k) out.push(k);
       x = x.object;
       continue;
@@ -60296,7 +61270,7 @@ function namesIn(n, at) {
   return out;
 }
 const HEADERISH = /header/i;
-const isHeaderish = (n, at) => namesIn(n, at).some((s) => HEADERISH.test(s));
+const isHeaderish = (n, at2) => namesIn(n, at2).some((s) => HEADERISH.test(s));
 function usedAsHeaders(p, obj) {
   if (!libExports$2.isIdentifier(obj)) return false;
   const b = p.scope.getBinding(obj.name);
@@ -60352,16 +61326,16 @@ const keyOf = (k, computed) => {
   if (libExports$2.isNumericLiteral(k)) return String(k.value);
   return null;
 };
-function constString(at, n) {
+function constString(at2, n) {
   if (!libExports$2.isIdentifier(n)) return null;
-  const b = at.scope.getBinding(n.name);
+  const b = at2.scope.getBinding(n.name);
   if (!b || b.constantViolations.length > 0 || !b.path.isVariableDeclarator()) return null;
   const d = b.path.node;
   if (!libExports$2.isIdentifier(d.id) || d.start == null || d.end == null) return null;
   const init = d.init;
   const value = libExports$2.isStringLiteral(init) ? init.value : libExports$2.isTemplateLiteral(init) && init.expressions.length === 0 ? init.quasis[0]?.value.cooked ?? null : null;
   if (value === null || value === void 0) return null;
-  if (n.start != null && n.start < d.end && b.path.getFunctionParent()?.node === at.getFunctionParent()?.node) return null;
+  if (n.start != null && n.start < d.end && b.path.getFunctionParent()?.node === at2.getFunctionParent()?.node) return null;
   return { value, name: n.name, start: d.start, end: d.end };
 }
 function fnName(f) {
@@ -61155,8 +62129,8 @@ function memberFn(ctx, holder, name) {
   }
   return out;
 }
-function siblingMethod(ctx, at, name) {
-  let m = at.getFunctionParent();
+function siblingMethod(ctx, at2, name) {
+  let m = at2.getFunctionParent();
   while (m && m.isArrowFunctionExpression()) m = m.getFunctionParent();
   if (!m) return { fns: [], exact: false };
   const par = m.parentPath;
@@ -61513,16 +62487,16 @@ function hasCall(n) {
   if (libExports$2.isMemberExpression(n) || libExports$2.isOptionalMemberExpression(n)) return hasCall(n.object) || n.computed && hasCall(n.property);
   return false;
 }
-function argFields(ast, code, at, asks, argc = 0) {
+function argFields(ast, code, at2, asks, argc = 0) {
   const need = asks.reduce((m, a) => Math.max(m, a.index + 1), argc);
   let call = null;
   let size = Infinity;
   traverse$6(ast, {
     "CallExpression|NewExpression"(p) {
       const n = p.node;
-      if (n.start == null || n.end == null || at < n.start || at >= n.end) return;
+      if (n.start == null || n.end == null || at2 < n.start || at2 >= n.end) return;
       const argsAt = n.arguments.length ? n.arguments[0].start ?? n.end : n.end;
-      if (at >= argsAt || n.arguments.length < need) return;
+      if (at2 >= argsAt || n.arguments.length < need) return;
       if (n.end - n.start < size) {
         call = p;
         size = n.end - n.start;
@@ -61815,8 +62789,8 @@ function callGen(cp) {
   const c = cp.node.callee;
   if (!libExports$2.isMemberExpression(c) && !libExports$2.isOptionalMemberExpression(c)) return null;
   const prop = keyName(c.property, c.computed);
-  const at = { start: cp.node.start, end: cp.node.end, name: "" };
-  if (prop === "randomUUID" && cp.node.arguments.length === 0) return { ...at, how: "randomUUID", random: "crypto.randomUUID", layout: RANDOM_UUID };
+  const at2 = { start: cp.node.start, end: cp.node.end, name: "" };
+  if (prop === "randomUUID" && cp.node.arguments.length === 0) return { ...at2, how: "randomUUID", random: "crypto.randomUUID", layout: RANDOM_UUID };
   if (prop !== "replace") return null;
   const [re, cb] = cp.node.arguments;
   if (!re || !libExports$2.isRegExpLiteral(re) || !re.flags.includes("g")) return null;
@@ -61843,7 +62817,7 @@ function callGen(cp) {
   }
   const layout = layoutOf(st, callsProp(cbNode, "toString", 16) ? "lower" : "any", false);
   if (!layout) return null;
-  return { ...at, how: "template", random, layout, template: { text: text2, chars, variant } };
+  return { ...at2, how: "template", random, layout, template: { text: text2, chars, variant } };
 }
 function fnGen(fp, steps, tr, code, depth, hashed = false) {
   const g = charsGen(fp) ?? bytesGen(fp) ?? segmentsGen(fp);
@@ -62142,15 +63116,15 @@ function writtenValue(p) {
 }
 function uuidSources(ast, code, offsets) {
   const want = new Set(offsets);
-  const at = /* @__PURE__ */ new Map();
+  const at2 = /* @__PURE__ */ new Map();
   const visit = (p) => {
     const s = p.node.start;
-    if (s != null && want.has(s) && !at.has(s)) at.set(s, p);
+    if (s != null && want.has(s) && !at2.has(s)) at2.set(s, p);
   };
   traverse$6(ast, { ObjectProperty: visit, AssignmentExpression: visit, CallExpression: visit });
   return offsets.map((o) => {
     const res = { writer: o, gen: null, steps: [], unresolved: null, transforms: [] };
-    const w = at.get(o);
+    const w = at2.get(o);
     if (w) {
       try {
         const cr = cookieReadOf(w);
@@ -62204,24 +63178,24 @@ function onSm2Curve(x, y) {
 }
 const big = (b) => b.length ? BigInt("0x" + hexOf(b)) : 0n;
 const hex64 = (x) => x.toString(16).padStart(64, "0");
-function pointAt(b, at) {
-  if (at < 0 || b.length < at + 64) return null;
-  const x = big(b.subarray(at, at + 32)), y = big(b.subarray(at + 32, at + 64));
+function pointAt(b, at2) {
+  if (at2 < 0 || b.length < at2 + 64) return null;
+  const x = big(b.subarray(at2, at2 + 32)), y = big(b.subarray(at2 + 32, at2 + 64));
   return onSm2Curve(x, y) ? { x, y } : null;
 }
-function readTlv(b, at) {
-  if (at + 2 > b.length) return null;
-  const tag = b[at];
-  let len = b[at + 1], hdr = 2;
+function readTlv(b, at2) {
+  if (at2 + 2 > b.length) return null;
+  const tag = b[at2];
+  let len = b[at2 + 1], hdr = 2;
   if (len & 128) {
     const k = len & 127;
-    if (k < 1 || k > 3 || at + 2 + k > b.length) return null;
+    if (k < 1 || k > 3 || at2 + 2 + k > b.length) return null;
     len = 0;
-    for (let i = 0; i < k; i++) len = len * 256 + b[at + 2 + i];
+    for (let i = 0; i < k; i++) len = len * 256 + b[at2 + 2 + i];
     hdr += k;
   }
-  if (at + hdr + len > b.length) return null;
-  return { tag, v: b.subarray(at + hdr, at + hdr + len), next: at + hdr + len };
+  if (at2 + hdr + len > b.length) return null;
+  return { tag, v: b.subarray(at2 + hdr, at2 + hdr + len), next: at2 + hdr + len };
 }
 function derCipher(b) {
   const s = readTlv(b, 0);
@@ -62266,9 +63240,9 @@ function parseSm2Cipher(value) {
 }
 function sm2Kdf(z, len) {
   const out = new Uint8Array(len);
-  for (let ct = 1, at = 0; at < len; ct++, at += 32) {
+  for (let ct = 1, at2 = 0; at2 < len; ct++, at2 += 32) {
     const h = sm3(concatBytes(z, new Uint8Array([ct >>> 24 & 255, ct >>> 16 & 255, ct >>> 8 & 255, ct & 255])));
-    out.set(h.subarray(0, Math.min(32, len - at)), at);
+    out.set(h.subarray(0, Math.min(32, len - at2)), at2);
   }
   return out;
 }
@@ -62570,10 +63544,10 @@ function sm2SignMatch(value, calls, maxMs = 3e3) {
   }
   return null;
 }
-function tlv(b, at) {
-  if (at + 2 > b.length) return null;
-  const tag = b[at];
-  let len = b[at + 1], p = at + 2;
+function tlv(b, at2) {
+  if (at2 + 2 > b.length) return null;
+  const tag = b[at2];
+  let len = b[at2 + 1], p = at2 + 2;
   if (len & 128) {
     const n = len & 127;
     if (n < 1 || n > 4 || p + n > b.length) return null;
@@ -62586,11 +63560,11 @@ function tlv(b, at) {
 }
 function children(b, t) {
   const out = [];
-  for (let at = t.start; at < t.end; ) {
-    const c = tlv(b, at);
+  for (let at2 = t.start; at2 < t.end; ) {
+    const c = tlv(b, at2);
     if (!c || c.end > t.end || out.length > 16) return null;
     out.push(c);
-    at = c.end;
+    at2 = c.end;
   }
   return out;
 }
@@ -62641,6 +63615,88 @@ function keyBodies(text2) {
   }
   const der = base64Bytes(body);
   if (der) out.push({ der, armored: false });
+  return out;
+}
+function derLen(n) {
+  if (n < 128) return [n];
+  const out = [];
+  for (let x = n; x > 0; x = Math.floor(x / 256)) out.unshift(x & 255);
+  return [128 | out.length, ...out];
+}
+const derOf = (tag, body) => [tag, ...derLen(body.length), ...body];
+function derInt(x) {
+  let h = x.toString(16);
+  if (h.length % 2) h = "0" + h;
+  const b = Array.from(hexBytes(h) ?? []);
+  if (!b.length) b.push(0);
+  if (b[0] & 128) b.unshift(0);
+  return derOf(2, b);
+}
+const RSA_ALG_ID = [48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0];
+function rsaPublicPem(n, e) {
+  const pkcs1 = derOf(48, [...derInt(n), ...derInt(e)]);
+  const spki = derOf(48, [...RSA_ALG_ID, ...derOf(3, [0, ...pkcs1])]);
+  return pemOf("PUBLIC KEY", spki);
+}
+function pemOf(name, der) {
+  const b64 = base64Of$1(new Uint8Array(der));
+  const lines = [];
+  for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
+  return "-----BEGIN " + name + "-----\n" + lines.join("\n") + "\n-----END " + name + "-----";
+}
+const gcd = (a, b) => {
+  while (b) [a, b] = [b, a % b];
+  return a;
+};
+function privatePartsOf(used) {
+  if (used.length === 2) {
+    const [{ m: p, e: dp }, { m: q2, e: dq }] = used, e2 = modInverse(dp, p - 1n);
+    if (e2 === null || e2 < 3n || e2 !== modInverse(dq, q2 - 1n)) return null;
+    const d2 = modInverse(e2, (p - 1n) * (q2 - 1n) / gcd(p - 1n, q2 - 1n));
+    return d2 === null ? null : { n: p * q2, e: e2, d: d2, p, q: q2 };
+  }
+  if (used.length !== 1) return null;
+  const { m: n, e: d } = used[0];
+  if (d < 1n << 64n) return null;
+  const e = [65537n, 3n, 17n, 5n, 257n].find((x) => [2n, 3n].every((a) => modPow(a, x * d, n) === a));
+  if (e === void 0) return null;
+  let t = e * d - 1n, s = 0;
+  while (t % 2n === 0n) {
+    t /= 2n;
+    s++;
+  }
+  for (const a of [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n]) {
+    for (let x = modPow(a, t, n), i = 0; i < s && x !== 1n && x !== n - 1n; i++) {
+      const y = x * x % n;
+      if (y === 1n) {
+        const p = gcd(x - 1n, n), q2 = n / p;
+        return { n, e, d, p: p > q2 ? p : q2, q: p > q2 ? q2 : p };
+      }
+      x = y;
+    }
+  }
+  return null;
+}
+function rsaPrivatePem(k) {
+  const qInv = modInverse(k.q, k.p);
+  if (qInv === null) return null;
+  const pkcs1 = derOf(48, [0n, k.n, k.e, k.d, k.p, k.q, k.d % (k.p - 1n), k.d % (k.q - 1n), qInv].flatMap(derInt));
+  return pemOf("PRIVATE KEY", derOf(48, [...derInt(0n), ...RSA_ALG_ID, ...derOf(4, pkcs1)]));
+}
+function usedRsaKey(used, texts) {
+  if (!used.length) return null;
+  const n = used.reduce((a, x) => a * x.m, 1n), short = used.length === 1 && used[0].e < 1n << 64n;
+  const parts = short ? null : privatePartsOf(used);
+  const out = { kind: short ? "public" : "private", pem: short ? rsaPublicPem(n, used[0].e) : parts ? rsaPrivatePem(parts) : null, n: n.toString(16) };
+  const exp = parts?.d ?? (used.length === 1 ? used[0].e : void 0);
+  if (exp !== void 0) out.exp = exp.toString(16);
+  for (const [index, t] of texts.entries()) {
+    const k = parseRsaKey(t);
+    if (k && k.n === n && k.kind === out.kind) {
+      out.text = { index, format: k.format, armored: k.armored };
+      break;
+    }
+  }
   return out;
 }
 function parseRsaKey(text2) {
@@ -63303,8 +64359,8 @@ function literalOf(key2, literals) {
   const k = fromCodes(key2);
   for (const lit2 of literals) {
     if (lit2.length !== L) continue;
-    const at = (lit2 + lit2).indexOf(k);
-    if (at >= 0) return { text: lit2, shift: at };
+    const at2 = (lit2 + lit2).indexOf(k);
+    if (at2 >= 0) return { text: lit2, shift: at2 };
   }
   return null;
 }
@@ -63413,14 +64469,14 @@ function judge(cs, samples, key2, numbers) {
     if (!pick || diff >= 0 && score[diff] > pick.score[diff]) pick = { sep: sep2, judged: judged2, score };
   }
   const { sep, judged } = pick;
-  const gcd = (a, b) => {
+  const gcd2 = (a, b) => {
     while (b) [a, b] = [b, a % b];
     return a;
   };
-  const at = /* @__PURE__ */ new Map();
+  const at2 = /* @__PURE__ */ new Map();
   const note = (a, pair) => {
-    let m = at.get(a % L);
-    if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+    let m = at2.get(a % L);
+    if (!m) at2.set(a % L, m = /* @__PURE__ */ new Map());
     let s = m.get(a);
     if (!s) m.set(a, s = /* @__PURE__ */ new Set());
     s.add(pair);
@@ -63428,7 +64484,7 @@ function judge(cs, samples, key2, numbers) {
   const evidence = () => {
     let checks2 = 0;
     let g = 0;
-    for (const m of at.values()) {
+    for (const m of at2.values()) {
       if (m.size < 2) continue;
       const one = /* @__PURE__ */ new Set();
       let multi = false;
@@ -63442,7 +64498,7 @@ function judge(cs, samples, key2, numbers) {
       if (!multi && one.size < 2) continue;
       const as = [...m.keys()];
       checks2 += as.length - 1;
-      for (const x of as) g = gcd(g, Math.abs(x - as[0]));
+      for (const x of as) g = gcd2(g, Math.abs(x - as[0]));
     }
     return { checks: checks2, g };
   };
@@ -63950,7 +65006,7 @@ function charTableOf(src, ast) {
       else bad = true;
     }
     if (bad || writes.length !== 1) continue;
-    const { at, value } = writes[0];
+    const { at: at2, value } = writes[0];
     const scope2 = b.path.scope;
     if (isBuilderCall(value, scope2)) {
       const s = decodeCall(value, tbl);
@@ -63960,7 +65016,7 @@ function charTableOf(src, ast) {
     else if (libExports$2.isNumericLiteral(value)) numbers.set(name, value.value);
     else if (libExports$2.isUnaryExpression(value, { operator: "-" }) && libExports$2.isNumericLiteral(value.argument)) numbers.set(name, -value.argument.value);
     else continue;
-    aliasAt2.set(name, at);
+    aliasAt2.set(name, at2);
     valueAt.set(name, value.start ?? -1);
     uses.set(name, b.referencePaths.map((r) => r.node.start ?? -1).filter((x) => x >= 0));
     bindings.set(name, b);
@@ -63995,15 +65051,15 @@ function charTableOf(src, ast) {
 }
 function applyEdits(text2, base2, edits) {
   let out = "";
-  let at = 0;
+  let at2 = 0;
   for (const e of edits) {
     const s = e.start - base2;
     const en = e.end - base2;
-    if (s < at || en > text2.length || s < 0) continue;
-    out += text2.slice(at, s) + e.text;
-    at = en;
+    if (s < at2 || en > text2.length || s < 0) continue;
+    out += text2.slice(at2, s) + e.text;
+    at2 = en;
   }
-  return out + text2.slice(at);
+  return out + text2.slice(at2);
 }
 function restoreRange(src, start, end, ct) {
   const text2 = src.slice(start, end);
@@ -64106,17 +65162,17 @@ function envelopeWriter(src, env, field, ct, ast) {
   const anchors = numbers.map((n) => ({ kind: "number", ...n }));
   for (const h of hidden?.found ?? []) {
     if (h.text !== field) continue;
-    const at = h.alias ? ct && ct.src === src ? aliasUses(src, h.alias, ct) : [] : [h.at];
-    for (const x of at) anchors.push({ kind: "field", at: x, text: h.literal });
+    const at2 = h.alias ? ct && ct.src === src ? aliasUses(src, h.alias, ct) : [] : [h.at];
+    for (const x of at2) anchors.push({ kind: "field", at: x, text: h.literal });
   }
   for (const n of names2) anchors.push({ kind: "name", ...n });
   if (!anchors.length) return null;
-  const fnOf = (at) => {
+  const fnOf = (at2) => {
     let best = null;
-    for (const f of fns) if (f.start <= at && at < f.end && (!best || f.end - f.start < best.end - best.start)) best = f;
+    for (const f of fns) if (f.start <= at2 && at2 < f.end && (!best || f.end - f.start < best.end - best.start)) best = f;
     return best;
   };
-  const modOf = (at) => webpackModuleAt(src, at)?.id ?? null;
+  const modOf = (at2) => webpackModuleAt(src, at2)?.id ?? null;
   const nums = anchors.filter((a) => a.kind === "number");
   const fields = anchors.filter((a) => a.kind !== "number");
   const related = (n, f) => {
@@ -64317,16 +65373,16 @@ function verifyPipeline(root, samples, o = {}) {
       exact++;
       return;
     }
-    let at = null;
+    let at2 = null;
     if (exp) for (const n of order) {
       const w = exp.get(n);
       if (w !== void 0 && r.trace.get(n) !== w) {
-        at = n;
+        at2 = n;
         break;
       }
     }
-    if (!at && decoded === s.value && !rawOk) at = root;
-    fails.push({ sample: i, at, got: at ? r.trace.get(at) ?? null : decoded, want: at ? exp?.get(at) ?? (at === root ? s.raw ?? s.value : s.value) : s.value });
+    if (!at2 && decoded === s.value && !rawOk) at2 = root;
+    fails.push({ sample: i, at: at2, got: at2 ? r.trace.get(at2) ?? null : decoded, want: at2 ? exp?.get(at2) ?? (at2 === root ? s.raw ?? s.value : s.value) : s.value });
   });
   const unsure = unsureOf(root);
   return { n: samples.length, exact, fails, unknown, unsure, confirmed: !unknown && !unsure.length && samples.length >= 3 && exact === samples.length };
@@ -64753,15 +65809,15 @@ function validate(sol, T, depth, c) {
     }
     const g = gapTexts[gi++];
     if (g.every((x) => x === "")) continue;
-    const sub = explainGap(g, depth, c, false);
-    if (!sub) return null;
-    if (sub.clocks) {
-      if (clocks && sub.clocks.some((x, i) => x !== clocks[i])) return null;
-      clocks = sub.clocks;
+    const sub2 = explainGap(g, depth, c, false);
+    if (!sub2) return null;
+    if (sub2.clocks) {
+      if (clocks && sub2.clocks.some((x, i) => x !== clocks[i])) return null;
+      clocks = sub2.clocks;
     }
-    parts.push(sub.node);
-    cost += sub.cost;
-    unknown ||= sub.unknown;
+    parts.push(sub2.node);
+    cost += sub2.cost;
+    unknown ||= sub2.unknown;
   }
   if (!parts.length) return null;
   const node2 = parts.length === 1 ? parts[0] : { op: "concat", sep: "", parts, ev: "各次请求的值都由这几段依次拼成" };
@@ -64826,8 +65882,8 @@ function fieldRun(parts, c) {
       const maxPost = p.op === "const" ? p.value.length : 0;
       const hit = joins.find((t) => {
         const v0 = t.vals[0];
-        for (let at = texts[0].indexOf(v0); at >= 0 && at <= maxPre; at = texts[0].indexOf(v0, at + 1)) {
-          const pre = texts[0].slice(0, at), post = texts[0].slice(at + v0.length);
+        for (let at2 = texts[0].indexOf(v0); at2 >= 0 && at2 <= maxPre; at2 = texts[0].indexOf(v0, at2 + 1)) {
+          const pre = texts[0].slice(0, at2), post = texts[0].slice(at2 + v0.length);
           if (post.length <= maxPost && t.vals.every((v, k) => texts[k] === pre + v + post)) return true;
         }
         return false;
@@ -64884,9 +65940,9 @@ const lcs = (g, max) => {
   while (k < max && g.every((x) => x[x.length - 1 - k] === g[0][g[0].length - 1 - k])) k++;
   return k;
 };
-const back = (P, at, re) => {
+const back = (P, at2, re) => {
   let k = P;
-  while (k > 0 && re.test(at(k))) k--;
+  while (k > 0 && re.test(at2(k))) k--;
   return k;
 };
 function splitGap(g, depth, c) {
@@ -64903,13 +65959,13 @@ function splitGap(g, depth, c) {
     if (a + b >= minLen || !a && !b) continue;
     const mid = g.map((x) => x.slice(a, x.length - b));
     if (allSame(mid)) continue;
-    let sub = null;
+    let sub2 = null;
     const tm = solveTime(mid, c);
-    if (tm) sub = timeCand(tm);
-    else if (depth < MAX_DEPTH$1 && mid.every((x) => x.length >= 4)) sub = explain(mid, depth + 1, c).filter((x) => !x.unknown)[0] ?? null;
-    if (!sub) continue;
-    const parts = [...a ? [constCand(g[0].slice(0, a), c)] : [], sub, ...b ? [constCand(g[0].slice(g[0].length - b), c)] : []];
-    const cand = { node: { op: "concat", sep: "", parts: parts.map((p) => p.node), ev: "各次请求的这一段由这几段依次拼成" }, cost: parts.reduce((x, p) => x + p.cost, 0) + parts.length, clocks: sub.clocks, unknown: false };
+    if (tm) sub2 = timeCand(tm);
+    else if (depth < MAX_DEPTH$1 && mid.every((x) => x.length >= 4)) sub2 = explain(mid, depth + 1, c).filter((x) => !x.unknown)[0] ?? null;
+    if (!sub2) continue;
+    const parts = [...a ? [constCand(g[0].slice(0, a), c)] : [], sub2, ...b ? [constCand(g[0].slice(g[0].length - b), c)] : []];
+    const cand = { node: { op: "concat", sep: "", parts: parts.map((p) => p.node), ev: "各次请求的这一段由这几段依次拼成" }, cost: parts.reduce((x, p) => x + p.cost, 0) + parts.length, clocks: sub2.clocks, unknown: false };
     if (!best || cand.cost < best.cost) best = cand;
   }
   return best;
@@ -64936,13 +65992,13 @@ function splitOnSeps(g, depth, c) {
         continue;
       }
       const tm = solveTime(col, c);
-      const sub = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] : void 0;
-      if (!sub || sub.clocks && clocks && sub.clocks.some((x, i) => x !== clocks[i])) {
+      const sub2 = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] : void 0;
+      if (!sub2 || sub2.clocks && clocks && sub2.clocks.some((x, i) => x !== clocks[i])) {
         ok = false;
         break;
       }
-      clocks ??= sub.clocks;
-      parts.push(sub);
+      clocks ??= sub2.clocks;
+      parts.push(sub2);
     }
     if (!ok) continue;
     const cand = { node: { op: "concat", sep: "", parts: parts.map((p) => p.node), ev: "各次请求的这一段按 " + q(sep) + " 分成几段" }, cost: parts.reduce((x, p) => x + p.cost, 0) + parts.length, clocks, unknown: false };
@@ -64958,8 +66014,8 @@ function explainGap(g, depth, c, whole) {
   if (sp) return sp;
   if (whole) return null;
   if (depth < MAX_DEPTH$1 && g.every((x) => x.length >= 4)) {
-    const sub = explain(g, depth + 1, c).filter((x) => !x.unknown)[0];
-    if (sub) return sub;
+    const sub2 = explain(g, depth + 1, c).filter((x) => !x.unknown)[0];
+    if (sub2) return sub2;
   }
   return { node: { op: "unknown", what: "一段各次不同的值（" + g[0].length + " 个字符），不知道从哪来" }, cost: 50, unknown: true };
 }
@@ -65121,11 +66177,11 @@ function digestOf(T, depth, c) {
     for (const w of ways) {
       if (over(c)) return out;
       if (!av.every((v, i) => calc(w, v) === T[i])) continue;
-      const subs = depth < MAX_DEPTH$1 ? explain(av, depth + 1, c).sort((x, y) => Number(x.unknown) - Number(y.unknown) || x.cost - y.cost) : [];
-      const known = subs.filter((x) => !x.unknown).slice(0, 3);
-      for (const sub of known.length ? known : subs.slice(0, 1).concat(subs.length ? [] : [void 0])) {
-        const of = sub ? sub.node : { op: "unknown", what: an.label + "（记到了，各次不同，不知道从哪来）" };
-        out.push({ node: nodeOf(w, of, an.label + "算 " + name(w) + " 各次都等于这个值"), cost: (sub ? sub.cost : 50) + 2 + w.cost, clocks: sub?.clocks, unknown: !sub || sub.unknown });
+      const subs2 = depth < MAX_DEPTH$1 ? explain(av, depth + 1, c).sort((x, y) => Number(x.unknown) - Number(y.unknown) || x.cost - y.cost) : [];
+      const known = subs2.filter((x) => !x.unknown).slice(0, 3);
+      for (const sub2 of known.length ? known : subs2.slice(0, 1).concat(subs2.length ? [] : [void 0])) {
+        const of = sub2 ? sub2.node : { op: "unknown", what: an.label + "（记到了，各次不同，不知道从哪来）" };
+        out.push({ node: nodeOf(w, of, an.label + "算 " + name(w) + " 各次都等于这个值"), cost: (sub2 ? sub2.cost : 50) + 2 + w.cost, clocks: sub2?.clocks, unknown: !sub2 || sub2.unknown });
       }
     }
   }
@@ -65524,7 +66580,7 @@ const SOURCE = /^(?:(MD5|SHA-256)\()?(#\d+|=\d+)(\+ctr)?/;
 function useOf(m, leaves, fixed2) {
   const from = m.source.from, hit = SOURCE.exec(from);
   if (!hit) return null;
-  const at = Number(hit[2].slice(1)), leaf = hit[2][0] === "#" ? leaves[at] : void 0, lit2 = hit[2][0] === "=" ? fixed2[at] : void 0;
+  const at2 = Number(hit[2].slice(1)), leaf = hit[2][0] === "#" ? leaves[at2] : void 0, lit2 = hit[2][0] === "=" ? fixed2[at2] : void 0;
   if (!leaf && !lit2) return null;
   const base2 = { ...leaf ? { ref: leaf.ref } : { fixed: { from: lit2.from, ...typeof lit2.text === "string" ? { text: lit2.text } : {} } }, bytes: m.bytes };
   if (hit[3]) {
@@ -66039,17 +67095,17 @@ function wholeConcat(p) {
 function writtenExprs(ast, code, spots, field, cookie = false) {
   const keyOf2 = (s, e) => s + ":" + e;
   const want = new Set(spots.map((s) => keyOf2(s.start, s.end)));
-  const at = /* @__PURE__ */ new Map();
+  const at2 = /* @__PURE__ */ new Map();
   const visit = (p) => {
     const k = keyOf2(p.node.start, p.node.end);
-    if (want.has(k) && !at.has(k)) at.set(k, p);
+    if (want.has(k) && !at2.has(k)) at2.set(k, p);
   };
   traverse$6(ast, { ObjectProperty: visit, AssignmentExpression: visit, CallExpression: visit, StringLiteral: visit, TemplateLiteral: visit });
   const esc2 = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = cookie ? new RegExp("(?:^|;\\s*)" + esc2 + "=") : new RegExp("(?:^|[?&])" + esc2 + "=");
   const stop = cookie ? /;/ : /[&#]/;
   return spots.map((s) => {
-    const w = at.get(keyOf2(s.start, s.end));
+    const w = at2.get(keyOf2(s.start, s.end));
     if (!w) return null;
     const c = { code, left: MAX_STEPS }, env = /* @__PURE__ */ new Map();
     try {
@@ -66176,14 +67232,14 @@ function aside(callee) {
   return libExports$2.isIdentifier(root) && ASIDE_ROOT.test(root.name) || !!name && ASIDE_METHOD.test(name);
 }
 const MAX_USES = 4;
-function keyUses(ast, at, holds = []) {
+function keyUses(ast, at2, holds = []) {
   let call = null;
   const size = (p) => (p.node.end ?? 0) - (p.node.start ?? 0);
   traverse$6(ast, {
     "CallExpression|OptionalCallExpression|NewExpression"(p) {
       const n = p.node;
       const from = (p.isNewExpression() ? n.start : n.callee.start) ?? -1, to = n.arguments[0]?.start ?? n.end ?? -1;
-      if (from < 0 || at < from || at >= to || call && size(p) >= size(call)) return;
+      if (from < 0 || at2 < from || at2 >= to || call && size(p) >= size(call)) return;
       call = p;
     }
   });
@@ -66306,6 +67362,11 @@ function keyUses(ast, at, holds = []) {
   const all = [...uses.values()].sort((a, b) => a.start - b.start), sure = all.filter((x) => x.data);
   return { uses: (sure.length ? sure : all).slice(0, MAX_USES), returned, stored: [...names2] };
 }
+const rsaOpened = (r, texts) => {
+  if (!r) return null;
+  const { used, ...rest } = r;
+  return { ...rest, key: usedRsaKey(used, texts) };
+};
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const AST_KEEP = 10;
 const AST_KEEP_CHARS = 3e6;
@@ -66426,7 +67487,7 @@ function runJob(j) {
     case "rsa-match":
       return matchModPow(j.value, j.calls, j.maxMs, j.texts);
     case "rsa-decrypt-calls":
-      return decryptByModPow(j.value, j.calls, j.maxMs);
+      return rsaOpened(decryptByModPow(j.value, j.calls, j.maxMs), j.texts ?? []);
     case "rsa-key-spot":
       return modulusSpot(j.code, j.n);
     case "key-uses":

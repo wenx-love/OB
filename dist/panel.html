@@ -120,15 +120,17 @@
         </div>
       </div>
 
-      <!-- 底部抽屉：Runtime / Decoder / 手动断点 / 转换报告，默认折叠 -->
+      <!-- 底部抽屉：Runtime / 手动断点 / 请求 / WASM / 转换报告，默认折叠。
+           2026-12-17 用户：「Decoder 和虚拟机这两个界面用不到，不用显示」。两个页签隐藏，功能照旧：
+           自动解码要用找出的解码函数；调用记录由「WASM」页的「记录调用」打开 -->
       <section id='dock' data-open='false' data-pane='runtime'>
         <div class='dock-resize' id='resize-dock' title='拖动调整面板高度（可选）'></div>
         <div class='dock-tabs' role='tablist'>
           <button class='dock-tab' data-pane='runtime' role='tab'>Runtime</button>
-          <button class='dock-tab' data-pane='decoder' role='tab'>Decoder<span class='dock-badge' id='dock-dec-badge'></span></button>
+          <button class='dock-tab' data-pane='decoder' role='tab' hidden>Decoder<span class='dock-badge' id='dock-dec-badge'></span></button>
           <button class='dock-tab' data-pane='manual' role='tab' title='手动断点模式：读取你在 Sources 里触发的暂停'>手动断点</button>
           <button class='dock-tab' data-pane='requests' role='tab' title='页面脚本发出的请求（XHR、fetch、JSONP、打点）：点一个看是哪段代码发出的，再点一帧在还原后代码里定位'>请求<span class='dock-badge' id='dock-req-badge'></span></button>
-          <button class='dock-tab' data-pane='vm' role='tab' title='JSVMP 虚拟机：认出的解释器；记录原生函数的调用（参数、结果）与按指令地址逐条记录，按值查找、往回追'>虚拟机</button>
+          <button class='dock-tab' data-pane='vm' role='tab' hidden title='JSVMP 虚拟机：认出的解释器；记录原生函数的调用（参数、结果）与按指令地址逐条记录，按值查找、往回追'>虚拟机</button>
           <button class='dock-tab' data-pane='wasm' role='tab' title='页面编译的 WASM 模块：导出的函数与类型（只读字节，不执行）；下载 .wasm、导出记录到的调用当测试用例'>WASM<span class='dock-badge' id='dock-wasm-badge'></span></button>
           <button class='dock-tab' data-pane='report' role='tab'>转换报告<span class='dock-badge' id='dock-rep-badge'></span></button>
           <span class='dock-spacer'></span>
@@ -262,7 +264,7 @@
         <div class='settings-group'>
           <h3>手动断点</h3>
           <label class='settings-opt' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 命中后自动解码</label>
-          <label class='settings-opt' title='断点时只对达到这个可信度的候选解码函数自动解码（Decoder 页列出每个候选的可信度）。中等可信度的候选也算时，解码出的值同样要通过验证才会替换'>解码函数门槛
+          <label class='settings-opt' title='断点时只对达到这个可信度的候选解码函数自动解码。中等可信度的候选也算时，解码出的值同样要通过验证才会替换'>解码函数门槛
             <select id='opt-min-confidence' class='cap-select'>
               <option value='high'>只用高可信度（默认）</option>
               <option value='medium'>高和中等可信度</option>
