@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, h as isJsonType, s as sampleOf, o as observedRequest, j as noHash, r as riverPage, p as parseSetCookie, k as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, l as resultExpression, m as readerExpression, C as CallFinisher, q as exportedFunctions, t as wasmBytesKey } from "./chunks/wasm-code-D0kWDvP4.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, q as resultExpression, t as readerExpression, C as CallFinisher, u as exportedFunctions, v as wasmBytesKey } from "./chunks/wasm-code-BXqpvt2_.js";
 import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
@@ -789,18 +789,19 @@ function codeOnly(src, from, end) {
   out.push(src.slice(done, end));
   return out.join("");
 }
+function closeOf(code, k) {
+  let n = 0;
+  for (let j = k; j < code.length; j++) if ("([{".includes(code[j])) n++;
+  else if (")]}".includes(code[j]) && --n === 0) return j + 1;
+  return -1;
+}
 function statementEnd(code, k, depth = 0) {
   const at = (i) => {
     while (i < code.length && /\s/.test(code[i])) i++;
     return i;
   };
   const starts = (i, word) => code.startsWith(word, i) && !/[\w$\u0080-￿]/.test(code[i + word.length] ?? "");
-  const close = (i) => {
-    let n = 0;
-    for (let j = i; j < code.length; j++) if ("([{".includes(code[j])) n++;
-    else if (")]}".includes(code[j]) && --n === 0) return j + 1;
-    return -1;
-  };
+  const close = (i) => closeOf(code, i);
   const group = (i, open) => {
     const o = i < 0 ? -1 : at(i);
     return o >= 0 && code[o] === open ? close(o) : -1;
@@ -966,6 +967,19 @@ const ASSIGN_MAX = 2e5;
 const STORE = "\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])", STEP = "(?:\\+\\+|--)";
 const MUTATE = "\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set)\\s*\\(";
 const ARGUMENTS = /(?<![\w$]|(?<!\.\.)\.\s*)arguments(?![\w$])/g, ARGUMENTS_READ = new RegExp("(?<![\\w$]|\\.\\s*)(?<!" + STEP + "\\s*)(?<!delete\\s+)arguments\\s*(?:\\.\\s*length(?![\\w$])|\\[[^\\[\\]]*\\])(?!" + STORE + "|\\s*" + STEP + ")|\\.\\s*apply\\s*\\([^()]*,\\s*arguments\\s*\\)|\\.\\s*slice\\s*\\.\\s*call\\s*\\(\\s*arguments(?![\\w$])|(?:\\.\\.\\.|(?<![\\w$.])of\\s)\\s*arguments\\s*\\)", "g");
+const NESTED_FUNCTION = new RegExp("(?<![\\w$\\u0080-\\uffff]|\\.\\s*)function(?![\\w$\\u0080-\\uffff])\\s*\\*?\\s*(?:" + NAME + "\\s*)?\\(", "g");
+function ownArgumentsOnly(code) {
+  let out = "", done = 0;
+  NESTED_FUNCTION.lastIndex = 0;
+  for (let m = NESTED_FUNCTION.exec(code); m; m = NESTED_FUNCTION.exec(code)) {
+    const open = m.index + m[0].length - 1, close = closeOf(code, open), body = close < 0 ? -1 : close + code.slice(close).search(/\S/);
+    const end = body >= close && code[body] === "{" ? closeOf(code, body) : -1;
+    if (end < 0) continue;
+    out += code.slice(done, open) + code.slice(open, end).replace(/(?<![\w$])arguments(?![\w$])/g, "         ");
+    done = NESTED_FUNCTION.lastIndex = end;
+  }
+  return out + code.slice(done);
+}
 let lastCode = null;
 function mayAssign(src, fn, from, end, name) {
   if (end - from > ASSIGN_MAX || !new RegExp("^" + NAME + "(?:\\.|$)").test(name)) return true;
@@ -973,7 +987,8 @@ function mayAssign(src, fn, from, end, name) {
     const head = fn >= 0 && fn < from ? codeOnly(src, fn, from + (src[from] === "{" ? 0 : src[from - 1] === "{" ? -1 : 0)) : null;
     const plainHead = head !== null && !/=>|(?<![\w$.])(?:function|class)(?![\w$])|\)\s*\{/.test(head.replace(/=>[\s(]*$/, ""));
     let code2 = plainHead ? codeOnly(src, from, end) : null;
-    if (code2 !== null && (/\\|(?<![\w$.])(?:eval|with)(?![\w$])/.test(code2) || (code2.match(ARGUMENTS)?.length ?? 0) !== (code2.match(ARGUMENTS_READ)?.length ?? 0))) code2 = null;
+    const own = code2 === null ? "" : ownArgumentsOnly(code2);
+    if (code2 !== null && (/\\|(?<![\w$.])(?:eval|with)(?![\w$])/.test(code2) || (own.match(ARGUMENTS)?.length ?? 0) !== (own.match(ARGUMENTS_READ)?.length ?? 0))) code2 = null;
     lastCode = { src, fn, from, end, code: code2 };
   }
   const code = lastCode.code;
@@ -1167,6 +1182,7 @@ const callersOf = (stack, from = 1) => stack.slice(from, from + 64).map((f) => p
 const exactUrl = (url) => "^" + url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "$";
 const MAX_TEXT = 2e5;
 const MAX_TEXT_UP = 2e4;
+const LONGS_MAX = 4;
 const READ_FRAMES = 5;
 const RETURNS_MAX = 12;
 const OPEN_MAX_MS = 5e3;
@@ -1262,6 +1278,7 @@ const WATCH_EXPR = {
   cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
   btoa: "btoa",
   "subtle-encrypt": "SubtleCrypto.prototype.encrypt",
+  "subtle-decrypt": "SubtleCrypto.prototype.decrypt",
   "subtle-sign": "SubtleCrypto.prototype.sign",
   "subtle-digest": "SubtleCrypto.prototype.digest",
   "subtle-import": "SubtleCrypto.prototype.importKey"
@@ -1273,6 +1290,7 @@ const WATCH_LABEL = {
   cookie: "document.cookie 的写入",
   btoa: "btoa",
   "subtle-encrypt": "crypto.subtle.encrypt",
+  "subtle-decrypt": "crypto.subtle.decrypt",
   "subtle-sign": "crypto.subtle.sign",
   "subtle-digest": "crypto.subtle.digest",
   "subtle-import": "crypto.subtle.importKey"
@@ -3621,7 +3639,11 @@ class CallRecorder {
   }
   /** 同一个函数的两条，从不重新赋值的参数（见 mayAssign）有不一样的：不是同一次调用。只看字符串、数字、布尔（对象里的可以在里面改） */
   differs(index, a, b) {
-    const plain = (r) => new Map([...r.args.filter((x) => x.frame === 0 && x.at !== void 0 && x.s !== void 0 && !x.name.includes(".")).map((x) => [x.name, "s" + x.s]), ...(r.lits ?? []).map((x) => [x.name, "l" + x.text])]);
+    const plain = (r) => new Map([
+      ...r.args.filter((x) => x.frame === 0 && x.at !== void 0 && x.s !== void 0 && !x.name.includes(".")).map((x) => [x.name, "s" + x.s]),
+      ...(r.lits ?? []).map((x) => [x.name, "l" + x.text]),
+      ...(r.longs ?? []).filter((x) => x.frame === 0).map((x) => [x.name, "n" + x.n + x.sample])
+    ]);
     const now = plain(b);
     return [...plain(a)].some(([name, v]) => now.has(name) && now.get(name) !== v && !this.mayChange(index, name));
   }
@@ -3664,9 +3686,9 @@ class CallRecorder {
    */
   fits(index, rows, now) {
     const pl = this.planned.get(index);
-    const own = (r) => r.args.filter((x) => x.frame === 0 && x.at !== void 0);
-    const has = (r) => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text]))];
-    const names = (r) => [...own(r), ...r.lits ?? []].map((x) => x.name);
+    const own = (r) => r.args.filter((x) => x.frame === 0 && x.at !== void 0), long = (r) => (r.longs ?? []).filter((x) => x.frame === 0);
+    const has = (r) => [...own(r).map((x) => JSON.stringify([x.at, x.name, x.s, x.h])), ...(r.lits ?? []).map((x) => JSON.stringify([x.at, x.name, x.text])), ...long(r).map((x) => JSON.stringify([x.at, x.name, x.n, x.sample]))];
+    const names = (r) => [...own(r), ...r.lits ?? [], ...long(r)].map((x) => x.name);
     const have = new Set(has(now)), got = names(now);
     const could = rows.filter((r) => !this.differs(index, r, now));
     const same = (r) => {
@@ -3689,6 +3711,7 @@ class CallRecorder {
     const keep = (name) => !name.includes(".") && !this.mayChange(index, name);
     row.args = row.args.filter((x) => x.frame !== 0 || x.at !== void 0 && x.s !== void 0 && keep(x.name));
     if (row.lits) row.lits = row.lits.filter((x) => keep(x.name));
+    if (row.longs) row.longs = row.longs.filter((x) => x.frame !== 0 || keep(x.name));
     row.partial = why + "，参数只记了没改过的";
     return row;
   }
@@ -3808,9 +3831,9 @@ class CallRecorder {
   /** 照调用位置分不清是哪一次的那一帧（ask，见 underOf）：读它自己的参数，和开着的几条对（见 fits），不是的划掉 */
   async callersOfRow(row, ask, gen) {
     for (const a of ask) {
-      const lits = [], args = await this.readLocals(a.frame, 0, gen, false, false, lits).catch(() => null);
-      if (!args || !row.under) continue;
-      const { could, still } = this.fits(a.index, a.rows, { args, lits }), l = still.length ? still : could;
+      const lits = [], got = await this.readLocals(a.frame, 0, gen, false, false, lits).catch(() => null);
+      if (!got || !row.under) continue;
+      const { could, still } = this.fits(a.index, a.rows, { ...got, lits }), l = still.length ? still : could;
       const unseen = row.under[a.at].includes(0);
       if (l.length || unseen) row.under[a.at] = [...l.map((r) => r.seq), ...unseen && (a.lost || !still.length) ? [0] : []];
     }
@@ -4163,6 +4186,8 @@ class CallRecorder {
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
+    const longs = kept.flatMap((x) => x.longs);
+    if (longs.length) row.longs = longs;
     if (lits.length) row.lits = lits.slice(0, 8);
     if (this.missed.has(gen) && (!kept.length || kept[0].objects.length || th)) row.partial = CUT + "，参数没有记全";
     row.paused = Date.now() - t0;
@@ -4208,7 +4233,8 @@ class CallRecorder {
       const got = await this.readLocals(top, 0, gen, true, false, lits, LAZY_MAX_BYTES).catch(() => null);
       if (this.missed.has(gen)) row.partial = CUT + "，参数没有记全";
       else if (got) {
-        row.args.push(...got);
+        row.args.push(...got.args);
+        if (got.longs.length) row.longs = got.longs;
         row.read = 1;
       }
       await this.asPassed(top, row, lits, gen, seen);
@@ -4248,6 +4274,8 @@ class CallRecorder {
         lost = true;
       } else x.held = true;
     }
+    for (const x of row.longs ?? []) if (!h?.names.has(x.name)) x.local = "own";
+    else if (changed(x.name)) x.local = "changed";
     const own = h ? lits.filter((x) => h.names.has(x.name) && !changed(x.name)).slice(0, 8) : [];
     if (own.length) row.lits = own;
     else delete row.lits;
@@ -4493,11 +4521,11 @@ class CallRecorder {
     }
     this.hooks.emit({ kind: "call-record-found", point: index, found: got.filter((x) => !!x), tried: exprs.length });
   }
-  /** 一帧的局部变量：字符串、数字当场记下；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
+  /** 一帧的局部变量：字符串、数字当场记下（太长的只记样子）；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
   async scanLocals(frame, index, gen, light = false, nums = false, lits, cap = 0) {
     const scope = (frame.scopeChain ?? []).find((s) => s.type === "local");
-    const vars = /* @__PURE__ */ new Map();
-    if (!scope?.object?.objectId) return { slots: [], objects: [], vars };
+    const vars = /* @__PURE__ */ new Map(), longs = [];
+    if (!scope?.object?.objectId) return { slots: [], objects: [], vars, longs };
     const props = await this.read(gen, "Runtime.getProperties", { objectId: scope.object.objectId, ownProperties: true }, true);
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
     const slots = [];
@@ -4513,7 +4541,9 @@ class CallRecorder {
       const pos = index === 0 ? { at } : {};
       if (v.type === "string") {
         const s = String(v.value ?? "");
-        if (strings < 12 && s.length > 0 && s.length <= (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) {
+        if (s.length > (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) {
+          if (longs.length < LONGS_MAX) longs.push({ name, frame: index, ...pos, ...longText(s) });
+        } else if (strings < 12 && s.length > 0) {
           strings++;
           slots.push([{ name, frame: index, s, ...pos }]);
         }
@@ -4527,7 +4557,7 @@ class CallRecorder {
         slots.push({ obj: objs.push({ objectId: String(v.objectId), ...v.subtype ? { subtype: String(v.subtype) } : {} }) - 1, name, frame: index, pos });
       }
     }
-    return { slots, objects: objs, vars };
+    return { slots, objects: objs, vars, longs };
   }
   /** scanLocals 记下的对象读完以后（reads 与 scan.objects 一一对应）：按原来的先后排成这一帧的值，最多 16 个 */
   localValues(scan2, reads) {
@@ -4536,7 +4566,7 @@ class CallRecorder {
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
   async readLocals(frame, index, gen, light = false, nums = false, lits, cap = 0) {
     const scan2 = await this.scanLocals(frame, index, gen, light, nums, lits, cap);
-    return this.localValues(scan2, await this.readObjects(scan2.objects, gen));
+    return { args: this.localValues(scan2, await this.readObjects(scan2.objects, gen)), longs: scan2.longs };
   }
   async readObject(objectId, gen) {
     try {
@@ -4646,6 +4676,15 @@ class CallRecorder {
     const rows = this.outbox;
     this.outbox = [];
     this.hooks.emit({ kind: "call-record-rows", rows });
+  }
+  /**
+   * 2026-12-17 用户（剑鱼标讯，解密位置标成了解密钥的那一处）：进去了还没返回的（停在 await、返回时分不清是哪一次的、抛了异常的），进去时读到的参数早就有了，只是要等返回、
+   * 停止记录才交出去。面板找拿着一段密文的那次解密调用时，先问一下这里：手里有这段文本（find）的几次。给的是拷贝，它们返回时照旧补上返回值交出去
+   */
+  openWith(find) {
+    this.flush();
+    const holds = (r) => r.args.some((x) => x.s !== void 0 ? x.s.length === find.n && sameLong(longText(x.s), find) : !!find.hex && !x.big && !!x.h?.startsWith(find.hex)) || !!r.longs?.some((x) => sameLong(x, find));
+    return [...this.open.values()].flat().filter(holds).map((r) => ({ ...r }));
   }
   /** 进了还没返回的（抛了异常、还在运行）：照已经读到的发出去 */
   flushOpen() {
@@ -5061,7 +5100,7 @@ function createRoundCapture(deps) {
     const url = String(p.request.url || ""), k = key(l.tabId, String(p.requestId));
     if ((p.type === "XHR" || p.type === "Fetch") && (l.first !== false || l.from) && !calls.has(k)) {
       const o = observedRequest({ method: "", type: "", url, headers: [], body: null });
-      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { order: ++l.calls, method: String(p.request.method || ""), type: p.type, url, headers: [{ name: "content-type", value: headerOf(p.request.headers, "content-type") }], body: bodyBytes(p.request), status: 0, responseType: "" } });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ""), type: p.type, url, headers: [{ name: "content-type", value: headerOf(p.request.headers, "content-type") }], body: bodyBytes(p.request), status: 0, responseType: "" } });
       trim(calls, 500);
     }
     if (p.type !== "Script" || !/^https?:/i.test(url)) return;
@@ -7904,6 +7943,11 @@ async function handlePanelCommand(msg, port) {
           data = { success: false, error: String(e?.message ?? e) };
         }
         port.postMessage({ type: "call-record-add-response", ok: true, id: msg.id, data });
+        break;
+      }
+      // 2026-12-17：还没返回的调用里，哪几次拿着这段文本（找返回内容的解密位置用）
+      case "call-record-open": {
+        port.postMessage({ type: "call-record-open-response", ok: true, id: msg.id, data: callRecorders.get(msg.tabId)?.openWith(msg.find) ?? [] });
         break;
       }
       // 2026-12-14 《加密位置从值出发》：往上找到的函数调用的函数（面板从代码里列出来的表达式），它下一次停下时求

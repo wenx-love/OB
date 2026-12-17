@@ -1,3 +1,10 @@
+const SAMPLE = 64;
+function longText(s) {
+  let sample = "";
+  for (let i = 0; i < SAMPLE && s.length > 0; i++) sample += s[Math.floor(i * (s.length - 1) / (SAMPLE - 1))];
+  return { n: s.length, sample };
+}
+const sameLong = (a, b) => a.n === b.n && a.sample === b.sample;
 function wasmModuleName(url) {
   if (/^data:/i.test(url)) return "内嵌的 WASM 模块";
   if (!/^https?:/i.test(url)) return "WASM 模块";
@@ -556,6 +563,7 @@ function sampleOf(x) {
   if (!o || !x.response.trim() || !(isJsonType(x.responseType) || parses(x.response))) return null;
   const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType);
   return {
+    id: x.id,
     order: x.order,
     host: o.host,
     method: o.method,
@@ -585,10 +593,15 @@ function plain(s) {
   };
 }
 const sizeOf = (s) => enc.encode(s.body ?? "").length + enc.encode(s.response).length;
-function pickSamples(list, clicked) {
+function pickSamples(list, clicked, opened) {
   const sorted = [...list].sort((a, b) => a.order - b.order), all = [];
-  const want = clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : void 0;
-  for (const s of sorted) if (s === want || s.path !== want?.path && !all.some((x) => x.path === s.path)) all.push(s);
+  const want = opened ?? (clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : void 0);
+  for (const s of sorted) {
+    if (s.path !== want?.path) {
+      if (!all.some((x) => x.path === s.path)) all.push(s);
+    } else if (s.host === want.host && !all.includes(want)) all.push(want);
+  }
+  if (want && !all.includes(want)) all.push(want);
   const samples = [];
   let room = SAMPLE_MAX - (want ? 1 : 0), left = SAMPLES_MAX_BYTES - (want ? sizeOf(want) : 0);
   let stopped = null;
@@ -605,7 +618,7 @@ function pickSamples(list, clicked) {
     }
     samples.push(plain(s));
   }
-  return { samples, total: all.length, stopped };
+  return { samples, total: all.length, stopped, clicked: want?.id ?? null };
 }
 function parseSetCookie(v) {
   const semi = v.indexOf(";");
@@ -2028,28 +2041,31 @@ function uses64(e) {
   return false;
 }
 export {
-  rmScriptSrcs as A,
-  htmlTags as B,
+  rangeCondition as A,
+  reachedImports as B,
   CallFinisher as C,
-  pickSamples as D,
+  rmScriptSrcs as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  defaultPath as G,
-  setCookieAttrs as H,
-  isDeletion as I,
-  expiryText as J,
-  msTimestampParam as K,
-  valueLifecycle as L,
-  sharedBlock as M,
-  dataHasText as N,
-  neverChanged as O,
-  functionExpr as P,
-  evalExpr as Q,
-  exprText as R,
+  htmlTags as G,
+  pickSamples as H,
+  defaultPath as I,
+  setCookieAttrs as J,
+  isDeletion as K,
+  expiryText as L,
+  msTimestampParam as M,
+  valueLifecycle as N,
+  sharedBlock as O,
+  dataHasText as P,
+  neverChanged as Q,
+  utf8Text as R,
   SAMPLE_MAX as S,
-  functionJs as T,
-  wasmCallGraph as U,
+  functionExpr as T,
+  evalExpr as U,
+  exprText as V,
   WasmLeftovers as W,
+  functionJs as X,
+  wasmCallGraph as Y,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
   wasmModuleName as c,
@@ -2059,21 +2075,21 @@ export {
   wasmMemory as g,
   isJsonType as h,
   isWasmFrame as i,
-  noHash as j,
-  setCookieExpiry as k,
-  resultExpression as l,
-  readerExpression as m,
+  sampleOf as j,
+  noHash as k,
+  longText as l,
+  setCookieExpiry as m,
   noHits as n,
   observedRequest as o,
   parseSetCookie as p,
-  exportedFunctions as q,
+  resultExpression as q,
   riverPage as r,
-  sampleOf as s,
-  wasmBytesKey as t,
-  callersOf as u,
-  dispatchExpression as v,
+  sameLong as s,
+  readerExpression as t,
+  exportedFunctions as u,
+  wasmBytesKey as v,
   wasmBreakpoints as w,
-  rangeCondition as x,
-  msTimestampNear as y,
-  reachedImports as z
+  msTimestampNear as x,
+  callersOf as y,
+  dispatchExpression as z
 };
