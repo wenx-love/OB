@@ -25829,19 +25829,20 @@ function cleanRequest(r) {
     ...r.bodyNames?.length ? { bodyNames: r.bodyNames.map(String) } : {}
   };
 }
-function sampleLines(pick2, clean, opened) {
+function sampleLines(pick2, clean, opened, lost) {
   const { samples, stopped, total } = pick2;
   if (!samples.length) return ["没有抓到返回 JSON 的接口请求（XHR、Fetch）。"];
   const cut2 = samples.filter((s) => s.bodyTruncated || s.responseTruncated).length;
   const size = (s) => utf8Bytes(s) + " 字节";
   const L = ["带了 " + samples.length + " 条样例，在 " + ROUND_FILE.secret + " 的 observedSamples 里，" + (cut2 ? "有 " + cut2 + " 条没存全。" : "都没有截断。"), ""];
-  const lines = samples.map((s) => "- " + s.method + " " + s.path + (s.contentType ? "（" + s.contentType + "）" : "") + "：" + (s.body !== void 0 ? "请求体 " + size(s.body) + (s.bodyTruncated ? "（超过 16 KB，截断了）" : "") : s.bodyTruncated ? "请求体没存（不是文字，或者没取到）" : "没有请求体") + (s.binaryFields ? "，文件字段只记了名字和长度" : "") + "，返回 " + s.status + "，响应体 " + size(s.response) + (s.responseTruncated ? "（超过 1 MB，截断了）" : "") + (s.path === opened ? "，是导出时点开的那一次" : ""));
+  const lines = samples.map((s) => "- " + s.method + " " + s.path + (s.contentType ? "（" + s.contentType + "）" : "") + "：" + (s.body !== void 0 ? "请求体 " + size(s.body) + (s.bodyTruncated ? "（超过 16 KB，截断了）" : "") : s.bodyTruncated ? "请求体没存（不是文字，或者没取到）" : "没有请求体") + (s.binaryFields ? "，文件字段只记了名字和长度" : "") + "，返回 " + s.status + "，响应体 " + size(s.response) + (s.responseTruncated ? "（超过 1 MB，截断了）" : "") + (s.path === opened?.path ? "，是导出时点开的那一次" + (opened.elsewhere ? "（在另一次打开里发的）" : "") : ""));
   const shown = lines.filter(clean);
   L.push(...shown);
   if (shown.length < lines.length) L.push("- 另有 " + (lines.length - shown.length) + " 条的地址里出现了 Cookie 原值里的一段，没有列");
   if (stopped) {
     L.push("", "只存了前 " + stopped.front + " 条样例" + (samples.length > stopped.front ? "，和导出时点开的那个请求的" : "") + "（" + (stopped.by === "count" ? "最多 " + SAMPLE_MAX + " 条" : "合起来最多 4 MB") + "，这一段返回 JSON 的接口有 " + total + " 个）。");
   }
+  if (lost) L.push("", "导出时点开的那个请求没有样例：返回的不是 JSON，或者没取到。");
   return [...L, "", ROUND_FILE.secret + " 里含请求/响应原文与业务数据，别整包分享。"];
 }
 function readmeText(json, files, notes, droppedRequests, samples) {
@@ -26008,9 +26009,8 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   const header = await seedHeaderText(seed.status, meta, list2.map((c) => c.value));
   const roundText = JSON.stringify(json, null, 2) + "\n";
   const part = s2.missing === null ? { loaderId: stage2?.loaderId, samples: stage2?.samples } : { loaderId: meta.loaderId, samples: own2?.samples };
-  const opened = extras?.opened ?? null, here = !!opened && opened.loaderId === part.loaderId;
-  const pick2 = pickSamples(part.samples ?? [], clicked, here ? opened.sample : null), isOpened = here && pick2.clicked === opened.id;
-  if (opened && pick2.clicked !== null && !isOpened) notes.push("点开的那一次请求" + (here ? "返回的不是 JSON，或者没取到" : "不是导出的这次打开里发的") + "：接口样例里放的是同一个接口最先的那一次");
+  const opened = extras?.opened ?? null, pick2 = pickSamples(part.samples ?? [], clicked, opened?.sample), isOpened = !!opened && pick2.clicked === opened.id;
+  if (opened && pick2.clicked !== null && !isOpened) notes.push("点开的那一次请求返回的不是 JSON，或者没取到：接口样例里放的是同一个接口最先的那一次");
   const secretText = JSON.stringify({
     seedCookies: list2.map((c) => c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false }),
     ...s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {},
@@ -26062,7 +26062,7 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   }
   files.push(await file(ROUND_FILE.meta, roundText), await file(ROUND_FILE.secret, secretText, true));
   const more = left.length ? ["没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：" + [...new Set(left)].join("、")] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick2, (s) => !hasAnyFragment(s, guard), isOpened ? clicked?.path ?? null : null));
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick2, (s) => !hasAnyFragment(s, guard), isOpened && clicked ? { path: clicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick2.clicked === null));
   if (hasAnyFragment(readme, guard)) return { ok: false, why: ROUND_FILE.readme + " 里出现了 Cookie 原值里的一段（8 个字符以上），不导出" };
   files.push(await file(ROUND_FILE.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
@@ -32342,7 +32342,7 @@ async function exportRound(rd, from, added) {
       const { page, stage2 } = rd;
       const own2 = page.status !== 412 && page.round?.loaderId ? riverOwn.get(page.round.loaderId) ?? null : null;
       const clicked = reqCatOf(from) === "xhr" ? observedRequest({ method: from.method, type: from.type, url: from.url, headers: from.headers ?? [], body: from.postData ?? null }) : null;
-      const had = [...stage2?.samples ?? [], ...own2?.samples ?? []];
+      const had = [...riverOwn.values(), ...roundStage2.values()].flatMap((x) => x.samples ?? []);
       const opened = !clicked || !had.length ? null : had.find((s) => s.id === from.requestId) ?? await Promise.race([openedSample(from).catch(() => null), new Promise((ok) => {
         setTimeout(() => ok(null), OPENED_WAIT_MS);
       })]);
@@ -32351,7 +32351,7 @@ async function exportRound(rd, from, added) {
         [...roundBundles.values()],
         navigator.userAgent,
         stage2,
-        { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && from.loaderId ? { id: from.requestId, loaderId: from.loaderId, sample: opened } : null }
+        { cookiePair: riverPair(from, rd), addedParams: added, clicked, opened: clicked && { id: from.requestId, loaderId: from.loaderId ?? "", sample: opened } }
       );
     }
   } catch (e) {
