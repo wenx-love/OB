@@ -47,7 +47,7 @@ const MIME_TYPE = /^(application|audio|font|example|haptics|image|message|model|
  * 一个字母的词、后面紧跟字母的数字，合起来有 2 个以上（长的每 16 个字符 1 个）。
  * 单词拼的路径、名字（user/getInfo、playlistDetail、zh-CN）几乎没有；随机的 Base64 平均每 5 个字符就有 1 个
  */
-function randomWords(v: string): boolean {
+export function randomWords(v: string): boolean {
   let n = 0, odd = 0;
   for (const part of v.split(/[^A-Za-z0-9]+/)) {
     const words = part.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g) ?? [];

@@ -10054,7 +10054,9 @@ async function localDecrypt(value: string, list: Script[], skip: Set<string>, al
   if (hit) {
     const [ui, si] = String(hit.key.source.script ?? '').split('#');
     const u = res.used[Number(ui)];
-    if (u) res.site = { u, site: si !== undefined ? u.sites[Number(si)] : u.sites[0] };
+    // 密钥是写在脚本里的：排在最前面的那处解密调用。写着 RSA、SM2 的用不到它（解开密文的是对称算法）
+    const at = !u ? undefined : si !== undefined ? u.sites[Number(si)] : kind === 'decrypt' ? u.sites.find((x) => x.cipher || !ASYM_CALL.test(x.callee)) : u.sites[0];
+    if (at) res.site = { u, site: at };
   }
   return res;
 }
@@ -10234,7 +10236,9 @@ interface DecryptClues { others?: string[]; isKey?: (v: { s?: string; h?: string
  * 2026-12-16：解密入口那一次的参数没有记全（partial，密文那个没记下）时，拿着密文的只剩它里面做 Base64 解码的函数：取外面的解密入口，via 是里面拿着密文的那一次。
  * 2026-12-17 用户（剑鱼标讯 searchList：t = J.rsaDecrypt(o, q.privateKey) 先解出密钥，再 await J.AESDecrypt(c, t)，两处写在同一个函数里）：
  * 「解密位置标成了 RSA 解密钥的调用处」。解密钥的那次，调用它的那一层里也有变量 c，原来只要哪一层有就算。现在密文是它自己参数的优先；只在外面几层看到的，
- * 它解的是别的部分、返回的就是密钥的不算
+ * 它解的是别的部分、返回的就是密钥的不算。
+ * 页面把密文转交给隐藏的 iframe 去解的（剑鱼）：转交的那个函数（decryptInFrame(secretKey, data)）和 iframe 里真正解的那个，密文都是自己的参数。取看得出真的在解的：
+ * 返回了明文的、拿着那把密钥的、密钥就是在它里面算出来的、浏览器自带的 decrypt 是在它里面收到密文的；都看不出来才取最早的
  */
 function recordedDecryptCall(value: string, r: NetworkRequestInfo, o: DecryptClues = {}): DecryptCall | null {
   if (value.length < 16) return null;
@@ -10246,8 +10250,16 @@ function recordedDecryptCall(value: string, r: NetworkRequestInfo, o: DecryptClu
   const other = (c: CallRecordRow, frame: number): boolean => others.some((x) => { const a = heldIn(c, x); return !!a && a.frame <= frame; });
   const soon = (c: CallRecordRow): boolean => c.time >= r.time - 50 && c.time <= r.time + 120_000;
   type Hit = { c: CallRecordRow; arg: CallValue };
+  const subtle = nativeCalls.flatMap((c): Hit[] => { const arg = c.what === 'subtle-decrypt' ? subtleHeld(c, k) : null; return arg ? [{ c, arg }] : []; });
+  const keyMade = o.isKey ? rows.filter((c) => soon(c) && isKey(c.ret)) : [];
+  const inScript = (c: CallRecordRow, of: CallRecordRow): boolean => c.frames.some((fr) => fr.scriptId === of.frames[0]?.scriptId);
+  const weight = (c: CallRecordRow): number => (gave(c) ? 4 : 0) + (c.args.some((a) => a.frame === 0 && isKey(a)) || keyMade.some((x) => nestedIn(x, c)) ? 2 : 0)
+    + (subtle.some((x) => nestedIn(x.c, c)) ? 2 : subtle.some((x) => inScript(x.c, c)) ? 1 : 0);
+  /** 它和里外几层一起看 */
+  const weightOf = (x: Hit, list: Hit[]): number => Math.max(...list.filter((y) => y.c === x.c || nestedIn(y.c, x.c) || nestedIn(x.c, y.c)).map((y) => weight(y.c)));
   const pick = (list: Hit[], how: DecryptCall['how']): DecryptCall | null => {
-    const later = list.filter((x) => x.c.time >= r.time - 50).sort((a, b) => a.c.time - b.c.time || (a.c.in ?? 0) - (b.c.in ?? 0));
+    const at = new Map(how === 'own' ? list.map((x) => [x, weightOf(x, list)] as const) : []);
+    const later = list.filter((x) => x.c.time >= r.time - 50).sort((a, b) => (at.get(b) ?? 0) - (at.get(a) ?? 0) || a.c.time - b.c.time || (a.c.in ?? 0) - (b.c.in ?? 0));
     const first = later[0] ?? list.slice().sort((a, b) => b.c.time - a.c.time)[0];
     if (!first) return null;
     const deep = (a: Hit, b: Hit): number => Number(b.c.what === 'decipher') - Number(a.c.what === 'decipher') || (b.c.in ?? 0) - (a.c.in ?? 0);
@@ -10257,9 +10269,10 @@ function recordedDecryptCall(value: string, r: NetworkRequestInfo, o: DecryptClu
   const held = rows.flatMap((c): Hit[] => { const arg = heldIn(c, k); return arg ? [{ c, arg }] : []; });
   // 摘要、签名函数收到密文是拿它验签，不是解密
   const own = held.filter((x) => x.arg.frame === 0 && !/^(?:digest|hmac|sign)$/.test(x.c.what ?? '') && !isKey(x.c.ret));
-  const sure = pick(own.filter((x) => x.c.what === 'decipher' || gave(x.c)), 'own')
-    ?? pick(nativeCalls.flatMap((c): Hit[] => { const arg = c.what === 'subtle-decrypt' ? subtleHeld(c, k) : null; return arg ? [{ c, arg }] : []; }), 'subtle');
-  if (sure) return sure;
+  const sure = own.filter((x) => x.c.what === 'decipher' || gave(x.c)), mine = pick(sure, 'own'), native = pick(subtle, 'subtle');
+  // 密文是在别处交给浏览器自带的 decrypt 的，这个函数又看不出在解：它只是转交
+  if (mine && (!native || native.c.time < r.time - 50 || weightOf(mine, sure) > 0)) return mine;
+  if (native ?? mine) return native ?? mine;
   const deciphers = rows.filter((c) => c.what === 'decipher' && soon(c) && !isKey(c.ret) && !other(c, 0));
   if (typeof o.plain === 'string') {
     const gives = pick(deciphers.filter(gave).map((c) => ({ c, arg: { name: '返回值', frame: 0, ...c.ret } })), 'plain');
@@ -10361,14 +10374,47 @@ async function staticDecryptPlace(c: CallRecordRow, from: number, value: string,
     const u = await localTry<KeyUses>({ job: 'key-uses', code: at.sc.source, at: at.offset, holds: [...new Set(holds)] }, 'resp', '解密位置：分析 ' + shortUrl(at.sc.url) + ' 出错');
     if (!alive()) return null;
     if (!u) break;
-    if (u.uses.length) {
-      const src: CodeSrc = { sc: at.sc, code: at.sc.source, restored: false };
-      return [provHead('info', name, '', { hint: '没有记录到这次调用，按代码找到的；点一行定位', tip: '从算出密钥的那一处往后看：代码里把密钥交给了哪几处调用' }),
-        ...u.uses.map((x) => codeRow(src, x.start, x.end, x.data ? name + '：这里调用了解密' : '拿着密钥的调用', x.fn ?? '不在函数里（加载时执行）', x.data))];
-    }
+    if (u.uses.length) return keyUseRows({ sc: at.sc, code: at.sc.source, restored: false }, u.uses, name);
     if (!u.returned) break;
   }
   return [];
+}
+/** 按代码找到的、拿着密钥的几处调用（data：看得出是拿它解密文的） */
+function keyUseRows(src: CodeSrc, uses: KeyUses['uses'], name: string): HTMLElement[] {
+  return [provHead('info', name, '', { hint: '没有记录到这次调用，按代码找到的；点一行定位', tip: '从算出密钥的那一处往后看：代码里把密钥交给了哪几处调用' }),
+    ...uses.map((x) => codeRow(src, x.start, x.end, x.data ? name + '：这里调用了解密' : '拿着密钥的调用', x.fn ?? '不在函数里（加载时执行）', x.data))];
+}
+/** 调用的写法里写明了是非对称的：J.rsaDecrypt(…)、sm2.doDecrypt(…)、privateDecrypt(…) */
+const ASYM_CALL = /rsa|sm2|jsencrypt|privateDecrypt/i;
+/**
+ * 一次都没有记录时（localDecrypt）：at 是「在它附近读到了这把密钥」的那处解密调用，不一定就是解密文的。剑鱼标讯的密钥从 q.plainKey 读到，
+ * 离得最近的是 t = J.rsaDecrypt(o, q.privateKey)——它解出来的是密钥。解开密文的是对称算法，所以写着 RSA、SM2 的不是解密文的；
+ * 结果又交给了另一处解密调用的也不是。uses：密钥交给了哪几处；key：看得出它解出来的就是这把密钥（交给了另一处解密调用，或者存进了读到密钥的那个变量 from）。
+ * 不是这样的：null；用户已经点了别的：undefined。many：返回内容里不止一个加密的部分
+ */
+async function keySiteUses(at: LocalSite, from: string, many: boolean, alive: () => boolean): Promise<{ uses: KeyUses['uses']; key: boolean } | null | undefined> {
+  const { u, site } = at, asym = !site.cipher && ASYM_CALL.test(site.callee);
+  if (site.cipher || (!asym && !many) || u.code.length > 3_000_000) return null;
+  const what = '解密位置：分析 ' + shortUrl(u.sc.url) + ' 出错';
+  const found: KeyUses['uses'] = [], stored: string[] = [];
+  const look = async (offset: number): Promise<KeyUses | null> => {
+    const k = await localTry<KeyUses>({ job: 'key-uses', code: u.code, at: offset, holds: [] }, 'resp', what);
+    for (const x of k?.uses ?? []) if (!found.some((y) => y.start === x.start)) found.push(x);
+    stored.push(...(k?.stored ?? []));
+    return k;
+  };
+  const first = await look(site.start);
+  if (!alive()) return undefined;
+  // 包着它的函数把结果返回出去了：到调用这个函数的地方接着看
+  if (!found.length && first?.returned) {
+    const chain = await localTry<ChainResult>({ job: 'call-chain', code: u.code, offset: site.start }, 'resp', what);
+    if (!alive()) return undefined;
+    for (const row of (chain?.rows ?? []).filter((x) => x.depth === 1 && (x.how === 'call' || x.how === 'byname')).slice(0, 4)) { await look(row.start); if (!alive()) return undefined; }
+  }
+  const sure = found.filter((x) => u.sites.some((y) => y.start === x.start && y.start !== site.start && !ASYM_CALL.test(y.callee))).map((x) => ({ ...x, data: true }));
+  if (sure.length) return { uses: sure, key: true };
+  const key = stored.some((x) => from.endsWith(' ' + x));
+  return asym ? { uses: key ? found : [], key } : null;
 }
 /** 解出来用的那把密钥：记录里的一个值是不是它 */
 function keyTester(h: CipherHit): (v: { s?: string; h?: string } | undefined) => boolean {
@@ -10931,17 +10977,25 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     const unlocked = !!recKey && recKey.role === 'ret' && (recKey.row.what === 'decipher' || recKey.row.what === 'modpow' || layers.size > 0);
     const key = recKey && (unlocked || !call) ? await keyPlaceLines(recKey, r, isKey, unlocked, alive) : null;
     if (!alive()) return;
-    const of = part === '(正文)' ? '返回内容' : part + ' ', name = key ? of + '解密位置' : '解密位置';
+    // 没有记录到的：按代码找到的那一处解出来的是不是密钥
+    const keySite = !call && local.site ? await keySiteUses(local.site, h.key.source.from, rest.length > 0, alive) : null;
+    if (!alive() || keySite === undefined) return;
+    const of = part === '(正文)' ? '返回内容' : part + ' ', name = key || keySite ? of + '解密位置' : '解密位置';
+    const siteRows = (title: string): Promise<HTMLElement[] | null> => { const { u, site } = local.site!; return codePlaceRows(u, { start: site.start, end: site.end, fn: site.fn ? site.fn.label : '顶层' }, '解密', 'resp', alive, true, title); };
     let place = call ? await decryptPlaceLines(call, r, name, key ? '解密 ' + (part === '(正文)' ? '返回内容' : part) + ' 的调用栈' : '这次解密调用的调用栈', alive)
-      : local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', alive, true, name) : [];
+      : keySite ? (keySite.uses.length ? keyUseRows(local.site!.u, keySite.uses, name) : []) : local.site ? await siteRows(name) : [];
     if (place && !place.length && key) place = await staticDecryptPlace(recKey!.row, key.index, value, name, alive);
     if (!alive() || !place) return;
-    const det = localHitLines(local, part, !place.length);
+    // 密钥那一层：记录到的在前；没有记录到的，按代码找到的那一处
+    const keyRows = key ? key.lines : keySite?.key ? await siteRows('密钥解密位置') : [];
+    if (!alive() || !keyRows) return;
+    const det = localHitLines(local, part, !place.length && !keySite);
     if (!(await withParamOrigins(h, det, r, '返回内容 ' + part, alive))) return;
-    if (key && !place.length) place = [provLine('warn', name + '未确定'), provEvidence('没有记录到拿着这段密文的调用，从算出密钥的那一处往后，代码里也没看出把密钥交给了谁', { hide: true })];
+    if ((key || keySite) && !place.length) place = [provLine('warn', name + '未确定'), provEvidence('没有记录到拿着这段密文的调用，从算出密钥的那一处往后，代码里也没看出把密钥交给了谁', { hide: true })];
     lines.push(...det, ...place);
     if (!call) lines.push(recordHintLine());
-    if (key) lines.push(...[...layers.values()].flat(), ...key.lines);
+    if (key) lines.push(...[...layers.values()].flat());
+    lines.push(...keyRows);
     if (h.text !== null) {
       lines.push(provHead('info', '明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {}));
       lines.push(bodyBlock(h.text, { plain: true }));

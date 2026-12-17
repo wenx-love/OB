@@ -24,6 +24,8 @@ export interface KeyUses {
   uses: KeyUse[];
   /** 算出来的密钥由这个函数返回出去了：要到调用它的那一层接着找 */
   returned: boolean;
+  /** 存进了哪些变量、属性（只写最后那个名字：q.plainKey 写 plainKey） */
+  stored: string[];
 }
 
 type Call = NodePath<t.CallExpression | t.NewExpression | t.OptionalCallExpression>;
@@ -72,10 +74,10 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
       call = p as Call;
     },
   } as any);
-  if (!call) return { uses: [], returned: false };
+  if (!call) return { uses: [], returned: false, stored: [] };
   const origin: Call = call, home = origin.getFunctionParent();
   const data = holds.map((x) => origin.scope.getBinding(x)).filter((x): x is Binding => !!x);
-  const uses = new Map<number, KeyUse>(), vars = new Set<Binding>(), places = new Set<string>();
+  const uses = new Map<number, KeyUse>(), vars = new Set<Binding>(), places = new Set<string>(), names = new Set<string>();
   let returned = false, steps = 0;
 
   /** 这个参数里用到了拿着密文的变量 */
@@ -91,6 +93,7 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
       const b = p.scope.getBinding(target.name);
       if (!b || vars.has(b)) return;
       vars.add(b);
+      names.add(target.name);
       for (const r of b.referencePaths) if ((r.node.start ?? 0) > (origin.node.start ?? 0) || r.getFunctionParent() !== home) flow(r, boxed);
       return;
     }
@@ -99,6 +102,7 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
     const name = propName(target), root = t.isIdentifier(target.object) ? target.object.name : t.isThisExpression(target.object) ? 'this' : null;
     if (!name || !root || places.has(root + '.' + name)) return;
     places.add(root + '.' + name);
+    names.add(name);
     const own = root === 'this' ? null : p.scope.getBinding(root);
     traverse(ast, {
       'MemberExpression|OptionalMemberExpression'(m: NodePath) {
@@ -156,5 +160,5 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
   }
   flow(origin);
   const all = [...uses.values()].sort((a, b) => a.start - b.start), sure = all.filter((x) => x.data);
-  return { uses: (sure.length ? sure : all).slice(0, MAX_USES), returned };
+  return { uses: (sure.length ? sure : all).slice(0, MAX_USES), returned, stored: [...names] };
 }

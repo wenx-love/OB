@@ -10,6 +10,8 @@ import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import { guessByShape, publishedNames } from './crypto-detect.js';
+import { base64Canonical } from './algo-kit.js';
+import { randomWords } from './request-secrets.js';
 
 export interface EncodedField {
   /** JSON 里的路径（a.b、list[0]）；整个返回内容是 (正文) */
@@ -28,10 +30,20 @@ export interface PayloadInfo {
 
 const WHOLE = '(正文)';
 
+/**
+ * 斜杠开头的是 Base64，不是路径。2026-12-17 剑鱼标讯 searchList：随机的密文 64 次里有 1 次正好以 / 开头，data 被当成路径、没认出是密文，
+ * 只剩 secretKey 当成要解的，解出来的密钥写成了明文。规则和请求那边的一样（request-secrets.ts，2026-12-15）；没有 + = 的，斜杠比随机的多得多的还是路径（/group1/M00/00/1F/…）
+ */
+function slashBase64(v: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(v)) return false;
+  const likely = /[+=]/.test(v) || ((v.match(/\//g) ?? []).length <= 2 + v.length / 16 && (v.length >= 40 || randomWords(v)));
+  return likely && !!base64Canonical(v);
+}
+
 /** 一个字符串看起来是加密或编码过的数据：够长、没有空白、全是 Base64 或十六进制字符，而且不是普通单词或地址 */
 export function looksEncoded(v: string): boolean {
   if (v.length < 24 || /\s/.test(v)) return false;
-  if (/^https?:|^\/|\.(js|css|png|jpg|html?)$/i.test(v)) return false;
+  if (/^https?:|\.(js|css|png|jpg|html?)$/i.test(v) || (v.startsWith('/') && !slashBase64(v))) return false;
   const hex = /^[0-9a-f]+$/i.test(v) && v.length % 2 === 0;
   const b64 = /^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v);
   if (!hex && !b64) return false;
