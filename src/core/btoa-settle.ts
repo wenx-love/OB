@@ -128,8 +128,8 @@ export function markSeen(root: IrNode, samples: IrSample[], clocks: (number | un
 export function settleRuleByBtoa(pipeline: IrNode, samples: IrSample[], btoaArgs: string[]): { root: IrNode; verdict: IrVerdict } | null {
   if (!btoaArgs.length || !samples.length) return null;
   const run = ruleRun(pipeline, samples);
-  // 各请求推回的运行时偏移差了 5 秒以上：规则的时间那一步对不上这一页（面板的 ruleLines 同样按 5 秒）
-  if (run.skew > 5000) return null;
+  // 各请求推回的运行时偏移差得比 limit 还多（timeSkewLimit：毫秒的 2 秒、秒的 3 秒；面板的 ruleLines 同样按 limit）：规则的时间那一步对不上这一页
+  if (run.skew > run.limit) return null;
   const st = settleByBtoa(run.root, samples, run.clocks, btoaArgs);
   if (!st) return null;
   const verdict = verifyPipeline(st.root, samples, { clock: (_, i) => run.clocks[i] });

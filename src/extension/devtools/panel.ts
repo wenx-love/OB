@@ -8566,7 +8566,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
   if (existing?.enabled && (!page.root || !samePipeline(existing.pipeline, page.root))) {
     run = ruleRun(existing.pipeline, samples);
     const rv = verifyPipeline(run.root, samples, { clock: (_, i) => run!.clocks[i] });
-    // 各请求推出的偏移差得比 limit 还多（毫秒的 5 秒、秒的 6 秒，和搜索认时间时一样）：时间那一步对不上这一页（规则的时间写法不对）
+    // 各请求推出的偏移差得比 limit 还多（毫秒的 2 秒、秒的 3 秒，只到整秒的毫秒也是 3 秒，和搜索认时间时一样）：时间那一步对不上这一页（规则的时间写法不对）
     ruleVerdict = run.skew > run.limit ? { ...rv, exact: 0 } : rv;
   }
   const counted = ruleCounted.get(countKey(origin, f)) ?? new Set<string>();

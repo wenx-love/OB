@@ -314,7 +314,7 @@ function roundest(lo: number, hi: number, mean: number): number {
   }
   return Math.round(mean);
 }
-/** 各次不一样的一段数字当成时间：发请求的时间减去它，各次差不多（毫秒的 5 秒以内）才算 */
+/** 各次不一样的一段数字当成时间：发请求的时间减去它，各次差不多（timeSkewLimit：毫秒的 2 秒、秒的 3 秒以内）才算 */
 function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | null {
   if (!texts.every((t) => /^-?\d{6,16}$/.test(t) && String(Number(t)) === t)) return null;
   const nums = texts.map(Number);
@@ -323,13 +323,14 @@ function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | nu
     const d = nums.map((x, i) => c.samples[i].time - x * scale);
     const spread = Math.max(...d) - Math.min(...d);
     // 2026-12-14（DeepSeek 任务 G 的 N02）：和拿规则跑时（site-rules ruleRun 的 limit）用同一个数：这里认作时间的，规则那边也认
-    if (spread > timeSkewLimit(unit)) continue;
+    if (spread > timeSkewLimit(unit, nums.every((x) => x % 1000 === 0))) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
     let minus = 0, runtime = 0;
     const notes: string[] = [];
     let ev: string;
     if (Math.abs(mean) <= DAY) {
-      runtime = Math.abs(mean) <= 5000 ? 0 : Math.round(mean);
+      // 平均差在各次能差的范围里（毫秒的 2 秒）：当成就是发请求的时间，没有偏移
+      runtime = Math.abs(mean) <= timeSkewLimit('ms') ? 0 : Math.round(mean);
       ev = runtime ? '各次请求的这一段都等于发请求的时间' + (unit === 's' ? '（秒）' : '') + '减去页面运行时算的偏移 ' + runtime + '（各次相同）' : '各次请求的这一段都是发请求时的时间戳' + (unit === 's' ? '（秒）' : '（毫秒）');
     } else {
       // 减去的数：脚本里的字面量（秒的也试乘 1000），剩下的是页面运行时算的偏移。
@@ -338,7 +339,7 @@ function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | nu
       if (lit !== undefined) {
         minus = lit;
         const rest = mean - lit;
-        runtime = Math.abs(rest) <= 5000 ? 0 : Math.round(rest);
+        runtime = Math.abs(rest) <= timeSkewLimit('ms') ? 0 : Math.round(rest);
         ev = (lit < 0 ? '加上的 ' + -lit : '减去的 ' + lit) + ' 写在脚本里' + (runtime ? '；剩下的 ' + runtime + ' 各次请求都一样' : '');
       } else {
         // 秒的：各次都对得上的那一段里取最整的数（时间只到秒，减去的数只看得出在哪一秒里；不取平均的零头）

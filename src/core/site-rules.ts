@@ -111,9 +111,12 @@ const OTHER_WAY = /^这一页还有别的写法也逐字对得上，[\s\S]*?时�
 export const noteKey = (u: string): string => (OTHER_WAY.test(u) ? '\u0001还有别的写法' : u);
 /**
  * 2026-12-14（DeepSeek 任务 G 的 N02）：时间那一步各请求推出的偏移最多能差多少毫秒（发请求比算出值晚一些；秒的再加上这一秒里的零头）。
- * 搜索（pipeline-search solveTime）和拿规则跑（ruleRun 的 limit）用同一个数：搜索认作时间的，规则那边也认
+ * 搜索（pipeline-search solveTime）和拿规则跑（ruleRun 的 limit）用同一个数：搜索认作时间的，规则那边也认。
+ * 2026-12-18 用户定「收紧」：原来毫秒的 5 秒、秒的 6 秒，现在 2 秒、3 秒（秒的多 1 秒是这一秒里的零头）。和 xor-envelope 里认时间戳的抖动同样是 2 秒；
+ * 记录加密调用时断点会停住页面，算出时间和发出请求之间被拉长：真实网站上量到的单次停顿最长约 0.3 秒，一个请求中间只停几次，2 秒以内。
+ * whole：毫秒数只到整秒（末三位都是 000，match/1 的 Date.parse(new Date())），和秒的一样多 1 秒的零头
  */
-export const timeSkewLimit = (unit: 'ms' | 's'): number => (unit === 's' ? 6000 : 5000);
+export const timeSkewLimit = (unit: 'ms' | 's', whole = false): number => (unit === 's' || whole ? 3000 : 2000);
 export const sameScripts = (a: RuleScript[], b: RuleScript[]): boolean => {
   // 两边都知道写入的脚本：同一地址的内容哈希要相同（地址带版本号换了也算换了）；有一边不知道时不拿它判
   if (!a.length || !b.length) return true;
@@ -458,7 +461,7 @@ export interface RuleRun {
   runtime: number | null;
   /** 各样本推出的偏移和它最多差多少毫秒（应该只有几毫秒到几百毫秒） */
   skew: number;
-  /** skew 最多能到多少（timeSkewLimit：毫秒的 5 秒、秒的 6 秒）；超过就是时间那一步对不上这一页 */
+  /** skew 最多能到多少（timeSkewLimit：毫秒的 2 秒、秒的 3 秒）；超过就是时间那一步对不上这一页 */
   limit: number;
 }
 /**
@@ -479,5 +482,5 @@ export function ruleRun(root: IrNode, samples: TimeSample[]): RuleRun {
   const swapped = JSON.parse(JSON.stringify(root), (k, x) => (k === 'runtime' && typeof x === 'number' ? x + shift : x)) as IrNode;
   // 秒的：时钟取这一秒的开头再加上偏移的毫秒，算出来的秒数和解出的一样
   const clocks = tv.map((x) => (x ? x.t * scale + node.minus + runtime : undefined));
-  return { root: swapped, clocks, runtime, skew, limit: timeSkewLimit(node.unit) };
+  return { root: swapped, clocks, runtime, skew, limit: timeSkewLimit(node.unit, node.whole === true || tv.every((x) => !x || x.t % 1000 === 0)) };
 }
