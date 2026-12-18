@@ -7293,7 +7293,22 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
   while (k + 1 < c.frames.length) {
     const h = holds(k + 1);
     if (h === true) { k++; continue; }
-    if (h === false) break;
+    if (h === false) {
+      const aK = frameScriptOffset(c.frames[k]), aN = frameScriptOffset(c.frames[k + 1]);
+      if (!aK || aK.sc.source.length > 3_000_000) return null;
+      const pk = (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null;
+      if (!alive()) return undefined;
+      if (!pk) return null;
+      const ix = namesAt(k).map((n) => pk.indexOf(n)).find((i) => i >= 0);
+      if (ix === undefined) break;
+      if (!aN || aN.sc.source.length > 3_000_000) return null;
+      const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
+      if (!alive()) return undefined;
+      // 闭包、全局、对象的属性里的（读不到）：看不出来；现拼的、看不出是哪个实参的（展开、apply、回调）照旧停在这里
+      if (ps2?.kind === 'made') return { frame: k + 1, names: [] };
+      if (ps2 === null || ps2.kind === 'expr') break;
+      return null;
+    }
     let j = k + 2;
     while (j < c.frames.length && holds(j) === undefined) j++;
     if (j < c.frames.length && holds(j) === true) { k = j; continue; }
@@ -7305,11 +7320,12 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
     const index = namesAt(k).map((n) => ps.indexOf(n)).find((i) => i >= 0);
     // 第 k 帧拿着它的是函数里的变量：在那个函数里给出的（调用的地方按「不是参数」标在第 k 帧）
     if (index === undefined) break;
-    const pass = (await localTry<({ kind: 'param' | 'local'; name: string } | { kind: 'expr' } | null)[]>({ job: 'call-pass', code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + '位置：看 ' + shortUrl(atN.sc.url) + ' 里调用的实参出错'))?.[0] ?? null;
+    const pass = (await localTry<({ kind: 'param' | 'local'; name: string } | { kind: 'expr' } | { kind: 'outer' } | { kind: 'made' } | null)[]>({ job: 'call-pass', code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + '位置：看 ' + shortUrl(atN.sc.url) + ' 里调用的实参出错'))?.[0] ?? null;
     if (!alive()) return undefined;
-    if (!pass) return null;
+    if (!pass || pass.kind === 'outer') return null;
     if (pass.kind === 'param') { k++; seen.set(k, [{ ...a, name: pass.name, frame: k }]); continue; }
     if (pass.kind === 'local') return { frame: k + 1, names: [pass.name] };
+    if (pass.kind === 'made') return { frame: k + 1, names: [] };
     break;
   }
   return { frame: k, names: namesAt(k) };
@@ -7372,6 +7388,20 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
     // 2026-12-16：返回时才读到的、它自己的变量：就是在这个函数里给出的，标准算法也是在它里面调用的。可能改过的参数定不了是哪里给出的
     if (m.value.local) { if (m.value.local === 'own' && !through) made.push({ what: m.what, verb: m.verb, frame: 0, inside: true }); continue; }
     let h = outermostHolder(c, m.value);
+    // 2026-12-18 8e 的反例：读到的下一帧里没有这个值时，那一行交过去的不是现拼的（取属性、闭包、全局的名字、自己的变量、参数）就说不准是那一行拼的：不标，退回按库的边界
+    if (h && h.frame + 1 < c.frames.length && h.frame + 1 < (c.read ?? 1)) {
+      const aK = frameScriptOffset(c.frames[h.frame]), aN = frameScriptOffset(c.frames[h.frame + 1]);
+      const pk = aK && aK.sc.source.length <= 3_000_000 ? (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null : null;
+      if (!alive()) return null;
+      const ix = pk ? h.names.map((n) => pk.indexOf(n)).find((i) => i >= 0) : undefined;
+      if (ix !== undefined && aN && aN.sc.source.length <= 3_000_000) {
+        const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
+        if (!alive()) return null;
+        // 那一行交过去的是那个函数在调用前写进对象属性的现拼的值（o.d = o.d + '#'; md5(o.d)）：标在那一帧，在那个函数里拼的
+        if (ps2?.kind === 'made') h = { frame: h.frame + 1, names: [] };
+        else if (ps2 && ps2.kind !== 'expr') continue;
+      }
+    }
     if (!h) {
       const b = await holderBeyond(c, m.value, owner, word, alive);
       if (b === undefined) return null;
@@ -7387,6 +7417,21 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
       const names = ps?.[0] ?? null;
       if (!names) continue;
       inside = !h.names.some((n) => names.includes(n));
+      // 2026-12-18 8e 的反例（var y = G; return md5(y)）：拿着它的局部变量只是抄了参数、闭包和全局的名字、对象的属性的，不是在这个函数里拼的：不标，退回按库的边界
+      const mine = [...new Set(h.names)];
+      if (inside && at && mine.length) {
+        const made = await localTry<('made' | 'copied' | 'unknown')[]>({ job: 'local-made', code: at.sc.source, items: mine.map((name) => ({ at: at.offset, name })) }, owner, word + '位置：看变量是不是在这里拼的出错');
+        if (!alive()) return null;
+        if (made && made.every((x) => x === 'copied')) continue;
+      }
+      if (!inside && at) {
+        const own = [...new Set(h.names.filter((n) => names.includes(n)))];
+        // 2026-12-18 8e 的反例：参数在这次调用之前改过（function L3(x) { x = x + '#'; return md5(x); }）就不是外面那一行拼的：改过的标在这个函数里，看不出的不标
+        const same = await localTry<('same' | 'changed' | 'unknown')[]>({ job: 'param-same', code: at.sc.source, items: own.map((name) => ({ at: at.offset, name })) }, owner, word + '位置：看参数改过没有出错');
+        if (!alive()) return null;
+        if (!same) continue;
+        if (!same.includes('same')) { if (same.includes('changed')) inside = true; else continue; }
+      }
     }
     const frame = inside ? h.frame : h.frame + 1;
     // 落在库里一层层传值的那几帧上的不标：加密位置在它们外面
