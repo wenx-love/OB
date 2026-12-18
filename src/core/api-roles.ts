@@ -40,6 +40,9 @@ const sourceFact = (what: string, role: string, suffix: string): string => what 
 const KEY_PARTS: [string, string][] = [['modulus', '模 n'], ['publicExponent', '公钥指数 e'], ['privateExponent', '私钥指数 d'], ['prime1', '素数 p'], ['prime2', '素数 q'], ['exponent1', 'd mod (p-1)'], ['exponent2', 'd mod (q-1)'], ['coefficient', 'q 对 p 的逆元']];
 /** 加解密的方法（JSEncrypt 的 encryptLong / decryptLong 是常见的分段加密扩展） */
 const CRYPT_METH = new Set(['encrypt', 'decrypt', 'encryptLong', 'decryptLong']);
+/** 构造函数名看得出是别的非对称算法（new lib.SM2Cipher()、new ECIES()）：不按 RSA 的 setPublic(n, e) 起名，实例也不叫 rsa（2026-12-18 a0 复核） */
+const OTHER_ALGO = /sm2|sm3|sm4|ecc|ecies|ecdsa|ecdh|eddsa|ed25519|x25519|secp|elgamal|paillier/i;
+const otherAlgo = (made: string[] | null): boolean => !!made && OTHER_ALGO.test(made[made.length - 1] ?? '');
 
 /** 成员链的文本：CryptoJS.enc.Utf8.parse；计算属性只接受字符串字面量 */
 function pathOf(n: t.Node): string | null {
@@ -200,10 +203,54 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     if (endsWith(ns, ['crypto', 'subtle', 'importKey'])) { const r = importRole(call); return r ? { role: r.role, arg: 1, suffix: r.suffix, what: 'crypto.subtle.importKey' } : null; }
     return null;
   };
+  /**
+   * 2026-12-18（8e 改完以后 a0 独立复核）：沿变量的定义、解析函数的参数追到写死的文本，文本带 PEM 头时按头说的是哪种。
+   * PUBLIC KEY / RSA PUBLIC KEY → 公钥；PRIVATE KEY / RSA PRIVATE KEY / EC PRIVATE KEY / ENCRYPTED PRIVATE KEY → 私钥；CERTIFICATE → 证书；
+   * 别的头 other；追不到写死的文本、文本没有 PEM 头 null（看不出，按方法名、用法起名）。
+   * 例：KEYUTIL.getKey("-----BEGIN RSA PRIVATE KEY-----…") 解析出的对象也能 encrypt、verify，只看用法会起成公钥；JSEncrypt 的 setPublicKey 其实是 setKey，私钥也收
+   */
+  const pemRole = (p: NodePath | null | undefined, depth = 0): KeyRole | 'certificate' | 'other' | null => {
+    if (!p?.node || depth > 6) return null;
+    const pieces: string[] = [];
+    const lit = (n: t.Node): boolean => {
+      if (t.isStringLiteral(n)) { pieces.push(n.value); return true; }
+      if (t.isTemplateLiteral(n)) { for (const q of n.quasis) pieces.push(q.value.cooked ?? q.value.raw); return true; }
+      if (t.isBinaryExpression(n, { operator: '+' })) { const a = lit(n.left as t.Node), b = lit(n.right); return a || b; }
+      return false;
+    };
+    if (lit(p.node)) {
+      const m = /-----BEGIN ([A-Z0-9 ]+)-----/.exec(pieces.join(String.fromCharCode(0)));
+      if (!m) return null;
+      return /(^| )PUBLIC KEY$/.test(m[1]) ? 'publicKey' : /(^| )PRIVATE KEY$/.test(m[1]) ? 'privateKey' : /CERTIFICATE$/.test(m[1]) ? 'certificate' : 'other';
+    }
+    if (p.isIdentifier()) { const b = p.scope.getBinding(p.node.name); const d = b ? definition(b) : null; return d ? pemRole(d, depth + 1) : null; }
+    if (p.isAwaitExpression()) return pemRole(p.get('argument') as NodePath, depth + 1);
+    if (p.isCallExpression()) { const ks = keySource(p); return ks && ks.arg >= 0 ? pemRole(p.get('arguments.' + ks.arg) as NodePath, depth + 1) : null; }
+    return null;
+  };
+  /** 这个值是解析函数解析出的密钥对象（沿变量的定义追到 KEYUTIL.getKey(…) 之类），不是文本 */
+  const parsedKey = (p: NodePath | null | undefined, depth = 0): boolean => {
+    if (!p?.node || depth > 6) return false;
+    if (p.isIdentifier()) { const b = p.scope.getBinding(p.node.name); const d = b ? definition(b) : null; return !!d && parsedKey(d, depth + 1); }
+    if (p.isAwaitExpression()) return parsedKey(p.get('argument') as NodePath, depth + 1);
+    return p.isCallExpression() && !!keySource(p);
+  };
+  /** 按方法名、用法要起 role 的这个值，PEM 头没说反（obj：它是解析出的密钥对象——证书解析出来的是公钥） */
+  const keyOk = (p: NodePath | null | undefined, role: KeyRole, obj = false): boolean => {
+    const r = pemRole(p);
+    return r === null || r === role || (obj && role === 'publicKey' && r === 'certificate');
+  };
 
   /** 把角色 role 给表达式 path：变量直接起名并沿定义追下去；编码转换按后缀换名字继续追 */
   const give = (path: NodePath, role: string, fact: string, depth = 0, seen = new Set<Binding>()): void => {
     if (depth > 8 || !path.node) return;
+    const keyRole = /^publicKey/.test(role) ? 'publicKey' : /^privateKey/.test(role) ? 'privateKey' : null;
+    if (keyRole && role !== keyRole && !path.isCallExpression() && !path.isAwaitExpression()) {
+      // 解析前的文本（…Pem / …Hex / …Der / …Jwk）：证书是证书，头说反了的不起
+      const r = pemRole(path);
+      if (r === 'certificate' && keyRole === 'publicKey' && role.endsWith('Pem')) { give(path, 'certificatePem', fact.replace('公钥（PEM 文本）', '证书（PEM 文本，里面带着公钥）'), depth + 1, seen); return; }
+      if (r !== null && r !== keyRole) return;
+    } else if (keyRole && !keyOk(path, keyRole, parsedKey(path))) return;
     if (path.isIdentifier()) {
       const b = path.scope.getBinding(path.node.name);
       if (!b || seen.has(b)) return;
@@ -452,7 +499,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       return 'b' + id + rest;
     };
     const GROUP = new Set([...CRYPT_METH, 'setPublicKey', 'setPrivateKey', 'setPublic', 'setPrivate', 'setPrivateEx', 'init', 'sign', 'verify', 'signString', 'verifyString']);
-    const SINGLE = new Set(['getKey', 'publicKeyFromPem', 'privateKeyFromPem', 'setRsaPublicKey', 'setRsaPrivateKey', 'setPublicKey', 'setPrivateKey', 'importKey', 'encrypt', 'decrypt', 'sign', 'verify']);
+    const SINGLE = new Set(['getKeyPair', 'encryptedString', 'decryptedString', 'getKey', 'publicKeyFromPem', 'privateKeyFromPem', 'setRsaPublicKey', 'setRsaPrivateKey', 'setPublicKey', 'setPrivateKey', 'importKey', 'encrypt', 'decrypt', 'sign', 'verify']);
     const lastProp = (n: any): string | null => {
       const c = n.callee;
       if (!c || (c.type !== 'MemberExpression' && c.type !== 'OptionalMemberExpression')) return null;
@@ -461,8 +508,22 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     type Use = { q: NodePath<t.CallExpression>; meth: string; args: NodePath[] };
     const groups = new Map<string, { recv: NodePath; uses: Use[] }>();
     const singles: (Use & { ns: string[] })[] = [];
-    traverseWhere(ast, (n) => n.type === 'CallExpression' && (GROUP.has(lastProp(n) ?? '') || SINGLE.has(lastProp(n) ?? '')), {
+    /** RSA.js：全局函数 encryptedString(key, s) / decryptedString(key, s)、new RSAKeyPair(e, d, n) */
+    const RSAJS_FN = new Set(['encryptedString', 'decryptedString']);
+    const rsaJs: { q: NodePath; kind: 'pair' | 'encryptedString' | 'decryptedString'; args: NodePath[]; what: string }[] = [];
+    const bareName = (n: any): string | null => (n.callee?.type === 'Identifier' ? n.callee.name : null);
+    traverseWhere(ast, (n) => (n.type === 'CallExpression' && (GROUP.has(lastProp(n) ?? '') || SINGLE.has(lastProp(n) ?? '') || RSAJS_FN.has(bareName(n) ?? ''))) || (n.type === 'NewExpression' && (bareName(n) === 'RSAKeyPair' || lastProp(n) === 'RSAKeyPair')), {
+      NewExpression(q: NodePath<t.NewExpression>) {
+        if (bareName(q.node) === 'RSAKeyPair' || lastProp(q.node) === 'RSAKeyPair') rsaJs.push({ q, kind: 'pair', args: q.get('arguments') as NodePath[], what: 'new RSAKeyPair' });
+      },
       CallExpression(q: NodePath<t.CallExpression>) {
+        const bare = bareName(q.node);
+        // 全局的（RSA.js 本身放在脚本顶层）或同名的两个参数的函数（打包进模块里的 RSA.js）
+        if (bare && RSAJS_FN.has(bare)) {
+          const b = q.scope.getBinding(bare);
+          if (!b || b.scope.path.isProgram() || (b.path.isFunctionDeclaration() && b.path.node.params.length === 2)) rsaJs.push({ q, kind: bare as 'encryptedString' | 'decryptedString', args: q.get('arguments') as NodePath[], what: bare });
+          return;
+        }
         const meth = lastProp(q.node);
         if (!meth) return;
         const args = q.get('arguments') as NodePath[];
@@ -479,7 +540,9 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       const { q, args, ns } = s;
       const is = (...tail: string[]): boolean => endsWith(ns, tail);
       const m = s.meth;
-      if (is('crypto', 'Cipher', 'encrypt') || is('crypto', 'Cipher', 'decrypt')) {
+      if (is('RSAUtils', 'getKeyPair')) rsaJs.push({ q, kind: 'pair', args, what: 'RSAUtils.getKeyPair' });
+      else if (is('RSAUtils', 'encryptedString') || is('RSAUtils', 'decryptedString')) rsaJs.push({ q, kind: m as 'encryptedString' | 'decryptedString', args, what: 'RSAUtils.' + m });
+      else if (is('crypto', 'Cipher', 'encrypt') || is('crypto', 'Cipher', 'decrypt')) {
         // jsrsasign：KJUR.crypto.Cipher.encrypt(明文, 公钥, 算法) / decrypt(密文, 私钥, 算法)
         const enc = m === 'encrypt';
         const w = 'KJUR.crypto.Cipher.' + m;
@@ -488,6 +551,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         giveTo(q, enc ? 'encrypted' : 'decrypted', w + ' 的结果');
       } else if (is('pki', 'publicKeyFromPem') || is('pki', 'privateKeyFromPem')) {
         const role: KeyRole = m === 'publicKeyFromPem' ? 'publicKey' : 'privateKey';
+        if (!keyOk(args[0], role)) continue;
         giveTo(q, role, 'forge.pki.' + m + ' 解析出的' + KEY_ZH[role]);
         if (args[0]) give(args[0], role + 'Pem', sourceFact('forge.pki.' + m, role, 'Pem'));
       } else if (is('pki', 'setRsaPublicKey') || is('pki', 'rsa', 'setPublicKey')) {
@@ -524,6 +588,24 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       }
     }
 
+    // RSA.js（Dave Shapiro）与 security.js 的 RSAUtils：new RSAKeyPair(加密指数, 解密指数, 模)、RSAUtils.getKeyPair(同样的顺序)；
+    // encryptedString(key, 明文) 用 key 里的 e（公钥），decryptedString(key, 密文) 用 d（私钥）
+    for (const x of rsaJs) {
+      const { q, args, what } = x;
+      if (x.kind === 'pair') {
+        const pubOnly = t.isStringLiteral(args[1]?.node, { value: '' });
+        if (args[0]) give(args[0], 'publicExponent', what + ' 的第 1 个参数（加密指数 e）');
+        if (args[1] && !pubOnly) give(args[1], 'privateExponent', what + ' 的第 2 个参数（解密指数 d）');
+        if (args[2]) give(args[2], 'modulus', what + ' 的第 3 个参数（模 n）');
+        if (pubOnly) giveTo(q, 'publicKey', what + ' 建出的公钥（解密指数是空的）');
+      } else {
+        const enc = x.kind === 'encryptedString';
+        if (args[0]) give(args[0], enc ? 'publicKey' : 'privateKey', what + ' 的第 1 个参数（' + (enc ? '公钥' : '私钥') + '）');
+        if (args[1]) give(args[1], enc ? 'plaintext' : 'ciphertext', what + ' 的第 2 个参数（' + (enc ? '明文' : '密文') + '）');
+        giveTo(q, enc ? 'encrypted' : 'decrypted', what + ' 的结果');
+      }
+    }
+
     for (const { recv, uses } of groups.values()) {
       const ms = new Set(uses.map((u) => u.meth));
       const rb = recv.isIdentifier() ? recv.scope.getBinding(recv.node.name) : undefined;
@@ -538,10 +620,10 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
           if ((u.meth === 'setPublicKey' || u.meth === 'setPrivateKey') && u.args[0]) give(u.args[0], u.meth === 'setPublicKey' ? 'publicKey' : 'privateKey', u.meth + ' 的' + (u.meth === 'setPublicKey' ? '公钥' : '私钥') + why);
           if (CRYPT_METH.has(u.meth)) crypt(u, 'JSEncrypt');
         }
-        if (rb && made) record(rb, 'rsa', 'new 出来的实例' + why);
+        if (rb && made && !otherAlgo(made)) record(rb, 'rsa', 'new 出来的实例' + why);
         continue;
       }
-      if ((made && made[made.length - 1] === 'RSAKey') || (uses.some((u) => u.meth === 'setPublic' && u.args.length === 2) && ms.has('encrypt'))) {
+      if ((made && made[made.length - 1] === 'RSAKey') || (made && !otherAlgo(made) && uses.some((u) => u.meth === 'setPublic' && u.args.length === 2) && ms.has('encrypt'))) {
         for (const u of uses) {
           if (u.meth === 'setPublic') parts(u.args, 2, 'RSAKey.setPublic');
           if (u.meth === 'setPrivate') parts(u.args, 3, 'RSAKey.setPrivate');
@@ -558,7 +640,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         const pri = uses.some((u) => ['decrypt', 'sign', 'signString'].includes(u.meth));
         if (pub === pri) continue;
         const role: KeyRole = pub ? 'publicKey' : 'privateKey';
-        if (ks.role !== null && ks.role !== role) continue;
+        if ((ks.role !== null && ks.role !== role) || !keyOk(recv, role, true)) continue;
         // 解析函数自己定了是公钥还是私钥的，上面按那次调用起过名；KEYUTIL.getKey 这样看不出的，按这里的用法起名（连解析前的文本）
         if (ks.role === null) give(recv, role, ks.what + ' 解析出的' + KEY_ZH[role] + '（之后用它' + (pub ? '加密或验签' : '解密或签名') + '）');
         else if (ks.suffix === 'Hex') give(recv, role, ks.what + ' 解析出的' + KEY_ZH[role] + '（第 3 个参数写明了）');
