@@ -138,6 +138,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'antidebug-released' }
     /** 2026-12-04：页面第一次在匿名脚本（Function、eval 生成）里执行 debugger。插件停一下就继续，只有 DevTools 也忽略匿名脚本才完全不停 */
     | { kind: 'antidebug-anonymous' }
+    /** 2026-12-18：页面 seconds 秒内新建了 count 段很短的匿名脚本（反调试），插件停收了脚本通知（cdp-client.ts 的 stopScriptNotices），刷新、跳转后重新打开 */
+    | { kind: 'script-flood'; count: number; seconds: number }
     | { kind: 'script-source'; scriptId: string; source: string | null; error?: string }
     | { kind: 'script-discovered'; script: DiscoveredScript }
     /** 2026-12-02 路线第 1 项：页面脚本发出的请求（XHR、fetch、JSONP、打点等）与发出时的调用栈（不含请求体） */

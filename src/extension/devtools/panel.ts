@@ -13740,6 +13740,16 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       break;
     }
 
+    case 'script-flood': {
+      // 2026-12-18 用户（datasearch.nmpa.gov.cn）：「停收」。插件这个会话的 Debugger 关了，下的断点随它没了；刷新、跳转后重新打开（见 page-reset）
+      rtLog('warn', '主页面 ' + ev.seconds + ' 秒内新建了 ' + ev.count + ' 段很短的匿名脚本（反调试），插件停收了脚本通知；刷新页面后重新开始');
+      const flood = document.getElementById('script-flood');
+      if (flood) flood.hidden = false;
+      for (const id of ['antidebug-banner', 'antidebug-hold']) { const b = document.getElementById(id); if (b) b.hidden = true; }
+      if (userBreakpoints.length) { userBreakpoints.length = 0; markBreakpointRows(activeScript); }
+      break;
+    }
+
     case 'antidebug-storm': {
       // 2026-12-01：反调试风暴。插件已忽略匿名脚本，DevTools 那边要用户勾选一次（扩展改不了 DevTools 的设置）
       rtLog('warn', `页面在 ${ev.seconds} 秒内 ${ev.count} 次执行匿名脚本里的 debugger（反调试）。请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，然后刷新页面`);
@@ -13830,6 +13840,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'page-reset': {
+      // 停收脚本通知的，页面换了就重新收（cdp-client.ts 的 resumeScriptNotices）；断开了也不再显示
+      { const flood = document.getElementById('script-flood'); if (flood) flood.hidden = true; }
       handlePageReset(ev.reason);
       break;
     }

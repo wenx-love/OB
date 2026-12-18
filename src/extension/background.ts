@@ -205,6 +205,15 @@ cdp.setHooks({
     // 面板据此作废旧脚本编号、取消分析任务
     postPanel(tabId, { type: 'debugger-event', event: { kind: 'page-reset', reason } });
   },
+  // 2026-12-18：页面刷脚本，要停收脚本通知了：用到 Debugger 的先收尾（记录加密调用、跟踪要撤自己的断点），攒着没转的小脚本不再转
+  onScriptFlood: async (tabId) => {
+    const why = '这一页的主页面每秒新建上千段脚本（反调试），插件停收了脚本通知';
+    forgetTiny(tabId);
+    await callRecorders.get(tabId)?.stop(why).catch(() => undefined);
+    await vmTracers.get(tabId)?.stop(why).catch(() => undefined);
+    callFinishers.get(tabId)?.reset(why);
+    manualCaptures.get(tabId)?.onReset();
+  },
 });
 
 // 标签页关闭：清理脚本收集器和手动捕获器（不清理会让已关闭的标签页一直占着这些 Map 里的条目）
@@ -602,7 +611,10 @@ async function handlePanelCommand(
 
       case 'call-record-start': {
         let data: any;
-        try { data = { success: true, ...(await getOrCreateRecorder(msg.tabId).start(msg.plan)) }; }
+        try {
+          if (cdp.scriptNoticesOff(msg.tabId)) throw new Error(cdp.FLOOD_OFF_WHY);
+          data = { success: true, ...(await getOrCreateRecorder(msg.tabId).start(msg.plan)) };
+        }
         catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
         port.postMessage({ type: 'call-record-start-response', ok: true, data });
         break;

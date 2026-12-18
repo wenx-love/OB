@@ -5,7 +5,7 @@
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
 import { FIRST_STATEMENT_URL, OVER_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
-import { isTinyAnonymous, tinyKey, RecentTiny } from './tiny-scripts.js';
+import { isTinyAnonymous, tinyKey, RecentTiny, FloodMeter } from './tiny-scripts.js';
 import { setCookieExpiry } from '../../core/value-history.js';
 import { createRoundCapture } from './round-capture.js';
 import type {
@@ -49,6 +49,8 @@ export interface CaptureHooks {
   onPaused?: (tabId: number, params: any) => boolean;
   onResumed?: (tabId: number) => void;
   onReset?: (tabId: number, reason: string) => void;
+  /** 2026-12-18：要停收脚本通知了（见 stopScriptNotices）：记录加密调用、跟踪这些先收尾 */
+  onScriptFlood?: (tabId: number) => Promise<void> | void;
 }
 let hooks: CaptureHooks = {};
 // ── 2026-12-01 无限 debugger：自动跳过页面里的 debugger 语句（见 src/core/debugger-statement.ts）──
@@ -152,6 +154,69 @@ export function setSkipDebuggerStatements(tabId: number, enabled: boolean): void
   for (const [k, st] of anonByHash) if (k.startsWith(tabId + '|')) delete st.mute;
 }
 
+// ── 2026-12-18 用户（datasearch.nmpa.gov.cn，报告「等你定的」第 2 条答「停收」）：页面每秒新建上千段很短的匿名脚本（反调试）时，
+// 关掉插件这个会话的 Debugger，不再收脚本通知。实测那个网站每秒 1.2 万段：Chrome 每段都报给插件，浏览器主进程越积越多，45～90 秒后
+// DevTools、面板、网页都不答；关掉以后浏览器、面板、网页都恢复。代价：插件的断点、记录加密调用、自动解码在这一页用不了
+// （DevTools 自己的会话不受影响，页面也照常执行原始脚本）。页面刷新、跳转时重新打开 ──
+const floodMeters = new Map<number, FloodMeter>();
+/** 主会话现在停着的那一次是插件自己的（命中了插件的断点，或是单步）：停收时由插件放行；DevTools 自己的暂停留给用户 */
+const pauseOurs = new Map<number, boolean>();
+const floodOff = new Set<number>();
+/** 这个标签页停收了脚本通知 */
+export const scriptNoticesOff = (tabId: number): boolean => floodOff.has(tabId);
+export const FLOOD_OFF_WHY = '这一页的主页面每秒新建上千段脚本（反调试），插件停收了脚本通知，断点和记录加密调用用不了；刷新页面后重新开始';
+function noteFlood(tabId: number, params: any): void {
+  if (floodOff.has(tabId) || !isTinyAnonymous(params)) return;
+  let m = floodMeters.get(tabId);
+  if (!m) { m = new FloodMeter(); floodMeters.set(tabId, m); }
+  if (!m.add()) return;
+  floodOff.add(tabId);
+  void stopScriptNotices(tabId, m.total());
+}
+async function stopScriptNotices(tabId: number, count: number): Promise<void> {
+  // 只数主页面的（主会话的 scriptParsed）：跨站 iframe、worker 里刷的不在这里停
+  log(tabId, 'warn', '主页面 5 秒内新建了 ' + count + ' 段很短的匿名脚本（反调试），插件停收这个页面的脚本通知，免得 DevTools 卡死');
+  // 记录加密调用、跟踪这些先收尾：它们要撤自己的断点
+  try { await hooks.onScriptFlood?.(tabId); } catch { /* 收尾出错也照样停 */ }
+  // 收尾的时候页面换了（又打开了）或断开了：不停
+  if (!attachedTabs.has(tabId) || !floodOff.has(tabId)) return;
+  // 停着的时候关（2026-12-18 8e 在 Node 的调试接口里实测，V8 的调试代码和 Chrome 同一份）：只有插件一个会话时页面自己接着走，插件收不到 Debugger.resumed；
+  // DevTools 也开着时页面接着停着，成了 DevTools 的暂停。插件自己的暂停（记录、用户在面板下的断点、反调试风暴里留着的那一次）先放行；
+  // 关掉以后还标着停着的，插件的再放一次（resume 不看 Debugger 开没开），再照收到 resumed 那样告诉面板
+  const key = tk(tabId, ''), paused = (): boolean => (stopNow.get(key) ?? 0) > 0, ours = heldForStorm.has(tabId) || pauseOurs.get(tabId) === true;
+  if (paused() && ours) await sendCommand(tabId, 'Debugger.resume', {}).catch(() => undefined);
+  await sendCommand(tabId, 'Debugger.disable', {}).catch(() => undefined);
+  if (!attachedTabs.has(tabId)) return;
+  if (paused()) {
+    if (ours) await sendCommand(tabId, 'Debugger.resume', {}).catch(() => undefined);
+    stopNow.set(key, 0);
+    pauseOurs.delete(tabId);
+    if (heldForStorm.delete(tabId)) emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } });
+    else { hooks.onResumed?.(tabId); emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } }); }
+  }
+  // 关的时候页面换了：resumeScriptNotices 已经重新打开，新页面不挂横幅、不清断点
+  if (!floodOff.has(tabId)) return;
+  // 这个会话的断点（「这里不再暂停」的、用户下的）随 Debugger 一起没了；worker、跨站 iframe 的会话不动
+  const m = mutedDebugger.get(tabId);
+  if (m) for (const [k, b] of [...m]) if (!b.sid) m.delete(k);
+  for (const k of [...anonByHash.keys()]) if (k.startsWith(tk(tabId, '') + '|')) anonByHash.delete(k);
+  heldForStorm.delete(tabId);
+  emit(tabId, { type: 'debugger-event', event: { kind: 'script-flood', count, seconds: 5 } });
+}
+/** 页面刷新、跳转了：停收的重新打开（新页面再刷，再停） */
+async function resumeScriptNotices(tabId: number): Promise<void> {
+  floodMeters.delete(tabId);
+  if (!floodOff.delete(tabId) || !attachedTabs.has(tabId)) return;
+  try {
+    await sendCommand(tabId, 'Debugger.enable', {});
+    await sendCommand(tabId, 'Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
+    await sendCommand(tabId, 'Debugger.setAsyncCallStackDepth', { maxDepth: 16 }).catch(() => undefined);
+    log(tabId, 'info', '页面换了，重新收脚本通知');
+  } catch (e: any) {
+    log(tabId, 'error', '重新打开 Debugger 没成功：' + String(e?.message ?? e));
+  }
+}
+
 /** 又停了一次：给它一个编号 */
 function markPaused(tabId: number, sid: string, params: any): void {
   stopNow.set(tk(tabId, sid), ++stopCount);
@@ -186,6 +251,7 @@ function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
   heldForStorm.delete(tabId);
+  if (!keepMutes) { floodOff.delete(tabId); floodMeters.delete(tabId); pauseOurs.delete(tabId); }
   reqMeta.delete(tabId);
 }
 
@@ -398,6 +464,7 @@ function pageResetEvent(tabId: number): void {
   resetAwaitingDocument.add(tabId);
   // 「这里不再暂停」断点按哈希、URL 设，刷新后仍然有效（同样内容的脚本）；脚本编号作废
   clearDebuggerSkipState(tabId, true);
+  void resumeScriptNotices(tabId);
   hooks.onReset?.(tabId, 'page navigated or reloaded');
 }
 
@@ -412,6 +479,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 
   if (method === 'Debugger.paused') {
     markPaused(tabId, '', params);
+    pauseOurs.set(tabId, (Array.isArray((params as any)?.hitBreakpoints) && (params as any).hitBreakpoints.length > 0) || (params as any)?.reason === 'step');
     // 插桩暂停（本插件不设插桩断点，是 DevTools 等其他客户端设的，例如为 source map 布断点）：不是用户的断点，不交给面板，由设它的客户端恢复
     if ((params as any)?.reason === 'instrumentation') return;
     // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
@@ -431,6 +499,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     deliverPaused(tabId, p);
   } else if (method === 'Debugger.resumed') {
     stopNow.set(tk(tabId, ''), 0);
+    pauseOurs.delete(tabId);
     // 因为风暴停着的那一次被继续了（用户点了面板上的「继续运行」，或在 DevTools 里按了继续）：这次不是面板知道的暂停，不转给面板
     if (heldForStorm.delete(tabId)) { emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } }); return; }
     const sw = swallowResumed.get(tabId) ?? 0;
@@ -707,6 +776,7 @@ export async function sendQuiet(tabId: number, method: 'Debugger.resume' | 'Debu
  * 没有地址的（eval、new Function 生成的）按内容哈希下（每次新生成的同样内容的脚本也会放上），没有哈希才按脚本编号。返回 V8 实际放下的位置（可能移到同一行或后面最近的可暂停处）
  */
 export async function setUserBreakpoint(tabId: number, at: { url?: string; scriptHash?: string; scriptId?: string; lineNumber: number; columnNumber: number }): Promise<{ breakpointId: string; location?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
+  if (floodOff.has(tabId)) throw new Error(FLOOD_OFF_WHY);
   const pos = { lineNumber: Math.max(0, Math.floor(at.lineNumber)), columnNumber: Math.max(0, Math.floor(at.columnNumber)) };
   if (at.url || at.scriptHash) {
     const r = await sendCommand(tabId, 'Debugger.setBreakpointByUrl', { ...(at.url ? { url: at.url } : { scriptHash: at.scriptHash }), ...pos });
@@ -892,6 +962,7 @@ function handlePaused(tabId: number, params: any): void {
 }
 
 function handleScriptParsed(tabId: number, params: any): void {
+  noteFlood(tabId, params);
   let metas = scriptMeta.get(tabId);
   if (!metas) { metas = new Map(); scriptMeta.set(tabId, metas); }
   noteMeta(metas, params);

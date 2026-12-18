@@ -64,3 +64,35 @@ export class TinyForward<T> {
   /** 攒着的不要了（页面换了） */
   clear(): void { this.held.clear(); }
 }
+
+/**
+ * 2026-12-18 用户（datasearch.nmpa.gov.cn，报告「等你定的」第 2 条答「停收」）：很短的匿名脚本最近 secs 秒里一共新建了 perSec × secs 段以上，
+ * 就停收脚本通知（cdp-client.ts 的 stopScriptNotices）。那个网站每秒 1.2 万段；平常的网页、启动时递归几千段就停的反调试，都远到不了。
+ * add 记一段，刚到门槛的那一次返回 true（之后不再返回 true）
+ */
+export class FloodMeter {
+  private counts: number[];
+  private stamps: number[];
+  private done = false;
+  constructor(private perSec = 5000, private secs = 5, private now: () => number = Date.now) {
+    this.counts = new Array(secs).fill(0);
+    this.stamps = new Array(secs).fill(-Infinity);
+  }
+  add(): boolean {
+    if (this.done) return false;
+    const s = Math.floor(this.now() / 1000), slot = ((s % this.secs) + this.secs) % this.secs;
+    if (this.stamps[slot] !== s) { this.stamps[slot] = s; this.counts[slot] = 0; }
+    this.counts[slot]++;
+    // 每 64 段看一次总数（每秒上万段时也不多算）
+    if (this.counts[slot] % 64 || this.total() < this.perSec * this.secs) return false;
+    this.done = true;
+    return true;
+  }
+  /** 最近 secs 秒里一共多少段 */
+  total(): number {
+    const s = Math.floor(this.now() / 1000);
+    let t = 0;
+    for (let i = 0; i < this.secs; i++) if (s - this.stamps[i] < this.secs) t += this.counts[i];
+    return t;
+  }
+}

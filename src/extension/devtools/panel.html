@@ -70,6 +70,10 @@
         <button id='antidebug-hold-resume' class='btn btn-ghost' title='不刷新，让页面从停住的地方接着运行'>不刷新，继续运行</button>
         <span class='antidebug-hold-note'>有的页面发现自己被停过就会一直空转（占满 CPU、内存猛涨），所以要刷新；没勾就继续或刷新的话，很快又会停在这里。</span>
       </div>
+      <!-- 2026-12-18 datasearch.nmpa.gov.cn：页面每秒新建上千段脚本（反调试），插件停收了脚本通知（不然 DevTools 一两分钟就卡死） -->
+      <div id='script-flood' class='antidebug-banner' hidden>
+        <b>这一页的主页面每秒新建上千段脚本（反调试），插件停收了脚本通知</b>，免得 DevTools 卡死：插件的断点、记录加密调用在这一页用不了，请求列表和「导出这一轮」照常。刷新页面后重新开始。
+      </div>
       <!-- 工具栏收起后：顶端中间露出一小截箭头，鼠标靠近时滑下来，点击展开 -->
       <div id='toolbar-peek-zone' class='toolbar-peek-zone' hidden>
         <button id='btn-toolbar-expand' class='toolbar-peek' title='展开工具栏' aria-label='展开工具栏'>﹀</button>
