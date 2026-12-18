@@ -1213,6 +1213,9 @@ const PAUSE_GUARD_MS = 2500;
 const CHAIN_MAX_MS = PAUSE_GUARD_MS + 500;
 const WRAP_UP_MS = 500;
 const EVAL_TIMEOUT_MS = 300;
+const EVAL_WAIT_MS = 5e3;
+const EVAL_LOGS = 12;
+const ARM_LOGS = 3;
 const NOISE_WINDOW_MS = 1e4;
 const NOISE_HITS = 24;
 const PAUSE_BUDGET = 150;
@@ -1416,6 +1419,23 @@ class CallRecorder {
   waiting = /* @__PURE__ */ new Map();
   /** 记录的函数在计划时的源码里是什么样；内容变了的脚本里，停住的函数是不是它（见 ours） */
   planned = /* @__PURE__ */ new Map();
+  /**
+   * 2026-12-18 用户（猿人学 match/1：「记录加密调用时没有记录到 hex_md5/core_md5 的调用，动态 eval 出来的函数没有被记录器作为种子/调用栈命中」）。
+   * 页面每次调用都把一段带着这次时间的代码重新 eval 一遍（oo0O0 → eval(atob(window.b).replace('mwqqppz', …))），每一份内容都不一样，
+   * 按哈希下的断点放不进新的那一份；旧的那一份执行完就被回收，按编号也下不上（V8 实测：Script not found）。
+   * 记着旧那一份里这个函数的原文（tpl）和 eval 的那一处（from，scriptParsed 的调用栈第一帧）：停在那一处时设「脚本开始执行前」的断点
+   * （Debugger.setInstrumentationBreakpoint），新的那一份一开始执行就停下，在里面找到同样的函数（movedTo），按编号下断点（armHere），再继续。
+   * key 是 eval 那一处（脚本编号:行:列）
+   */
+  /** 跟进 eval 的日志写了几行（见 EVAL_LOGS） */
+  evalLogs = 0;
+  /** 开始时跟进 eval 的日志写了几行（见 ARM_LOGS） */
+  armLogs = 0;
+  evalSites = /* @__PURE__ */ new Map();
+  /** eval 那一处的断点编号 → evalSites 的 key */
+  ebps = /* @__PURE__ */ new Map();
+  /** 设着的「脚本开始执行前」的断点：在哪一处 eval 时设的、什么时候（到时没停下就撤，见 EVAL_WAIT_MS） */
+  instr = null;
   checked = /* @__PURE__ */ new Map();
   /** 往上找到的调用者是哪个函数（fnPlace） */
   climbedFn = /* @__PURE__ */ new Map();
@@ -1728,6 +1748,8 @@ class CallRecorder {
   }
   async begin(plan) {
     this.plan = plan;
+    this.evalLogs = 0;
+    this.armLogs = 0;
     this.bps.clear();
     this.pbps.clear();
     this.primOpen = [];
@@ -2039,8 +2061,115 @@ class CallRecorder {
     for (let j = take.length; j < points.length; j++) out.push({ ok: false, error: "记录的函数已经到上限（" + POINTS_MAX + " 个）" });
     return { base, points: out };
   }
-  /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
+  /**
+   * 一个函数。在没有地址的脚本里、知道这段脚本是在别的脚本的哪一处 eval 出来的（见 evalSites）：也跟进以后每次新 eval 出来的那一份。
+   * 这一份已经没了（执行完被回收）、下不上的，跟进设好了也算下上了
+   */
   async arm(index, p, doc) {
+    const from = !p.url && this.active && doc === this.docs ? this.hooks.script?.(String(p.scriptId))?.from : void 0;
+    const follows = !!from && from.scriptId !== String(p.scriptId) && await this.followEval(index, p, from);
+    if (!p.url && this.armLogs++ < ARM_LOGS) this.hooks.log("info", "记录加密调用：" + p.label + (follows ? " 每次重新 eval 的也跟进（在脚本 " + from.scriptId + " 第 " + (from.lineNumber + 1) + " 行 eval 出来的）" : from ? " 没能在 eval 那一处下断点，只记这一份" : " 不知道是在哪里生成的，只记这一份"));
+    const got = await this.armHere(index, p, doc);
+    return follows && !got.ok && this.active && doc === this.docs ? { ok: true, entry: false, ret: false } : got;
+  }
+  /** 记下这个函数在旧的那一份里的原文，在 eval 那一处下断点（同一处只下一个）。设好了给 true */
+  async followEval(index, p, from) {
+    const src = await this.rawSource(String(p.scriptId)), at = this.hooks.script?.(String(p.scriptId));
+    if (!src || !this.active) return false;
+    const t = { src, starts: lineStarts(src), line: at?.startLine ?? 0, column: at?.startColumn ?? 0 };
+    const body = scriptOffset(t, p.start), end = scriptOffset(t, p.end), fn = body >= 0 ? functionAt(src, body) : -1;
+    if (fn < 0 || end <= body) return false;
+    const key = from.scriptId + ":" + from.lineNumber + ":" + from.columnNumber;
+    let site = this.evalSites.get(key);
+    if (!site) {
+      site = { from, tpl: /* @__PURE__ */ new Map() };
+      this.evalSites.set(key, site);
+      const r = await this.put("Debugger.setBreakpoint", { location: await this.callStart(from) }).catch(() => null);
+      if (r?.breakpointId) {
+        site.id = String(r.breakpointId);
+        this.ebps.set(site.id, key);
+      }
+    }
+    site.tpl.set(index, { src, fn, body, end });
+    return !!site.id;
+  }
+  /**
+   * eval 那一处要停在调用之前。scriptParsed 的调用栈给的是调用的括号那里（V8 实测：eval(code) 给的是左括号），下在那里 V8 往后挪到调用之后，
+   * 停下时这一次已经 eval 完了。取同一行里它前面（含它）最后一个能停的地方：调用写在参数前面，参数里的调用都在括号后面
+   */
+  async callStart(from) {
+    const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: 0 }, end: { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: from.columnNumber + 1 } }).catch(() => null);
+    const before = (Array.isArray(got?.locations) ? got.locations : []).filter((l) => l?.lineNumber === from.lineNumber && Number(l.columnNumber ?? 0) <= from.columnNumber);
+    const last = before[before.length - 1];
+    return last ? { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: Number(last.columnNumber ?? 0) } : { ...from };
+  }
+  /** 停在 eval 那一处：设「脚本开始执行前」的断点再继续，接着要 eval 的那一份一开始执行就停下（见 onEvalEntry） */
+  async onEvalSite(key, resume2, gen) {
+    if (this.active && !this.instr && this.evalSites.get(key)?.tpl.size) {
+      await this.read(gen, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: false }).catch(() => null);
+      const r = await this.read(gen, "Debugger.setInstrumentationBreakpoint", { instrumentation: "beforeScriptExecution" }).catch(() => null);
+      if (!r?.breakpointId) void this.send("Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
+      if (!r?.breakpointId && this.evalLogs++ < EVAL_LOGS) this.hooks.log("warn", "记录加密调用：停在 eval 那一处，没能设「脚本开始执行前」的断点");
+      if (r?.breakpointId) {
+        const id = String(r.breakpointId);
+        this.instr = { id, site: key, timer: setTimeout(() => {
+          if (this.instr?.id === id) {
+            this.dropInstr();
+            if (this.evalLogs++ < EVAL_LOGS) this.hooks.log("warn", "记录加密调用：停在 eval 那一处以后 " + EVAL_WAIT_MS / 1e3 + " 秒里没等到新 eval 出来的脚本开始执行");
+          }
+        }, EVAL_WAIT_MS) };
+        if (this.evalLogs++ < EVAL_LOGS) this.hooks.log("info", "记录加密调用：停在 eval 那一处，等新 eval 出来的脚本开始执行");
+      }
+    }
+    if (resume2) await this.resumeIf(gen);
+  }
+  dropInstr() {
+    const x = this.instr;
+    if (!x) return;
+    this.instr = null;
+    clearTimeout(x.timer);
+    void this.send("Debugger.removeBreakpoint", { breakpointId: x.id }).catch(() => void 0);
+    void this.send("Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
+  }
+  /**
+   * 新的一份脚本开始执行前停下了：是从记着的那一处 eval 出来的（调用它的那一帧在那里），就在里面找记着的函数、按编号下断点，再继续。
+   * 找不到（内容不一样了）的不下。不是从那一处 eval 出来的（别处生成的脚本），或者里面一个记着的函数都没有（eval 的参数里又生成了别的脚本，
+   * 也是在那一行；页面换了要 eval 的代码）：断点留着接着等，到时撤（见 EVAL_WAIT_MS）
+   */
+  async onEvalEntry(params, gen) {
+    const x = this.instr;
+    const site = x ? this.evalSites.get(x.site) : void 0;
+    const frames = Array.isArray(params?.callFrames) ? params.callFrames : [];
+    const sid = String(params?.data?.scriptId ?? frames[0]?.location?.scriptId ?? "");
+    const fromSite = !!site && String(frames[1]?.location?.scriptId ?? "") === site.from.scriptId && Number(frames[1]?.location?.lineNumber) === site.from.lineNumber;
+    if (!site) this.dropInstr();
+    else if (!fromSite && this.evalLogs++ < EVAL_LOGS) this.hooks.log("info", "记录加密调用：新脚本 " + sid + " 开始执行前停下，不是从 eval 那一处来的（调用它的在脚本 " + String(frames[1]?.location?.scriptId ?? "-") + " 第 " + (Number(frames[1]?.location?.lineNumber ?? -1) + 1) + " 行），接着等");
+    if (site && fromSite && sid && this.active) {
+      const src = await this.read(gen, "Debugger.getScriptSource", { scriptId: sid }).then((r) => typeof r?.scriptSource === "string" ? r.scriptSource : null, () => null);
+      const at = this.hooks.script?.(sid), doc = this.docs;
+      if (!src && this.evalLogs++ < EVAL_LOGS) this.hooks.log("warn", "记录加密调用：新 eval 出来的脚本 " + sid + " 取不到源码");
+      if (src) {
+        const t = { starts: lineStarts(src), line: at?.startLine ?? 0, column: at?.startColumn ?? 0 };
+        if (![...site.tpl.values()].some((tp) => movedTo(tp.src, tp.fn, tp.body, tp.end, src) >= 0) && this.evalLogs++ < EVAL_LOGS) this.hooks.log("info", "记录加密调用：新 eval 出来的脚本 " + sid + "（" + src.length + " 个字符）里没找到记着的函数，接着等");
+        const got = [], miss = [];
+        for (const [index, tp] of site.tpl) {
+          const p = this.plan?.points[index];
+          if (!p || this.muted.has(index) || this.gone.has(index)) continue;
+          const fn = movedTo(tp.src, tp.fn, tp.body, tp.end, src);
+          if (fn < 0) continue;
+          if (this.instr === x) this.dropInstr();
+          const by = fn - tp.fn;
+          this.removeBps(index);
+          const r = await this.armHere(index, { ...p, scriptId: sid, hash: void 0, start: placeAt(t, tp.body + by), end: placeAt(t, tp.end + by) }, doc);
+          (r.ok ? got : miss).push(p.label.replace(/（.*$/, "") + (r.ok ? "" : "（" + (r.error ?? "") + "）"));
+        }
+        if ((got.length || miss.length) && this.evalLogs++ < EVAL_LOGS) this.hooks.log(miss.length ? "warn" : "info", "记录加密调用：新 eval 出来的脚本 " + sid + " 里" + (got.length ? "下上了 " + got.length + " 个函数：" + got.join("、") : "") + (miss.length ? (got.length ? "；" : "") + "没下上 " + miss.join("、") : ""));
+      }
+    }
+    await this.resumeIf(gen);
+  }
+  /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
+  async armHere(index, p, doc) {
     const left = { ok: false, error: "下断点的时候网页换了，这个函数没有下上" }, off = { ok: false, error: "下断点的时候记录停止了" }, now = this.hooks.script?.(p.scriptId);
     if (!this.active) return off;
     if (doc !== this.docs || (p.url ? now?.url && now.url !== p.url : p.hash && now?.hash && now.hash !== p.hash)) return left;
@@ -2493,7 +2622,18 @@ class CallRecorder {
         return true;
       }
     }
-    const hits = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    if (params?.reason === "instrumentation") {
+      this.queue(gen, () => this.onEvalEntry(params, gen));
+      return true;
+    }
+    let hits = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    const evalHit = hits.find((h) => this.ebps.has(h));
+    if (evalHit) {
+      hits = hits.filter((h) => !this.ebps.has(h));
+      this.queue(gen, () => this.onEvalSite(this.ebps.get(evalHit), !hits.length, gen));
+      if (!hits.length) return true;
+      params = { ...params, hitBreakpoints: hits };
+    }
     if (hits.some((h) => h === this.over?.id || h.endsWith(":" + OVER_URL))) {
       this.queue(gen, () => this.handleOver(gen));
       return true;
@@ -4719,10 +4859,13 @@ class CallRecorder {
       clearTimeout(this.stopTimer);
       this.stopTimer = null;
     }
-    const ids = [...[...this.bps].filter(([, b]) => !b.via).map(([id]) => id), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys(), ...[...this.sites.values(), ...this.over ? [this.over] : []].map((x) => x.id).filter(Boolean)];
+    this.dropInstr();
+    const ids = [...this.ebps.keys(), ...[...this.bps].filter(([, b]) => !b.via).map(([id]) => id), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys(), ...[...this.sites.values(), ...this.over ? [this.over] : []].map((x) => x.id).filter(Boolean)];
     for (const id of ids) this.retire(id);
     this.over = null;
     this.bps.clear();
+    this.ebps.clear();
+    this.evalSites.clear();
     this.once.clear();
     this.forgetLoops();
     this.late.clear();
@@ -4774,6 +4917,9 @@ class CallRecorder {
     this.flush();
     if (reason.startsWith("page")) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
+      this.ebps.clear();
+      this.evalSites.clear();
+      this.dropInstr();
       if (this.plan) {
         for (let i = 0; i < this.plan.points.length; i++) if (this.byLocation(i)) this.gone.add(i);
       }
@@ -5424,7 +5570,14 @@ const tk = (tabId, sid) => tabId + "|" + sid;
 const recentTiny = /* @__PURE__ */ new WeakMap();
 function noteMeta(metas, params) {
   const id = String(params.scriptId);
-  metas.set(id, { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  const top = !params.url ? params.stackTrace?.callFrames?.[0] : void 0;
+  metas.set(id, {
+    ...params.hash ? { hash: String(params.hash) } : {},
+    url: params.url || "",
+    startLine: params.startLine || 0,
+    startColumn: params.startColumn || 0,
+    ...top?.scriptId ? { from: { scriptId: String(top.scriptId), lineNumber: Number(top.lineNumber ?? 0), columnNumber: Number(top.columnNumber ?? 0) } } : {}
+  });
   if (!isTinyAnonymous(params)) return;
   let r = recentTiny.get(metas);
   if (!r) {
@@ -5437,6 +5590,7 @@ function metaOf(tabId, sid, scriptId) {
   return sid ? childMeta.get(tk(tabId, sid))?.get(scriptId) : scriptMeta.get(tabId)?.get(scriptId);
 }
 const scriptHash = (tabId, scriptId) => metaOf(tabId, "", scriptId)?.hash;
+const scriptFrom = (tabId, scriptId) => metaOf(tabId, "", scriptId)?.from;
 const mutedDebugger = /* @__PURE__ */ new Map();
 const anonByHash = /* @__PURE__ */ new Map();
 const debuggerAt = /* @__PURE__ */ new Set();
@@ -5791,6 +5945,7 @@ function setHooks(h) {
 }
 const resetAwaitingDocument = /* @__PURE__ */ new Set();
 const firstStmtScripts = /* @__PURE__ */ new Map();
+const ownInstr = /* @__PURE__ */ new Map();
 function pageResetEvent(tabId) {
   if (resetAwaitingDocument.has(tabId)) return;
   resetAwaitingDocument.add(tabId);
@@ -5818,7 +5973,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     markPaused(tabId, "", params);
     heldOpen(tabId);
     pauseOurs.set(tabId, Array.isArray(params?.hitBreakpoints) && params.hitBreakpoints.length > 0 || params?.reason === "step");
-    if (params?.reason === "instrumentation") return;
+    if (params?.reason === "instrumentation") {
+      if (ownInstr.get(tabId)?.size) {
+        const p2 = params;
+        p2.obInstrumentation = true;
+        if (!hooks.onPaused?.(tabId, p2)) void sendQuiet(tabId, "Debugger.resume", p2.obStop).catch(() => void 0);
+      }
+      return;
+    }
     const p = params;
     if (p?.reason === "other" && firstStmtScripts.get(tabId)?.has(String(p.callFrames?.[0]?.location?.scriptId ?? ""))) {
       p.obFirstStatement = true;
@@ -5931,6 +6093,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   attachedTabs.delete(tabId);
   rounds.forget(tabId);
   firstStmtScripts.delete(tabId);
+  ownInstr.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, "调试器已断开: " + reason);
@@ -6038,10 +6201,18 @@ async function sendCommand(tabId, method, params, timeoutMs = SEND_TIMEOUT_MS, s
       if (lastError) {
         reject(new Error(lastError.message));
       } else {
+        if (!sessionId) noteInstr(tabId, method, params, result);
         resolve(result);
       }
     });
   });
+}
+function noteInstr(tabId, method, params, result) {
+  if (method === "Debugger.setInstrumentationBreakpoint" && result?.breakpointId) {
+    const set = ownInstr.get(tabId) ?? /* @__PURE__ */ new Set();
+    set.add(String(result.breakpointId));
+    ownInstr.set(tabId, set);
+  } else if (method === "Debugger.removeBreakpoint") ownInstr.get(tabId)?.delete(String(params?.breakpointId ?? ""));
 }
 async function sendQuiet(tabId, method, stop) {
   if (!stillPaused(tabId, "", stop)) throw new Error("要放行的那一次暂停已经结束了");
@@ -7748,7 +7919,8 @@ function getOrCreateRecorder(tabId) {
       wasm: () => wasmExportsOf(tabId),
       script: (scriptId) => {
         const x = scriptCollectors.get(tabId)?.getScript(scriptId);
-        return x ? { source: x.source || null, startLine: x.startLine, startColumn: x.startColumn, hash: scriptHash(tabId, scriptId), url: x.url } : null;
+        const from = scriptFrom(tabId, scriptId);
+        return x ? { source: x.source || null, startLine: x.startLine, startColumn: x.startColumn, hash: scriptHash(tabId, scriptId), url: x.url, ...from ? { from } : {} } : null;
       },
       scriptsAt: (url) => (scriptCollectors.get(tabId)?.getAllScripts() ?? []).filter((x) => x.url === url).map((x) => x.scriptId)
     });

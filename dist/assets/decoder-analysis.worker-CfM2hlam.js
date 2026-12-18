@@ -59343,6 +59343,41 @@ function callerChain(ast, code, from) {
   rows.sort((a, b) => a.depth - b.depth);
   return { rows, imports };
 }
+const DIGEST_NAME$2 = /md5|sha\d*|hash|hmac|digest|sm3|crc/i;
+const MAX_SITES = 3;
+function hashCallSites(ast, code, offset) {
+  const chain = callerChain(ast, code, { offset });
+  const calls = chain.rows.filter((r) => r.how === "call");
+  if (!calls.length) return [];
+  const lib2 = new Set(chain.rows.filter((r) => r.how === "fn").map((r) => r.callee));
+  for (const r of calls) if (r.fn !== null && DIGEST_NAME$2.test(r.fn)) lib2.add(r.fn);
+  const nodes2 = /* @__PURE__ */ new Map();
+  const want = new Set(calls.map((r) => r.start));
+  const walk2 = (n, parent, stmt) => {
+    const s = libExports$2.isStatement(n) ? n : stmt;
+    if ((libExports$2.isCallExpression(n) || libExports$2.isNewExpression(n) || libExports$2.isOptionalCallExpression(n)) && n.start != null && want.has(n.start) && !nodes2.has(n.start)) nodes2.set(n.start, { call: n, parent, stmt: s });
+    for (const k of libExports$2.VISITOR_KEYS[n.type] ?? []) {
+      const v = n[k];
+      for (const c of Array.isArray(v) ? v : [v]) if (c && typeof c.type === "string") walk2(c, n, s);
+    }
+  };
+  walk2(ast.program, null, null);
+  const literalOnly2 = (c) => c.arguments.length > 0 && c.arguments.every((a) => libExports$2.isLiteral(a) && !libExports$2.isTemplateLiteral(a));
+  const out = [];
+  for (const r of [...calls].sort((a, b) => a.depth - b.depth || a.start - b.start)) {
+    if (!lib2.has(r.callee) || r.fn !== null && lib2.has(r.fn)) continue;
+    const at2 = nodes2.get(r.start);
+    if (!at2) continue;
+    const p = at2.parent;
+    const target = p && libExports$2.isAssignmentExpression(p) && p.right === at2.call && p.left.start != null && p.left.end != null ? code.slice(p.left.start, p.left.end) : p && libExports$2.isVariableDeclarator(p) && p.init === at2.call && libExports$2.isIdentifier(p.id) ? p.id.name : null;
+    if (literalOnly2(at2.call) && target === null) continue;
+    const whole = at2.stmt && at2.stmt.start != null && at2.stmt.end != null && at2.stmt.end - at2.stmt.start <= 160 ? at2.stmt : p && (libExports$2.isAssignmentExpression(p) || libExports$2.isVariableDeclarator(p)) ? p : at2.call;
+    const text2 = code.slice(whole.start, Math.min(whole.end, whole.start + 160)).replace(/\s+/g, " ").trim();
+    out.push({ start: r.start, end: r.end, line: at2.call.loc?.start.line ?? code.slice(0, r.start).split("\n").length, text: text2, callee: r.callee, fn: r.fn, target });
+    if (out.length >= MAX_SITES) break;
+  }
+  return out;
+}
 const MODPOW_NAME = /^(?:bn|bi|big|n|_)?_?(?:mod_?pow(?:_?int)?|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm)$/i;
 function modPowEntries(ast) {
   const out = [];
@@ -62265,6 +62300,14 @@ function madeOf(f, name, call, loops, depth) {
   if (bad || !kinds.length) return "unknown";
   return kinds.includes("unknown") ? "unknown" : kinds.includes("made") ? "made" : "copied";
 }
+function valueKind(v) {
+  while (v && (libExports$2.isParenthesizedExpression(v) || libExports$2.isTSAsExpression(v))) v = v.expression;
+  if (!v) return void 0;
+  if (libExports$2.isIdentifier(v) || (libExports$2.isMemberExpression(v) || libExports$2.isOptionalMemberExpression(v)) && !libExports$2.isCallExpression(v.object)) return "read";
+  if (libExports$2.isBinaryExpression(v) && v.operator === "+" || libExports$2.isTemplateLiteral(v) && v.expressions.length > 0) return "join";
+  if (libExports$2.isCallExpression(v) && libExports$2.isMemberExpression(v.callee) && !v.callee.computed && libExports$2.isIdentifier(v.callee.property) && (v.callee.property.name === "join" || v.callee.property.name === "concat")) return "join";
+  return void 0;
+}
 function namesIn(n, at2) {
   const out = [];
   for (let x = n; x; ) {
@@ -62426,6 +62469,8 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       ...ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {},
       ...via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}
     };
+    const vk = valueKind(libExports$2.isObjectProperty(node2) ? node2.value : libExports$2.isAssignmentExpression(node2) ? node2.right : libExports$2.isCallExpression(node2) ? node2.arguments[1] : null);
+    if (vk) w.value = vk;
     writerPaths.set(w, p);
     out.push(w);
   };
@@ -68555,6 +68600,8 @@ function runJob(j) {
       return moduleAt(astOf(j.code), j.offsets);
     case "call-chain":
       return j.offset !== void 0 ? callerChain(astOf(j.code), j.code, { offset: j.offset }) : callerChain(astOnce(j.code), j.code, { imports: j.imports ?? [] });
+    case "hash-calls":
+      return hashCallSites(astOf(j.code), j.code, j.offset);
     case "fn-ranges": {
       const ast = astOf(j.code);
       return j.ranges.map((r) => fnRangeAt(ast, r.start, r.end));
