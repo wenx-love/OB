@@ -10603,14 +10603,16 @@ async function recordedKeyDecrypt(value: string, r: NetworkRequestInfo, alive: (
     ?? cands.find((x) => (x.src.text !== undefined && x.src.text === k.text) || (x.src.bytes !== undefined && Array.from(x.src.bytes as number[], (b) => b.toString(16).padStart(2, '0')).join('') === hex));
   return hit ? { hit: h, row: hit.row, role: hit.role } : null;
 }
-/** 2026-12-17 用户：「RSA 这里怎么没有像上面那个 AES 加密一样，有密钥、iv、填充这样的表格」。和 AES 的框一样，一个参数一行 */
-function rsaKeyBox(rsa: RsaOpened, texts: [string, string][]): HTMLDivElement {
-  const k = rsa.key, what = k?.kind === 'public' ? '公钥' : '私钥', rows: (string | ParamRow)[] = [], pad = rsa.padding, size = (rsa.bits + 7) >> 3;
+/**
+ * 2026-12-17 用户：「RSA 这里怎么没有像上面那个 AES 加密一样，有密钥、iv、填充这样的表格」。和 AES 的框一样，一个参数一行。
+ * 2026-12-18 用户（两张截图都是 RSA）：「第二张写的啥？RSA没有IV你为什么要显示？」：IV 那一行去掉；和请求里 RSA 的框一样，解出来的明文写在第一行
+ */
+function rsaKeyBox(rsa: RsaOpened, texts: [string, string][], plain: ParamRow): HTMLDivElement {
+  const k = rsa.key, what = k?.kind === 'public' ? '公钥' : '私钥', rows: (string | ParamRow)[] = [plain], pad = rsa.padding, size = (rsa.bits + 7) >> 3;
   const own = k?.text ? texts[k.text.index] : undefined;
   if (k && own) rows.push({ k: what, v: own[0].replace(/\\r/g, '').replace(/\\n/g, '\n').trim(), m: rsa.bits + ' 位 · ' + k.text!.format + (k.text!.armored ? '' : '，只有 Base64 正文') + ' · ' + own[1], pre: true });
   else if (k?.pem) rows.push({ k: what, v: k.pem, m: rsa.bits + ' 位 · PEM（' + (k.kind === 'public' ? 'SPKI' : 'PKCS#8') + '），由页面解密时用的' + (rsa.crt ? '两个素数和指数' : '模和指数') + '写成', pre: true });
   else if (k) rows.push({ k: '模 n', v: k.n, m: rsa.bits + ' 位，十六进制' }, ...(k.exp ? [{ k: '私钥指数 d', v: k.exp, m: '十六进制' }] : []));
-  rows.push('IV：不用（RSA 没有 IV）');
   rows.push('填充：' + (pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5（密钥前面补 00 02、' + pad.random + ' 个随机字节和一个 00，凑满 ' + size + ' 个字节）' : pad.kind === 'oaep' ? 'OAEP（' + pad.hash + '，标签为空）'
     : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（密钥前面补 00 01、一串 FF 和一个 00，凑满 ' + size + ' 个字节）' : '没有填充'));
   return paramBox(rows);
@@ -10619,7 +10621,7 @@ function rsaKeyBox(rsa: RsaOpened, texts: [string, string][]): HTMLDivElement {
  * 返回内容里另一个加密的部分（jianyu360 的 secretKey）解开就是上面那把密钥：发这次请求之后记录到的模幂调用（私钥运算）在本地重算核对。
  * 对上了：写明是 RSA、多少位、什么填充、依据。对不上：只写记录到的事实（哪次调用拿它算出了密钥），算法写不确定
  */
-async function keyLayerLines(e: { path: string; value: string }, key: RecordedKeyHit, r: NetworkRequestInfo, alive: () => boolean): Promise<HTMLElement[] | null> {
+async function keyLayerLines(e: { path: string; value: string }, key: RecordedKeyHit, r: NetworkRequestInfo, alive: () => boolean, of = ''): Promise<HTMLElement[] | null> {
   const keyHex = Array.from(key.hit.key.bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const keyText = key.hit.key.source.text;
   const pows = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret?.big && c.ret.h);
@@ -10643,8 +10645,10 @@ async function keyLayerLines(e: { path: string; value: string }, key: RecordedKe
     const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c): c is CallRecordRow => !!c);
     const label = used[0]?.label ?? '模幂函数';
     return [
-      provHead('ok', '加密方式（' + e.path + '）', 'RSA（' + rsa.bits + ' 位），' + padText + '：用' + (rsa.key?.kind === 'public' ? '公' : '私') + '钥解开，就是上面那把密钥'),
-      rsaKeyBox(rsa, [...texts]),
+      // 写法和请求里的 RSA 一样（rsaLines）：页面用私钥解开的，是公钥加密的；用公钥解开的，是私钥运算的
+      provHead('ok', '加密方式（' + e.path + '）', 'RSA ' + (rsa.key?.kind === 'public' ? '私钥运算' : '公钥加密') + '，' + padText + (pad.kind === 'none' ? '' : '（标准的）')),
+      provLine('info', '页面用' + (rsa.key?.kind === 'public' ? '公' : '私') + '钥把 ' + e.path + ' 解开，解出来的就是解' + (of === '(正文)' ? '返回内容' : of ? ' ' + of + ' ' : '') + '用的 ' + cipherName(key.hit) + ' 密钥'),
+      rsaKeyBox(rsa, [...texts], { k: '明文', v: keyText ?? keyHex, m: keyText !== undefined ? keyText.length + ' 个字符' : keyHex.length / 2 + ' 个字节，十六进制' }),
       provEvidence('依据：把 ' + e.path + '（' + facts + '）当成一个整数，用发这次请求之后记录到的 ' + rsa.ids.length + ' 次模幂调用（' + label + '）的指数和模在本地重算，结果和页面那' + (rsa.crt ? '两' : '一') + '次算出来的一样'
         + (rsa.crt ? '；这两次的模是两个素数，相乘正好 ' + rsa.bits + ' 位——私钥按中国剩余定理分成两半算，合起来' : '；算出来') + '是 ' + (shape || '明文') + '，这 ' + rsa.hex.length / 2 + ' 个字节就是上面的密钥'),
     ];
@@ -11117,7 +11121,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     if (!alive()) return;
     // 解开就是上面那把密钥的那一部分（另一层：RSA 密文里放着对称密钥）
     const layers = new Map<string, HTMLElement[]>();
-    for (const e of recKey ? info.encoded.slice(1, 4) : []) { const l = await keyLayerLines(e, recKey!, r, alive); if (!alive()) return; if (l) layers.set(e.path, l); }
+    for (const e of recKey ? info.encoded.slice(1, 4) : []) { const l = await keyLayerLines(e, recKey!, r, alive, part); if (!alive()) return; if (l) layers.set(e.path, l); }
     // 2026-12-17 用户（剑鱼标讯）：密钥也是解密算出来的，两层的位置分开写；没有记录到解 data 的那次调用时，不拿算出密钥的那一处顶替
     const unlocked = !!recKey && recKey.role === 'ret' && (recKey.row.what === 'decipher' || recKey.row.what === 'modpow' || layers.size > 0);
     const key = recKey && (unlocked || !call) ? await keyPlaceLines(recKey, r, isKey, unlocked, alive) : null;
