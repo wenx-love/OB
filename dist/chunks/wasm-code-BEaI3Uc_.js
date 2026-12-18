@@ -251,6 +251,28 @@ function expiryText(until, from) {
   const span = days >= 365 * 1.5 ? "约 " + Math.round(days / 365) + " 年" : days >= 60 ? "约 " + Math.round(days / 30) + " 个月" : days >= 2 ? "约 " + Math.round(days) + " 天" : ms >= 72e5 ? "约 " + Math.round(ms / 36e5) + " 小时" : "约 " + Math.max(1, Math.round(ms / 6e4)) + " 分钟";
   return "到 " + day + "（" + span + "）";
 }
+const HELD_RUN_MS = 3e3;
+function heldBefore(spans, t, run = HELD_RUN_MS) {
+  let held = 0, ran = 0, cur = t;
+  for (let k = spans.length - 2; k >= 0; k -= 2) {
+    const a = spans[k];
+    if (!(a < cur)) continue;
+    const b = Math.min(spans[k + 1], cur);
+    ran += cur - b;
+    if (ran >= run) break;
+    held += b - a;
+    cur = a;
+  }
+  return held;
+}
+function heldPulled(d, held) {
+  if (!d.length) return [];
+  const lo = Math.min(...d);
+  return d.map((x, i) => {
+    const h = held[i];
+    return typeof h === "number" && h > 0 ? Math.max(x - h, lo) : x;
+  });
+}
 const isWs = (c) => c === 32 || c === 10 || c === 9 || c === 12;
 const SLASH = 47, GT = 62;
 const RAW_TEXT = /* @__PURE__ */ new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"]);
@@ -2058,32 +2080,34 @@ function uses64(e) {
   return false;
 }
 export {
-  rangeCondition as A,
-  reachedImports as B,
+  wasmCallGraph as $,
+  dispatchExpression as A,
+  rangeCondition as B,
   CallFinisher as C,
-  rmScriptSrcs as D,
+  heldPulled as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  htmlTags as G,
-  pickSamples as H,
-  notWhole as I,
-  defaultPath as J,
-  setCookieAttrs as K,
-  isDeletion as L,
-  expiryText as M,
-  msTimestampParam as N,
-  valueLifecycle as O,
-  sharedBlock as P,
-  dataHasText as Q,
-  neverChanged as R,
+  reachedImports as G,
+  rmScriptSrcs as H,
+  htmlTags as I,
+  pickSamples as J,
+  notWhole as K,
+  defaultPath as L,
+  setCookieAttrs as M,
+  isDeletion as N,
+  expiryText as O,
+  msTimestampParam as P,
+  valueLifecycle as Q,
+  sharedBlock as R,
   SAMPLE_MAX as S,
-  utf8Text as T,
-  functionExpr as U,
-  evalExpr as V,
+  dataHasText as T,
+  neverChanged as U,
+  utf8Text as V,
   WasmLeftovers as W,
-  exprText as X,
-  functionJs as Y,
-  wasmCallGraph as Z,
+  functionExpr as X,
+  evalExpr as Y,
+  exprText as Z,
+  functionJs as _,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
   wasmModuleName as c,
@@ -2096,18 +2120,18 @@ export {
   sampleOf as j,
   noHash as k,
   longText as l,
-  setCookieExpiry as m,
+  heldBefore as m,
   noHits as n,
   observedRequest as o,
   parseSetCookie as p,
-  resultExpression as q,
+  setCookieExpiry as q,
   riverPage as r,
   sameLong as s,
-  readerExpression as t,
-  exportedFunctions as u,
-  wasmBytesKey as v,
+  resultExpression as t,
+  readerExpression as u,
+  exportedFunctions as v,
   wasmBreakpoints as w,
-  msTimestampNear as x,
-  callersOf as y,
-  dispatchExpression as z
+  wasmBytesKey as x,
+  msTimestampNear as y,
+  callersOf as z
 };

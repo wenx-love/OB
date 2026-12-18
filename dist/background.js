@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, q as resultExpression, t as readerExpression, C as CallFinisher, u as exportedFunctions, v as wasmBytesKey } from "./chunks/wasm-code-CIFKlzaI.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, t as resultExpression, u as readerExpression, C as CallFinisher, v as exportedFunctions, x as wasmBytesKey } from "./chunks/wasm-code-BEaI3Uc_.js";
 import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
@@ -5475,6 +5475,26 @@ const skippedDebugger = /* @__PURE__ */ new Map();
 const stopNow = /* @__PURE__ */ new Map();
 let stopCount = 0;
 const swallowResumed = /* @__PURE__ */ new Map();
+const heldSpans = /* @__PURE__ */ new Map();
+const heldSince = /* @__PURE__ */ new Map();
+const HELD_SPANS_MAX = 4e3;
+function heldOpen(tabId) {
+  heldSince.set(tabId, Date.now());
+}
+function heldClose(tabId) {
+  const a = heldSince.get(tabId);
+  if (a === void 0) return;
+  heldSince.delete(tabId);
+  const b = Date.now();
+  if (!(b > a)) return;
+  let s = heldSpans.get(tabId);
+  if (!s) {
+    s = [];
+    heldSpans.set(tabId, s);
+  }
+  s.push(a, b);
+  if (s.length > HELD_SPANS_MAX * 4) s.splice(0, s.length - HELD_SPANS_MAX * 2);
+}
 function setSkipDebuggerStatements(tabId, enabled) {
   if (enabled) {
     skipDebuggerOff.delete(tabId);
@@ -5521,6 +5541,7 @@ async function stopScriptNotices(tabId, count) {
   if (paused()) {
     if (ours) await sendCommand(tabId, "Debugger.resume", {}).catch(() => void 0);
     stopNow.set(key, 0);
+    heldClose(tabId);
     pauseOurs.delete(tabId);
     if (heldForStorm.delete(tabId)) emit(tabId, { type: "debugger-event", event: { kind: "antidebug-released" } });
     else {
@@ -5589,6 +5610,8 @@ function clearDebuggerSkipState(tabId, keepMutes) {
     floodOff.delete(tabId);
     floodMeters.delete(tabId);
     pauseOurs.delete(tabId);
+    heldSpans.delete(tabId);
+    heldSince.delete(tabId);
   }
   reqMeta.delete(tabId);
 }
@@ -5793,6 +5816,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Debugger.paused") {
     markPaused(tabId, "", params);
+    heldOpen(tabId);
     pauseOurs.set(tabId, Array.isArray(params?.hitBreakpoints) && params.hitBreakpoints.length > 0 || params?.reason === "step");
     if (params?.reason === "instrumentation") return;
     const p = params;
@@ -5811,6 +5835,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === "Debugger.resumed") {
     stopNow.set(tk(tabId, ""), 0);
     pauseOurs.delete(tabId);
+    heldClose(tabId);
     if (heldForStorm.delete(tabId)) {
       emit(tabId, { type: "debugger-event", event: { kind: "antidebug-released" } });
       return;
@@ -5824,6 +5849,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
     stopNow.set(tk(tabId, ""), 0);
+    heldClose(tabId);
     pageResetEvent(tabId);
   } else if (method === "Network.requestServedFromCache") {
     const p = params;
@@ -5873,6 +5899,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ""), type: String(p.type || ""), documentURL: String(p.documentURL || "") });
     rounds.request(tabId, p);
     const req = networkRequestOf(p);
+    const held = req ? heldBefore(heldSpans.get(tabId) ?? [], Date.now()) : 0;
+    if (req && held > 0) req.held = held;
     if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
   } else if (method === "Debugger.scriptParsed") {
     if (params?.url === FIRST_STATEMENT_URL) {

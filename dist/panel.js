@@ -1,5 +1,5 @@
 import { _ as _traverse$1, R as sha256$1, T as replacementOf, e as getScriptAst, U as findFunctionPathsByEntry, V as analyzeFunctionFeatures, W as helperReportFor, h as findCallPathsAt, X as resolveCalleeIdentity, Y as resolveWrappedCall, Z as argsCallee, $ as hasConstMemberArgs, a0 as callArgValues, a1 as checkArgValues, a2 as checkArg, j as replacementParentProblem, a3 as functionOfBinding, a4 as MAX_HELPER_DEPTH, l as libExports, p as parseCode, a5 as resolveFunctionName, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as cacheShapeRecipe, t as traverse$3, aa as arrayTables, o as arrayTableReads, ab as tableElementText, ac as globalIdiomRefs, ad as GLOBAL_IDIOM_NAMES, ae as libExports$1, g as generate, af as guessByShape, ag as publishedNames, ah as walkUp, w as walk$1, b as traverseWhere, ai as standardVectorMatch, aj as freeGlobalReads, ak as globalValuesExpression, al as parseGlobalValues, am as resolvePauseBindings, an as informative, ao as structuralNamesAt, ap as listEvalDecoderCalls, aq as pausedFunctionRange, ar as VM_KIND_TEXT, as as fnName$3, at as extractWireFields, au as lightPathsTo, av as NeedScope, aw as traverseLight, H as detectCryptoConstants, ax as LightPath, ay as boundInside, az as vmReturnChain, D as detectInterpreters, N as hashCandidates, aA as requestLabel, aB as matchPauseValues, aC as lineStartOffsets, aD as validateCaptures, aE as HIGHLIGHT_MAX_LINES, aF as CODE_CHUNK_ROWS, aG as highlightLines, aH as planSemanticNames, aI as highlightLinesFrom, aJ as unpackState, I as findingNote, aK as observedConstantFields, aL as HIGHLIGHT_START, aM as recordFieldObservations, F as fieldValueText } from "./chunks/__vite-browser-external-Dyow0xiy.js";
-import { x as msTimestampNear, y as callersOf, t as readerExpression, z as dispatchExpression, A as rangeCondition, b as wasmFrameUrl, B as reachedImports, D as rmScriptSrcs, k as noHash, G as htmlTags, H as pickSamples, I as notWhole, J as defaultPath, K as setCookieAttrs, L as isDeletion, p as parseSetCookie, S as SAMPLE_MAX, M as expiryText, N as msTimestampParam, O as valueLifecycle, F as FN_SOURCE_MAX, o as observedRequest, P as sharedBlock, Q as dataHasText, R as neverChanged, T as utf8Text$1, j as sampleOf, u as exportedFunctions, U as functionExpr, V as evalExpr, X as exprText, Y as functionJs, Z as wasmCallGraph, s as sameLong, l as longText } from "./chunks/wasm-code-CIFKlzaI.js";
+import { y as msTimestampNear, z as callersOf, u as readerExpression, A as dispatchExpression, B as rangeCondition, b as wasmFrameUrl, D as heldPulled, G as reachedImports, H as rmScriptSrcs, k as noHash, I as htmlTags, J as pickSamples, K as notWhole, L as defaultPath, M as setCookieAttrs, N as isDeletion, p as parseSetCookie, S as SAMPLE_MAX, O as expiryText, P as msTimestampParam, Q as valueLifecycle, F as FN_SOURCE_MAX, o as observedRequest, R as sharedBlock, T as dataHasText, U as neverChanged, V as utf8Text$1, j as sampleOf, v as exportedFunctions, X as functionExpr, Y as evalExpr, Z as exprText, _ as functionJs, $ as wasmCallGraph, s as sameLong, l as longText } from "./chunks/wasm-code-BEaI3Uc_.js";
 import { R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE, h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -9551,7 +9551,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-C3clqRsi.js",
+          "/assets/decoder-analysis.worker-CZzUPfMn.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -19296,7 +19296,11 @@ function ruleRun(root, samples) {
   if (first < 0) return { root, clocks: samples.map(() => void 0), runtime: null, skew: 0, limit: timeSkewLimit("ms") };
   const node = tv[first].node;
   const scale = node.unit === "s" ? 1e3 : 1;
-  const est = (i) => tv[i] ? samples[i].time - node.minus - tv[i].t * scale : null;
+  const raw = samples.map((s, i) => tv[i] ? s.time - node.minus - tv[i].t * scale : null);
+  const got = raw.flatMap((x, i) => x === null ? [] : [i]);
+  const pulled = heldPulled(got.map((i) => raw[i]), got.map((i) => samples[i].held));
+  const at = new Map(got.map((i, k) => [i, pulled[k]]));
+  const est = (i) => at.get(i) ?? null;
   const runtime = est(first);
   const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x) => x !== null).map((x) => Math.abs(x - runtime)));
   const shift = runtime - node.runtime;
@@ -19652,7 +19656,7 @@ function solveTime(texts, c) {
   const nums = texts.map(Number);
   for (const unit of ["ms", "s"]) {
     const scale = unit === "s" ? 1e3 : 1;
-    const d = nums.map((x, i) => c.samples[i].time - x * scale);
+    const d = heldPulled(nums.map((x, i) => c.samples[i].time - x * scale), c.samples.map((s) => s.held));
     const spread = Math.max(...d) - Math.min(...d);
     if (spread > timeSkewLimit(unit, nums.every((x) => x % 1e3 === 0))) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
@@ -26196,7 +26200,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-C3clqRsi.js",
+        "/assets/decoder-analysis.worker-CZzUPfMn.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -27637,7 +27641,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-C3clqRsi.js",
+          "/assets/decoder-analysis.worker-CZzUPfMn.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -34102,7 +34106,7 @@ function envelopeSampleOf(x, f, value) {
     if (!(f.where === "query" && k === f.field)) query.push({ name: k, value: v });
   });
   const body = wireFieldsOf(x).filter((g2) => (g2.where === "form" || g2.where === "body") && !/[.[]/.test(g2.path) && !(g2.where === f.where && g2.path === f.path)).map((g2) => ({ name: g2.path, value: g2.value }));
-  return { value, path: u.pathname, query, body, time: x.time };
+  return { value, path: u.pathname, query, body, time: x.time, ...x.held ? { held: x.held } : {} };
 }
 async function xorLeadFor(r, f) {
   const v = f.value.trim();
@@ -35528,7 +35532,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-C3clqRsi.js",
+        "/assets/decoder-analysis.worker-CZzUPfMn.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {

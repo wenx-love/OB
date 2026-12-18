@@ -66431,6 +66431,14 @@ function verifyPipeline(root, samples, o = {}) {
   const unsure2 = unsureOf(root);
   return { n: samples.length, exact, fails, unknown, unsure: unsure2, confirmed: !unknown && !unsure2.length && samples.length >= 3 && exact === samples.length };
 }
+function heldPulled(d, held) {
+  if (!d.length) return [];
+  const lo = Math.min(...d);
+  return d.map((x, i) => {
+    const h = held[i];
+    return typeof h === "number" && h > 0 ? Math.max(x - h, lo) : x;
+  });
+}
 const timeSkewLimit = (unit, whole = false) => unit === "s" || whole ? 3e3 : 2e3;
 function latin1(x, utf8) {
   if (!utf8) {
@@ -66745,7 +66753,7 @@ function solveTime(texts, c) {
   const nums = texts.map(Number);
   for (const unit of ["ms", "s"]) {
     const scale = unit === "s" ? 1e3 : 1;
-    const d = nums.map((x, i) => c.samples[i].time - x * scale);
+    const d = heldPulled(nums.map((x, i) => c.samples[i].time - x * scale), c.samples.map((s) => s.held));
     const spread = Math.max(...d) - Math.min(...d);
     if (spread > timeSkewLimit(unit, nums.every((x) => x % 1e3 === 0))) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
