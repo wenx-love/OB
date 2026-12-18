@@ -49,6 +49,21 @@ export interface FieldWriter {
    * 这个变量只在声明时给了一个字符串字面量、之后没再赋值，所以按那个字面量认（见 constString）
    */
   keyVar?: { name: string; value: string; start: number; end: number };
+  /**
+   * 2026-12-18 用户（match/1 的 m：「m 拼接位置」「写入请求位置」）：写进去的值是什么样的。read：读一个现成的值（m: window.match1、obj.m = h）；
+   * join：在这里拼起来（obj.m = val2 + "丨" + val / 1000、`${a}|${b}`、[a, b].join(…)）。别的（函数调用、字面量……）不给
+   */
+  value?: 'read' | 'join';
+}
+
+/** 写进去的值：读现成的值、还是在这里拼起来的（见 FieldWriter.value） */
+function valueKind(v: t.Node | null | undefined): 'read' | 'join' | undefined {
+  while (v && (t.isParenthesizedExpression(v) || t.isTSAsExpression(v))) v = v.expression;
+  if (!v) return undefined;
+  if (t.isIdentifier(v) || ((t.isMemberExpression(v) || t.isOptionalMemberExpression(v)) && !t.isCallExpression(v.object))) return 'read';
+  if ((t.isBinaryExpression(v) && v.operator === '+') || (t.isTemplateLiteral(v) && v.expressions.length > 0)) return 'join';
+  if (t.isCallExpression(v) && t.isMemberExpression(v.callee) && !v.callee.computed && t.isIdentifier(v.callee.property) && (v.callee.property.name === 'join' || v.callee.property.name === 'concat')) return 'join';
+  return undefined;
 }
 
 /** 一段成员链 / 名字里出现的标识符和静态键（a.headers["m"] → a headers m），用来看它是不是请求头。at：按它的作用域认写成常量变量的键 */
@@ -227,6 +242,8 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       ...(ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}),
       ...(via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}),
     };
+    const vk = valueKind(t.isObjectProperty(node) ? node.value : t.isAssignmentExpression(node) ? node.right : t.isCallExpression(node) ? node.arguments[1] as t.Node | undefined : null);
+    if (vk) w.value = vk;
     writerPaths.set(w, p);
     out.push(w);
   };

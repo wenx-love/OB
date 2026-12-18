@@ -81,7 +81,7 @@ export interface CallRecorderHooks {
   /** 2026-12-06 spa14：页面里的 WASM 模块和它们导出的函数（后台按调试器报的 WASM 脚本取的字节） */
   wasm?(): WasmModuleFuncs[];
   /** 2026-12-15：后台已经取好的脚本源码（还没取到给 null），这份脚本在文档里从哪一行、哪一列开始（写在网页里的脚本；单独的脚本是 0），CDP 给的内容的哈希，和它的地址 */
-  script?(scriptId: string): { source: string | null; startLine: number; startColumn: number; hash?: string; url?: string } | null;
+  script?(scriptId: string): { source: string | null; startLine: number; startColumn: number; hash?: string; url?: string; from?: { scriptId: string; lineNumber: number; columnNumber: number } } | null;
   /** 2026-12-16：现在这份文档里，这个地址的脚本（写在网页里的几段共用网页的地址），给编号 */
   scriptsAt?(url: string): string[];
 }
@@ -256,6 +256,12 @@ const CHAIN_MAX_MS = PAUSE_GUARD_MS + 500;
 const WRAP_UP_MS = 500;
 /** 停下时在页面里只读求值的上限（毫秒）：调用处的实参里有页面函数的调用时，只读地（throwOnSideEffect）再算一遍会慢几十倍 */
 const EVAL_TIMEOUT_MS = 300;
+/** 停在 eval 那一处、设了「脚本开始执行前」的断点以后，这么久还没停下就撤掉（见 evalSites） */
+const EVAL_WAIT_MS = 5000;
+/** 跟进 eval 的情况最多往日志里写这么多行 */
+const EVAL_LOGS = 12;
+/** 开始时哪些函数跟进 eval，最多往日志里写这么多行 */
+const ARM_LOGS = 3;
 /**
  * 2026-12-15 DeepSeek 验收 H（携程：开始记录后 35 秒里停了 861 次，九成停在按写法挑出的 3 个函数上——广告轮播、上报脚本里做位运算的函数，
  * 页面开着就一直调用，每秒 4～15 次；三分钟停了将近四千次）。每停一次，开着的 DevTools 自己的调试会话都留下这一次各帧作用域的拷贝
@@ -590,6 +596,23 @@ export class CallRecorder {
   private waiting = new Map<number, boolean>();
   /** 记录的函数在计划时的源码里是什么样；内容变了的脚本里，停住的函数是不是它（见 ours） */
   private planned = new Map<number, Planned>();
+  /**
+   * 2026-12-18 用户（猿人学 match/1：「记录加密调用时没有记录到 hex_md5/core_md5 的调用，动态 eval 出来的函数没有被记录器作为种子/调用栈命中」）。
+   * 页面每次调用都把一段带着这次时间的代码重新 eval 一遍（oo0O0 → eval(atob(window.b).replace('mwqqppz', …))），每一份内容都不一样，
+   * 按哈希下的断点放不进新的那一份；旧的那一份执行完就被回收，按编号也下不上（V8 实测：Script not found）。
+   * 记着旧那一份里这个函数的原文（tpl）和 eval 的那一处（from，scriptParsed 的调用栈第一帧）：停在那一处时设「脚本开始执行前」的断点
+   * （Debugger.setInstrumentationBreakpoint），新的那一份一开始执行就停下，在里面找到同样的函数（movedTo），按编号下断点（armHere），再继续。
+   * key 是 eval 那一处（脚本编号:行:列）
+   */
+  /** 跟进 eval 的日志写了几行（见 EVAL_LOGS） */
+  private evalLogs = 0;
+  /** 开始时跟进 eval 的日志写了几行（见 ARM_LOGS） */
+  private armLogs = 0;
+  private evalSites = new Map<string, { from: { scriptId: string; lineNumber: number; columnNumber: number }; id?: string; tpl: Map<number, { src: string; fn: number; body: number; end: number }> }>();
+  /** eval 那一处的断点编号 → evalSites 的 key */
+  private ebps = new Map<string, string>();
+  /** 设着的「脚本开始执行前」的断点：在哪一处 eval 时设的、什么时候（到时没停下就撤，见 EVAL_WAIT_MS） */
+  private instr: { id: string; site: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private checked = new Map<string, boolean>();
   /** 往上找到的调用者是哪个函数（fnPlace） */
   private climbedFn = new Map<number, string>();
@@ -907,6 +930,8 @@ export class CallRecorder {
 
   private async begin(plan: CallRecordPlan): ReturnType<CallRecorder['start']> {
     this.plan = plan;
+    this.evalLogs = 0;
+    this.armLogs = 0;
     this.bps.clear();
     this.pbps.clear();
     this.primOpen = [];
@@ -1220,8 +1245,119 @@ export class CallRecorder {
     return { base, points: out };
   }
 
-  /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
+  /**
+   * 一个函数。在没有地址的脚本里、知道这段脚本是在别的脚本的哪一处 eval 出来的（见 evalSites）：也跟进以后每次新 eval 出来的那一份。
+   * 这一份已经没了（执行完被回收）、下不上的，跟进设好了也算下上了
+   */
   private async arm(index: number, p: CallRecordPoint, doc: number): Promise<{ ok: boolean; entry?: boolean; ret?: boolean; error?: string }> {
+    const from = !p.url && this.active && doc === this.docs ? this.hooks.script?.(String(p.scriptId))?.from : undefined;
+    const follows = !!from && from.scriptId !== String(p.scriptId) && await this.followEval(index, p, from);
+    if (!p.url && this.armLogs++ < ARM_LOGS) this.hooks.log('info', '记录加密调用：' + p.label + (follows ? ' 每次重新 eval 的也跟进（在脚本 ' + from!.scriptId + ' 第 ' + (from!.lineNumber + 1) + ' 行 eval 出来的）' : from ? ' 没能在 eval 那一处下断点，只记这一份' : ' 不知道是在哪里生成的，只记这一份'));
+    const got = await this.armHere(index, p, doc);
+    return follows && !got.ok && this.active && doc === this.docs ? { ok: true, entry: false, ret: false } : got;
+  }
+
+  /** 记下这个函数在旧的那一份里的原文，在 eval 那一处下断点（同一处只下一个）。设好了给 true */
+  private async followEval(index: number, p: CallRecordPoint, from: { scriptId: string; lineNumber: number; columnNumber: number }): Promise<boolean> {
+    const src = await this.rawSource(String(p.scriptId)), at = this.hooks.script?.(String(p.scriptId));
+    if (!src || !this.active) return false;
+    const t: ScriptText = { src, starts: lineStarts(src), line: at?.startLine ?? 0, column: at?.startColumn ?? 0 };
+    const body = scriptOffset(t, p.start), end = scriptOffset(t, p.end), fn = body >= 0 ? functionAt(src, body) : -1;
+    if (fn < 0 || end <= body) return false;
+    const key = from.scriptId + ':' + from.lineNumber + ':' + from.columnNumber;
+    let site = this.evalSites.get(key);
+    if (!site) {
+      site = { from, tpl: new Map() };
+      this.evalSites.set(key, site);
+      const r = await this.put('Debugger.setBreakpoint', { location: await this.callStart(from) }).catch(() => null);
+      if (r?.breakpointId) { site.id = String(r.breakpointId); this.ebps.set(site.id, key); }
+    }
+    site.tpl.set(index, { src, fn, body, end });
+    return !!site.id;
+  }
+
+  /**
+   * eval 那一处要停在调用之前。scriptParsed 的调用栈给的是调用的括号那里（V8 实测：eval(code) 给的是左括号），下在那里 V8 往后挪到调用之后，
+   * 停下时这一次已经 eval 完了。取同一行里它前面（含它）最后一个能停的地方：调用写在参数前面，参数里的调用都在括号后面
+   */
+  private async callStart(from: { scriptId: string; lineNumber: number; columnNumber: number }): Promise<{ scriptId: string; lineNumber: number; columnNumber: number }> {
+    const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: 0 }, end: { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: from.columnNumber + 1 } }).catch(() => null);
+    const before = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l?.lineNumber === from.lineNumber && Number(l.columnNumber ?? 0) <= from.columnNumber);
+    const last = before[before.length - 1];
+    return last ? { scriptId: from.scriptId, lineNumber: from.lineNumber, columnNumber: Number(last.columnNumber ?? 0) } : { ...from };
+  }
+
+  /** 停在 eval 那一处：设「脚本开始执行前」的断点再继续，接着要 eval 的那一份一开始执行就停下（见 onEvalEntry） */
+  private async onEvalSite(key: string, resume: boolean, gen: number): Promise<void> {
+    if (this.active && !this.instr && this.evalSites.get(key)?.tpl.size) {
+      // 后台的会话把匿名脚本列入了忽略列表（cdp-client 的 skipAnonymous，挡反调试的 debugger），V8 在忽略的脚本里也不停在「开始执行前」（Chrome 159 实测）：
+      // 到停下为止先不忽略（见 dropInstr）。这中间页面匿名脚本里的 debugger 照样由 cdp-client 跳过
+      await this.read(gen, 'Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: false }).catch(() => null);
+      const r = await this.read(gen, 'Debugger.setInstrumentationBreakpoint', { instrumentation: 'beforeScriptExecution' }).catch(() => null);
+      if (!r?.breakpointId) void this.send('Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
+      if (!r?.breakpointId && this.evalLogs++ < EVAL_LOGS) this.hooks.log('warn', '记录加密调用：停在 eval 那一处，没能设「脚本开始执行前」的断点');
+      if (r?.breakpointId) {
+        const id = String(r.breakpointId);
+        // 到时还没停下（eval 那一处这次没有 eval，或者在别的分支里）：撤掉，别停在以后不相干的脚本上
+        this.instr = { id, site: key, timer: setTimeout(() => { if (this.instr?.id === id) { this.dropInstr(); if (this.evalLogs++ < EVAL_LOGS) this.hooks.log('warn', '记录加密调用：停在 eval 那一处以后 ' + EVAL_WAIT_MS / 1000 + ' 秒里没等到新 eval 出来的脚本开始执行'); } }, EVAL_WAIT_MS) };
+        if (this.evalLogs++ < EVAL_LOGS) this.hooks.log('info', '记录加密调用：停在 eval 那一处，等新 eval 出来的脚本开始执行');
+      }
+    }
+    if (resume) await this.resumeIf(gen);
+  }
+
+  private dropInstr(): void {
+    const x = this.instr;
+    if (!x) return;
+    this.instr = null;
+    clearTimeout(x.timer);
+    void this.send('Debugger.removeBreakpoint', { breakpointId: x.id }).catch(() => undefined);
+    // 匿名脚本重新列入忽略列表（见 onEvalSite）
+    void this.send('Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
+  }
+
+  /**
+   * 新的一份脚本开始执行前停下了：是从记着的那一处 eval 出来的（调用它的那一帧在那里），就在里面找记着的函数、按编号下断点，再继续。
+   * 找不到（内容不一样了）的不下。不是从那一处 eval 出来的（别处生成的脚本），或者里面一个记着的函数都没有（eval 的参数里又生成了别的脚本，
+   * 也是在那一行；页面换了要 eval 的代码）：断点留着接着等，到时撤（见 EVAL_WAIT_MS）
+   */
+  private async onEvalEntry(params: any, gen: number): Promise<void> {
+    const x = this.instr;
+    const site = x ? this.evalSites.get(x.site) : undefined;
+    const frames: any[] = Array.isArray(params?.callFrames) ? params.callFrames : [];
+    const sid = String(params?.data?.scriptId ?? frames[0]?.location?.scriptId ?? '');
+    const fromSite = !!site && String(frames[1]?.location?.scriptId ?? '') === site.from.scriptId && Number(frames[1]?.location?.lineNumber) === site.from.lineNumber;
+    if (!site) this.dropInstr();
+    else if (!fromSite && this.evalLogs++ < EVAL_LOGS) this.hooks.log('info', '记录加密调用：新脚本 ' + sid + ' 开始执行前停下，不是从 eval 那一处来的（调用它的在脚本 ' + String(frames[1]?.location?.scriptId ?? '-') + ' 第 ' + (Number(frames[1]?.location?.lineNumber ?? -1) + 1) + ' 行），接着等');
+    if (site && fromSite && sid && this.active) {
+      const src = await this.read(gen, 'Debugger.getScriptSource', { scriptId: sid }).then((r: any) => (typeof r?.scriptSource === 'string' ? r.scriptSource : null), () => null);
+      const at = this.hooks.script?.(sid), doc = this.docs;
+      if (!src && this.evalLogs++ < EVAL_LOGS) this.hooks.log('warn', '记录加密调用：新 eval 出来的脚本 ' + sid + ' 取不到源码');
+      if (src) {
+        const t: ScriptText = { src, starts: lineStarts(src), line: at?.startLine ?? 0, column: at?.startColumn ?? 0 };
+        if (![...site.tpl.values()].some((tp) => movedTo(tp.src, tp.fn, tp.body, tp.end, src) >= 0) && this.evalLogs++ < EVAL_LOGS) this.hooks.log('info', '记录加密调用：新 eval 出来的脚本 ' + sid + '（' + src.length + ' 个字符）里没找到记着的函数，接着等');
+        const got: string[] = [], miss: string[] = [];
+        for (const [index, tp] of site.tpl) {
+          const p = this.plan?.points[index];
+          if (!p || this.muted.has(index) || this.gone.has(index)) continue;
+          const fn = movedTo(tp.src, tp.fn, tp.body, tp.end, src);
+          if (fn < 0) continue;
+          if (this.instr === x) this.dropInstr();
+          const by = fn - tp.fn;
+          // 上一份里的断点都在已经执行完的脚本里，再也停不到：撤掉，这一份里重新下
+          this.removeBps(index);
+          // 按编号下：每一份的哈希都不一样，按哈希下的只会越积越多
+          const r = await this.armHere(index, { ...p, scriptId: sid, hash: undefined, start: placeAt(t, tp.body + by), end: placeAt(t, tp.end + by) }, doc);
+          (r.ok ? got : miss).push(p.label.replace(/（.*$/, '') + (r.ok ? '' : '（' + (r.error ?? '') + '）'));
+        }
+        if ((got.length || miss.length) && this.evalLogs++ < EVAL_LOGS) this.hooks.log(miss.length ? 'warn' : 'info', '记录加密调用：新 eval 出来的脚本 ' + sid + ' 里' + (got.length ? '下上了 ' + got.length + ' 个函数：' + got.join('、') : '') + (miss.length ? (got.length ? '；' : '') + '没下上 ' + miss.join('、') : ''));
+      }
+    }
+    await this.resumeIf(gen);
+  }
+
+  /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
+  private async armHere(index: number, p: CallRecordPoint, doc: number): Promise<{ ok: boolean; entry?: boolean; ret?: boolean; error?: string }> {
     // 脚本编号是给的时候（doc）那个网页的：换了网页再拿它问，问到的可能是新网页里另一份脚本。面板还不知道换了网页、照旧的编号加进来的，看地址、内容对不对得上
     const left = { ok: false, error: '下断点的时候网页换了，这个函数没有下上' }, off = { ok: false, error: '下断点的时候记录停止了' }, now = this.hooks.script?.(p.scriptId);
     if (!this.active) return off;
@@ -1694,7 +1830,21 @@ export class CallRecorder {
         return true;
       }
     }
-    const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    // 2026-12-18：记录自己设的「脚本开始执行前」的断点（见 evalSites）：在新 eval 出来的那一份里下好断点再继续
+    // 到时已经撤了的（见 EVAL_WAIT_MS）也只是继续（cdp-client 只把本插件设了插桩断点时的插桩暂停交过来）
+    if (params?.reason === 'instrumentation') {
+      this.queue(gen, () => this.onEvalEntry(params, gen));
+      return true;
+    }
+    let hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    const evalHit = hits.find((h) => this.ebps.has(h));
+    if (evalHit) {
+      hits = hits.filter((h) => !this.ebps.has(h));
+      this.queue(gen, () => this.onEvalSite(this.ebps.get(evalHit)!, !hits.length, gen));
+      if (!hits.length) return true;
+      // 同一处还有别的断点（记录的、用户的）：照常交给它们，由它们继续
+      params = { ...params, hitBreakpoints: hits };
+    }
     // 停在问「执行完没有」的小函数里（见 afterTask）。按地址下的，编号的结尾就是地址：断点的答复还没到、记录已经停了的也认得
     if (hits.some((h) => h === this.over?.id || h.endsWith(':' + OVER_URL))) {
       this.queue(gen, () => this.handleOver(gen));
@@ -3822,10 +3972,13 @@ export class CallRecorder {
     this.probe = null;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     // 先都算作撤掉了的（撤的过程中命中的直接继续），再一个个撤
-    const ids = [...[...this.bps].filter(([, b]) => !b.via).map(([id]) => id), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys(), ...[...this.sites.values(), ...(this.over ? [this.over] : [])].map((x) => x.id).filter(Boolean)];
+    this.dropInstr();
+    const ids = [...this.ebps.keys(), ...[...this.bps].filter(([, b]) => !b.via).map(([id]) => id), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys(), ...[...this.sites.values(), ...(this.over ? [this.over] : [])].map((x) => x.id).filter(Boolean)];
     for (const id of ids) this.retire(id);
     this.over = null;
     this.bps.clear();
+    this.ebps.clear();
+    this.evalSites.clear();
     this.once.clear();
     this.forgetLoops();
     this.late.clear();
@@ -3874,6 +4027,10 @@ export class CallRecorder {
     this.flush();
     if (reason.startsWith('page')) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
+      // 2026-12-18：eval 那一处是按编号下的，随旧文档没了；设着的「脚本开始执行前」的断点撤掉
+      this.ebps.clear();
+      this.evalSites.clear();
+      this.dropInstr();
       // 2026-12-15：按位置下的点随旧文档没了，不再占 POINTS_MAX 的名额。往上找过的调用者只留有地址的（新文档里换了脚本编号也认得出来，
       // 见 climbKey），次数只算它们。原来都留着：CLIMB_MAX 刷新一次就用完，之后不再往上找；有地址的在新文档里换了编号，又当成新的加一遍
       // （同一处已经有断点，设不上，白占一个）；新文档的脚本编号和旧的重复时，还会把别的函数认成找过的

@@ -59,7 +59,8 @@ let hooks: CaptureHooks = {};
 // 匿名脚本按内容区分「定时器那种」（隔一会儿又来）与「递归、死循环那种」（紧挨着反复来），前者按内容哈希设「这里不再暂停」
 /** 每个 tab 是否自动跳过（默认开；面板设置可关） */
 const skipDebuggerOff = new Set<number>();
-type ScriptMetaInfo = { hash?: string; url: string; startLine: number; startColumn: number };
+/** from（2026-12-18 match/1）：没有地址的脚本（eval、new Function 生成的）是在哪里生成的：scriptParsed 带的调用栈第一帧（要设了 setAsyncCallStackDepth） */
+type ScriptMetaInfo = { hash?: string; url: string; startLine: number; startColumn: number; from?: { scriptId: string; lineNumber: number; columnNumber: number } };
 /** 主页面：脚本编号 → 哈希、URL、起始行列（判断暂停位置、设「这里不再暂停」断点用）；页面重置、断开时清空 */
 const scriptMeta = new Map<number, Map<string, ScriptMetaInfo>>();
 /** 子目标（worker、iframe）的脚本：键是 tabId|sid */
@@ -69,7 +70,9 @@ const tk = (tabId: number, sid: string): string => tabId + '|' + sid;
 const recentTiny = new WeakMap<Map<string, ScriptMetaInfo>, RecentTiny>();
 function noteMeta(metas: Map<string, ScriptMetaInfo>, params: any): void {
   const id = String(params.scriptId);
-  metas.set(id, { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  const top = !params.url ? params.stackTrace?.callFrames?.[0] : undefined;
+  metas.set(id, { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0,
+    ...(top?.scriptId ? { from: { scriptId: String(top.scriptId), lineNumber: Number(top.lineNumber ?? 0), columnNumber: Number(top.columnNumber ?? 0) } } : {}) });
   if (!isTinyAnonymous(params)) return;
   let r = recentTiny.get(metas);
   if (!r) { r = new RecentTiny(); recentTiny.set(metas, r); }
@@ -80,6 +83,8 @@ function metaOf(tabId: number, sid: string, scriptId: string): ScriptMetaInfo | 
 }
 /** 主页面里一份脚本内容的哈希（调试器报脚本时给的）；没有的 undefined */
 export const scriptHash = (tabId: number, scriptId: string): string | undefined => metaOf(tabId, '', scriptId)?.hash;
+/** 主页面里一份没有地址的脚本是在哪里生成的（eval 的那一处）；不知道的 undefined */
+export const scriptFrom = (tabId: number, scriptId: string): ScriptMetaInfo['from'] => metaOf(tabId, '', scriptId)?.from;
 /** 已设的「这里不再暂停」断点：key → 断点编号与所在会话 */
 const mutedDebugger = new Map<number, Map<string, { id: string; sid: string }>>();
 /** 匿名脚本按内容：上次停下的时刻、是否紧挨着反复停过（递归、死循环：不设「不再暂停」）、设过的「不再暂停」、设了以后新建的时刻 */
@@ -484,6 +489,8 @@ export function setHooks(h: CaptureHooks): void {
 const resetAwaitingDocument = new Set<number>();
 /** 记录加密调用加在新文档最前面的那句 debugger 所在的脚本（按标签页） */
 const firstStmtScripts = new Map<number, Set<string>>();
+/** 主页面会话上本插件自己设着的插桩断点（Debugger.setInstrumentationBreakpoint 给的编号，见 sendCommand） */
+const ownInstr = new Map<number, Set<string>>();
 
 function pageResetEvent(tabId: number): void {
   if (resetAwaitingDocument.has(tabId)) return;
@@ -507,8 +514,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     markPaused(tabId, '', params);
     heldOpen(tabId);
     pauseOurs.set(tabId, (Array.isArray((params as any)?.hitBreakpoints) && (params as any).hitBreakpoints.length > 0) || (params as any)?.reason === 'step');
-    // 插桩暂停（本插件不设插桩断点，是 DevTools 等其他客户端设的，例如为 source map 布断点）：不是用户的断点，不交给面板，由设它的客户端恢复
-    if ((params as any)?.reason === 'instrumentation') return;
+    // 插桩暂停：不是用户的断点，不交给面板。DevTools 等其他客户端设的（例如为 source map 布断点）由设它的客户端恢复。
+    // 2026-12-18：记录加密调用跟进每次重新 eval 的脚本时自己也设（call-recorder.ts 的 evalSites）：这时交给记录器，它不要的也放行，不然页面一直停着
+    if ((params as any)?.reason === 'instrumentation') {
+      if (ownInstr.get(tabId)?.size) { const p = params as any; p.obInstrumentation = true; if (!hooks.onPaused?.(tabId, p)) void sendQuiet(tabId, 'Debugger.resume', p.obStop).catch(() => undefined); }
+      return;
+    }
     // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
     const p = params as any;
     // 记录加密调用自己加在新文档最前面的那句 debugger（call-recorder.ts）：不是页面的，不按反调试处理。
@@ -637,6 +648,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   attachedTabs.delete(tabId);
   rounds.forget(tabId);
   firstStmtScripts.delete(tabId);
+  ownInstr.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, '调试器已断开: ' + reason);
@@ -782,10 +794,20 @@ export async function sendCommand(
       if (lastError) {
         reject(new Error(lastError.message));
       } else {
+        if (!sessionId) noteInstr(tabId, method, params, result);
         resolve(result);
       }
     });
   });
+}
+
+/** 记下主页面会话上本插件设了、撤了哪些插桩断点（插桩暂停交不交给记录器，见 Debugger.paused） */
+function noteInstr(tabId: number, method: string, params: Record<string, any> | undefined, result: any): void {
+  if (method === 'Debugger.setInstrumentationBreakpoint' && result?.breakpointId) {
+    const set = ownInstr.get(tabId) ?? new Set<string>();
+    set.add(String(result.breakpointId));
+    ownInstr.set(tabId, set);
+  } else if (method === 'Debugger.removeBreakpoint') ownInstr.get(tabId)?.delete(String(params?.breakpointId ?? ''));
 }
 
 /**

@@ -47,6 +47,7 @@ import { rsaPublicPem } from '../../core/rsa-key.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
+import { readsTarget, type HashCallSite } from '../../core/hash-place.js';
 import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
@@ -5739,6 +5740,8 @@ function expandOnPath(): void {
   }
 }
 /** 找出要记录的函数（认出的加密函数，加上最近看的那个字段的写入位置所在的函数），让后台在它们的入口和返回处开始记录 */
+/** 记录时最多加几份不在脚本列表里、eval 出来的脚本（见 startCallRecording） */
+const EVAL_PLAN_MAX = 3;
 async function startCallRecording(): Promise<void> {
   if (callRec.starting || callRec.active) return;
   if (rtStatus !== 'connected' || !rtPort) { callRec.note = '要先点「连接」'; updateCallRecBar(); return; }
@@ -5781,6 +5784,9 @@ async function startCallRecording(): Promise<void> {
     const points: Planned[] = [];
     let withEntries = 0;
     const list = scripts.filter((sc) => !!runtimeOf(sc) && !!scanWants(sc));
+    // 2026-12-18 用户（猿人学 match/1）：「记录加密调用必须能命中 eval 生成的自定义 MD5」。页面每次请求都重新 eval 一份（不在脚本列表里），
+    // 只差几个字面量的按一份算，取最新的那份里的加密函数；后台停在 eval 那一处，跟进以后每次新 eval 出来的（call-recorder.ts 的 evalSites）
+    for (const sc of unlistedScripts(true).filter((x) => !x.url && !!runtimeOf(x) && !!scanWants(x)?.entries).slice(0, EVAL_PLAN_MAX)) list.push(sc);
     const scans = new Map<Script, RecordScan>();
     const todo = list.filter((sc) => { const hit = scanBy.get(scanWants(sc)!.key); if (hit) scans.set(sc, hit); return !hit; }).sort((a, b) => b.source.length - a.source.length);
     if (todo.length) {
@@ -9604,6 +9610,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq) return;
   const verdictPending = settledEarly ? null : provLine('info', '正在核对「' + f.path + '」的加密方式…');
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
+  // 2026-12-18（match/1）：加密方式已经按规则定了的，真正算摘要的那一处也写在加密方式后面、写入位置上面（见 hashPlaceLines）。值是页面、脚本里写死的不写
+  const hashSlot = settledEarly && !origin.settled && !recorded?.located ? document.createElement('div') : null;
+  if (hashSlot) { hashSlot.hidden = true; lines.splice(verdictAt, 0, hashSlot); }
   const found: FoundWriter[] = [];
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
@@ -9684,6 +9693,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
       : x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role]!;
+    // 2026-12-18 用户（match/1 的 m）：分清拼接的位置和写进请求的位置（发请求前就执行完的、调用栈上的都写；只是同名的写入不写）
+    if (x.w.value && x.w.role !== 'elsewhere' && x.w.role !== 'after-call') tag.textContent += x.w.value === 'join' ? ' · 拼接位置' : ' · 写入请求位置';
     if (x.rec === 'line' && x.w.role !== 'last' && x.w.role !== 'on-stack') {
       // 记录到的那次加密调用（返回值就是这个值）的调用栈经过这一行：这次的值就是这里写进去的，不再说「未确认」
       row.className = 'req-writer role-last';
@@ -9730,10 +9741,22 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   out.replaceChildren(...lines);
   // 2026-12-16（match/12）：加密方式是按规则写的：写它的代码找到了，Base64 是不是浏览器自带的 btoa 做的再看一遍
   if (ruleShown) await ruleStepsByCode(ruleShown, r, f, found, prepared, () => seq === provSeq);
+  if (hashSlot && seq === provSeq) {
+    const hp = await hashPlaceLines(r, f, found, prepared, () => seq === provSeq);
+    if (seq !== provSeq) return;
+    if (hp?.length) hashSlot.replaceWith(...hp);
+  }
   // 写入位置已经显示出来；加密方式核对完再填到值的下面
   if (!verdictPending) return;
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm, found);
   if (seq !== provSeq || !verdict) return;
+  // 2026-12-18 用户（match/1 的 m）：真正算摘要的那一处（eval 出来的 window.f = hex_md5(…)）也标出来，接在加密方式后面、写入位置上面。
+  // 记录到的调用已经在调用栈里标出加密位置的（绿色那一行）不再写
+  if (!recorded?.located) {
+    const hp = await hashPlaceLines(r, f, found, prepared, () => seq === provSeq);
+    if (seq !== provSeq || !hp) return;
+    verdict.push(...hp);
+  }
   // 2026-12-16 用户（写在截图的值旁边）：「如果不变而且分析不出来是什么加密就变成绿色」：三次都没变过、加密方式没定下来的，值是绿色的。
   // 2026-12-17 用户（app-guestid，5 个请求都是这个值，圈出「加密方式：不确定」）：「不变的话就不用说加密方式不确定」：
   // 这一行、和下面怎么做才能确定的几行（开始记录、再发一次）都不显示
@@ -9747,6 +9770,94 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   // 长度不同是输入长短不同，不是有几条写入路径（独立复核 #6：只看「全都对上」会把没搜到的值也算进去）
   const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
   if (lenWarn && ex && vals.every((x) => ex.has(x.trim()))) { lenWarn.remove(); lines.splice(lines.indexOf(lenWarn), 1); }
+}
+
+/** 摘要算法的十六进制输出有几个字符 */
+const DIGEST_HEX_LEN: Record<string, number> = { MD5: 32, 'SHA-1': 40, 'RIPEMD-160': 40, 'SHA-224': 56, 'SHA-256': 64, SM3: 64, 'SHA-512': 128 };
+/**
+ * 2026-12-18 用户（猿人学 match/1：「插件不但要标出 request() 里 obj.m = ... 的拼接位置，还要沿 window.match1 追到 oo0O0 eval 出来的自定义 MD5 hex_md5/core_md5，
+ * 把它标成真正的哈希/加密位置」）。这个值里有摘要的十六进制输出（MD5 的 32 个字符……），脚本里有含这种摘要常量的函数：
+ * 从那个函数按调用关系往外，找到页面把消息交给摘要库的那一处（core/hash-place.ts），写成「哈希计算位置」：调用的那一行、含常量的函数，都能点。
+ * 结果写进全局名字（window.f）、拼这个字段的函数里读了它的，写明是它拼进去的。改过常量的摘要找不到那一处时写「未定位」；标准的找不到不写（CryptoJS 这类库按调用关系找不到）
+ */
+async function hashPlaceLines(r: NetworkRequestInfo, f: WireField, found: FoundWriter[], prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], alive: () => boolean): Promise<HTMLElement[] | null> {
+  const runs = new Set((f.value.match(/[0-9a-f]{32,}|[0-9A-F]{32,}/g) ?? []).map((x) => x.length));
+  if (![...runs].some((n) => Object.values(DIGEST_HEX_LEN).includes(n))) return [];
+  // 和加密方式核对时看的同一批：写入位置所在的脚本，原文里有摘要常量的脚本（只差几个字面量的 eval 出来的只看最新的一份）
+  // 不在列表里的（最新的在前）排在列表前面：每次请求重新 eval 一份的，列表里可能已经有旧的一份，只差几个字面量的只写最新的那一份
+  const pool = [...prepared.map((p) => p.sc), ...(rtStatus === 'connected' ? unlistedScripts(true) : []), ...scripts];
+  // 只差几个字面量的几份里留脚本编号最大的（最新 eval 的）
+  const idOf = (sc: Script): number => Number(sc.scriptId ?? liveScriptId(sc) ?? 0) || 0;
+  const newest = new Map<string, Script>();
+  const lit = (src: string): string => src.replace(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g, '""').replace(/\d+/g, '0');
+  const libs = pool.filter((sc, i) => pool.indexOf(sc) === i && sc.source.length <= 3_000_000 && DIGEST_MARK.test(sc.source))
+    .filter((sc, _i, all) => { if (sc.url) return true; const k = lit(sc.source); if (!newest.has(k)) for (const x of all) if (!x.url && lit(x.source) === k && (!newest.has(k) || idOf(x) > idOf(newest.get(k)!))) newest.set(k, x); return newest.get(k) === sc; })
+    .map((sc) => ({ sc, odd: DIGEST_PAIRS.some(([a, b]) => a.test(sc.source) !== b.test(sc.source)) }))
+    .sort((a, b) => Number(b.odd) - Number(a.odd)).slice(0, 8).map((x) => x.sc);
+  const hits: { sc: Script; fd: CryptoFinding; sites: HashCallSite[] }[] = [];
+  for (const sc of libs) {
+    const cr = await cryptoOf(sc, false, sc.source);
+    if (!alive()) return null;
+    const fds = (cr?.findings ?? []).filter((x) => x.fn && x.status !== 'partial' && runs.has(DIGEST_HEX_LEN[x.algo] ?? -1));
+    // 同一个函数既有标准的一组又有改过的一组（match/1 的 core_md5）：按改过的算
+    const byFn = new Map<number, CryptoFinding>();
+    for (const x of fds) { const had = byFn.get(x.fn!.start); if (!had || (had.status !== 'modified' && x.status === 'modified')) byFn.set(x.fn!.start, x); }
+    for (const fd of byFn.values()) {
+      const sites = await localTry<HashCallSite[]>({ job: 'hash-calls', code: sc.source, offset: fd.fn!.body ?? fd.fn!.start + 1 }, 'field', '哈希计算位置：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (!alive()) return null;
+      hits.push({ sc, fd, sites: sites ?? [] });
+    }
+  }
+  const located = hits.filter((h) => h.sites.length);
+  // 记录加密调用记到了这次请求之前、返回值就是值里这一段摘要的调用（每次重新 eval 的那一份里的也记得到，见 call-recorder.ts 的 evalSites）：连调用栈一起写
+  const lens = Object.values(DIGEST_HEX_LEN);
+  const rec = cryptoCalls.filter((c) => c.time <= r.time + 300 && typeof c.ret?.s === 'string' && lens.includes(c.ret.s.length) && runs.has(c.ret.s.length) && f.value.includes(c.ret.s))
+    .sort((a, b) => Number(a.kind === 'core') - Number(b.kind === 'core') || b.time - a.time)[0];
+  const recLines = (): HTMLElement[] => {
+    if (!rec) return [];
+    const name = rec.frames[0]?.functionName || rec.label.replace(/（.*$/, '');
+    const arg = rec.args.find((a) => a.frame === 0 && typeof a.s === 'string')?.s;
+    const call = name + '(' + (arg === undefined ? '…' : JSON.stringify(arg.length > 40 ? arg.slice(0, 40) + '…' : arg)) + ')';
+    return [provLine('ok', '记录到的调用：' + call + ' 返回的 ' + rec.ret!.s!.length + ' 个字符就是值里的这一段'),
+      ...rec.frames.slice(0, 5).map((fr, i) => callFrameRow(fr, i === 0 ? '这里算的摘要' : '再往上 #' + i, i === 0))];
+  };
+  if (!located.length) return rec ? [provHead('info', '哈希计算位置', ''), ...recLines()] : hits.some((h) => h.fd.status === 'modified') ? [provHead('warn', '真正哈希位置未定位', '')] : [];
+  // 改过常量的排前面；最多写 2 个摘要函数
+  located.sort((a, b) => Number(b.fd.status === 'modified') - Number(a.fd.status === 'modified'));
+  const out: HTMLElement[] = [provHead('info', '哈希计算位置', '')];
+  const row = (tagText: string, sc: Script, at: number, line: number, where: string, code: string): HTMLElement => {
+    const el = document.createElement('div');
+    el.className = 'req-writer role-last';
+    const tag = document.createElement('span');
+    tag.className = 'req-tag';
+    tag.textContent = tagText;
+    const loc = document.createElement('span');
+    loc.className = 'req-loc';
+    const col = at - (lineStartsOfScript(sc)[line - 1] ?? 0);
+    loc.textContent = scriptLabel(sc) + ' 第 ' + pageLine(sc, line) + ' 行' + (col >= 200 ? '第 ' + (col + 1) + ' 列' : '') + ' · ' + where;
+    const c = document.createElement('code');
+    c.className = 'req-writer-code';
+    c.textContent = code;
+    el.append(tag, loc, c);
+    el.title = '在源代码里定位这一行';
+    const spot = codeSpot(sc, sc.source, at, false);
+    el.addEventListener('click', spot.jump);
+    return el;
+  };
+  for (const h of located.slice(0, 2)) {
+    const algo = h.fd.status === 'modified' ? '改过常量的 ' + h.fd.algo : h.fd.algo;
+    for (const s of h.sites) {
+      // 结果写进的地方（window.f）在拼这个字段的函数里读到了
+      const user = s.target ? found.find((x) => { const p = prepared.find((q) => q.sc === x.sc); return !!p && !!x.w.fn && readsTarget(p.code.slice(x.w.fn.start, x.w.fn.end), s.target!); }) : undefined;
+      const tagText = '这里调用 ' + s.callee + '（' + algo + '）' + (s.target ? '，结果放进 ' + s.target : '') + (user ? '，' + (user.w.fn?.name || '(匿名函数)') + ' 拼「' + f.field + '」时用到它' : '');
+      out.push(row(tagText, h.sc, s.start, s.line, s.fn ?? '顶层', s.text));
+    }
+    const fn = h.fd.fn!;
+    const head = h.sc.source.slice(fn.start, Math.min(fn.end, fn.start + 120)).replace(/\s+/g, ' ');
+    out.push(row(h.fd.status === 'modified' ? '改过的常量在这个函数里（' + h.fd.modified.length + ' 个和标准不同）' : '含 ' + h.fd.algo + ' 常量的函数', h.sc, fn.start, h.sc.source.slice(0, fn.start).split('\n').length, fn.name || '(匿名函数)', head + (fn.end - fn.start > 120 ? '…' : '')));
+  }
+  out.push(...recLines());
+  return out;
 }
 
 /**
@@ -14658,7 +14769,7 @@ manualPanel = initManualPanel({
   // 2026-12-06：每个 Cookie 名字是哪些返回用 Set-Cookie 设的（cookieSetBy 的全部内容，给核对脚本看）
   setCookieNames: () => Object.fromEntries([...cookieSetters.keys()].map((k) => [k, cookieSetBy(k)])),
   // 列表现在列哪些类型（设置里勾的），每个请求算哪一类
-  requestTypes: () => ({ shown: [...reqTypes], cats: requests.map((r) => ({ url: r.url.slice(0, 160), type: r.type, cat: reqCatOf(r), initiator: r.initiatorType ?? '' })) }),
+  requestTypes: () => ({ shown: [...reqTypes], cats: requests.map((r) => ({ url: r.url.slice(0, 160), type: r.type, cat: reqCatOf(r), initiator: r.initiatorType ?? '', ...(r.held ? { held: r.held } : {}), ...(r.stops?.length ? { stops: r.stops } : {}) })) }),
   // 记录加密调用：状态与每次调用的概况（只含函数、时间、读用了多久、各有几个值，不含值本身）
   /** 核对用：最新一条地址里有 pat 的请求、它的参数 name，和每次停在 open / fetch 上时各帧的字符串对不对得上（只有是非和长度，没有值） */
   nativeProbe: (pat: string, name: string) => {

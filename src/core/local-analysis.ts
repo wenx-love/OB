@@ -13,6 +13,7 @@ import { digestCalls, type DigestCall } from './digest-inputs.js';
 import { DIGESTS, type DigestName } from './algo-kit.js';
 import { decryptSites, withText, nearRanges, secretLiterals, numberLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
+import { hashCallSites } from './hash-place.js';
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
@@ -53,6 +54,8 @@ export type LocalJob =
   | { job: 'fn-ranges'; code: string; ranges: { start: number; end: number }[] }
   /** 从一个位置按调用关系往外找（offset），或从引入这些导出的地方接着找（imports：别的脚本，用完不留语法树） */
   | { job: 'call-chain'; code: string; offset?: number; imports?: ChainImport[] }
+  /** 2026-12-18（match/1）：从含摘要常量的函数往外，页面调用摘要库的那一处（hash-place.ts） */
+  | { job: 'hash-calls'; code: string; offset: number }
   /** 记录到的模幂调用里，哪一次的返回值就是这个值（本地用大整数重算核对），底数按填充拆开 */
   | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number; texts?: string[] }
   /** 这个值是 RSA 密文：用记录到的模幂调用（私钥运算，可以是 CRT 的两次）在本地重算解开 */
@@ -353,6 +356,8 @@ function runJob(j: LocalJob): LocalResult {
       return moduleAt(astOf(j.code) as any, j.offsets);
     case 'call-chain':
       return j.offset !== undefined ? callerChain(astOf(j.code) as any, j.code, { offset: j.offset }) : callerChain(astOnce(j.code) as any, j.code, { imports: j.imports ?? [] });
+    case 'hash-calls':
+      return hashCallSites(astOf(j.code) as any, j.code, j.offset);
     case 'fn-ranges': {
       const ast = astOf(j.code);
       return j.ranges.map((r) => fnRangeAt(ast as any, r.start, r.end));

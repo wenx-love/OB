@@ -113,7 +113,8 @@ function getOrCreateRecorder(tabId: number): CallRecorder {
       wasm: () => wasmExportsOf(tabId),
       script: (scriptId) => {
         const x = scriptCollectors.get(tabId)?.getScript(scriptId);
-        return x ? { source: x.source || null, startLine: x.startLine, startColumn: x.startColumn, hash: cdp.scriptHash(tabId, scriptId), url: x.url } : null;
+        const from = cdp.scriptFrom(tabId, scriptId);
+        return x ? { source: x.source || null, startLine: x.startLine, startColumn: x.startColumn, hash: cdp.scriptHash(tabId, scriptId), url: x.url, ...(from ? { from } : {}) } : null;
       },
       scriptsAt: (url) => (scriptCollectors.get(tabId)?.getAllScripts() ?? []).filter((x) => x.url === url).map((x) => x.scriptId),
     });
