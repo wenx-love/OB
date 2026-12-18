@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, t as resultExpression, u as readerExpression, C as CallFinisher, v as exportedFunctions, x as wasmBytesKey } from "./chunks/wasm-code-BEaI3Uc_.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, C as CallFinisher, x as exportedFunctions, y as wasmBytesKey } from "./chunks/wasm-code-BIkfcydz.js";
 import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
@@ -5899,8 +5899,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ""), type: String(p.type || ""), documentURL: String(p.documentURL || "") });
     rounds.request(tabId, p);
     const req = networkRequestOf(p);
-    const held = req ? heldBefore(heldSpans.get(tabId) ?? [], Date.now()) : 0;
+    const now = Date.now(), spans = heldSpans.get(tabId) ?? [];
+    const held = req ? heldBefore(spans, now) : 0;
     if (req && held > 0) req.held = held;
+    const stops = req && spans.length ? stopsBefore(spans, now) : [];
+    if (req && stops.length) req.stops = stops;
     if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
   } else if (method === "Debugger.scriptParsed") {
     if (params?.url === FIRST_STATEMENT_URL) {

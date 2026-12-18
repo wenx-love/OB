@@ -265,6 +265,19 @@ function heldBefore(spans, t, run = HELD_RUN_MS) {
   }
   return held;
 }
+const STOPS_BACK_MS = 2e4;
+const STOPS_MAX = 2e3;
+function stopsBefore(spans, t, back = STOPS_BACK_MS, max = STOPS_MAX) {
+  const rev = [];
+  for (let k = spans.length - 2; k >= 0 && rev.length < max * 2; k -= 2) {
+    const a = spans[k];
+    if (!(a < t)) continue;
+    const b = Math.min(spans[k + 1], t);
+    if (b <= t - back) break;
+    rev.push(b - t, Math.max(a, t - back) - t);
+  }
+  return rev.reverse();
+}
 function heldPulled(d, held) {
   if (!d.length) return [];
   const lo = Math.min(...d);
@@ -2080,35 +2093,36 @@ function uses64(e) {
   return false;
 }
 export {
-  wasmCallGraph as $,
-  dispatchExpression as A,
-  rangeCondition as B,
+  functionJs as $,
+  callersOf as A,
+  dispatchExpression as B,
   CallFinisher as C,
-  heldPulled as D,
+  rangeCondition as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  reachedImports as G,
-  rmScriptSrcs as H,
-  htmlTags as I,
-  pickSamples as J,
-  notWhole as K,
-  defaultPath as L,
-  setCookieAttrs as M,
-  isDeletion as N,
-  expiryText as O,
-  msTimestampParam as P,
-  valueLifecycle as Q,
-  sharedBlock as R,
+  heldPulled as G,
+  reachedImports as H,
+  rmScriptSrcs as I,
+  htmlTags as J,
+  pickSamples as K,
+  notWhole as L,
+  defaultPath as M,
+  setCookieAttrs as N,
+  isDeletion as O,
+  expiryText as P,
+  msTimestampParam as Q,
+  valueLifecycle as R,
   SAMPLE_MAX as S,
-  dataHasText as T,
-  neverChanged as U,
-  utf8Text as V,
+  sharedBlock as T,
+  dataHasText as U,
+  neverChanged as V,
   WasmLeftovers as W,
-  functionExpr as X,
-  evalExpr as Y,
-  exprText as Z,
-  functionJs as _,
+  utf8Text as X,
+  functionExpr as Y,
+  evalExpr as Z,
+  exprText as _,
   WASM_RUNTIME as a,
+  wasmCallGraph as a0,
   wasmFrameUrl as b,
   wasmModuleName as c,
   wasmPauseAt as d,
@@ -2124,14 +2138,14 @@ export {
   noHits as n,
   observedRequest as o,
   parseSetCookie as p,
-  setCookieExpiry as q,
+  stopsBefore as q,
   riverPage as r,
   sameLong as s,
-  resultExpression as t,
-  readerExpression as u,
-  exportedFunctions as v,
+  setCookieExpiry as t,
+  resultExpression as u,
+  readerExpression as v,
   wasmBreakpoints as w,
-  wasmBytesKey as x,
-  msTimestampNear as y,
-  callersOf as z
+  exportedFunctions as x,
+  wasmBytesKey as y,
+  msTimestampNear as z
 };
