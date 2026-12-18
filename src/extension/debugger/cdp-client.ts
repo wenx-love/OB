@@ -7,7 +7,7 @@ import { FIRST_STATEMENT_URL, OVER_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { isTinyAnonymous, tinyKey, RecentTiny, FloodMeter } from './tiny-scripts.js';
 import { setCookieExpiry } from '../../core/value-history.js';
-import { heldBefore } from '../../core/held-time.js';
+import { heldBefore, stopsBefore } from '../../core/held-time.js';
 import { createRoundCapture } from './round-capture.js';
 import type {
   DebuggerConnectionStatus,
@@ -599,8 +599,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     rounds.request(tabId, p);
     const req = networkRequestOf(p);
     // 2026-12-18：这之前页面停着多久（见 heldSpans）。从收到这个事件的时间往回数：这个请求发出以前的停顿，暂停、继续的事件都先到了
-    const held = req ? heldBefore(heldSpans.get(tabId) ?? [], Date.now()) : 0;
+    const now = Date.now(), spans = heldSpans.get(tabId) ?? [];
+    const held = req ? heldBefore(spans, now) : 0;
     if (req && held > 0) req.held = held;
+    // 停顿段本身也带上（相对发出时刻）：认时间那一步按候选的读钟时刻算整段，或者看出多出来的时间是不是停顿
+    const stops = req && spans.length ? stopsBefore(spans, now) : [];
+    if (req && stops.length) req.stops = stops;
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
     // 记录加密调用自己加的那句 debugger：记下编号，不当成页面的脚本

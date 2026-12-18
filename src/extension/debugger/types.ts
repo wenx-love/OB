@@ -96,6 +96,8 @@ export interface NetworkRequestInfo {
    * （记录加密调用的断点、用户的断点、被跳过的 debugger、单步，谁停的都算；core/held-time.ts）。认时间那一步先从差里去掉它。没停过的没有这一项
    */
   held?: number;
+  /** 2026-12-18（8e 实测 match/1）：发这个请求以前 20 秒里页面停着的各段，相对发出时刻的毫秒（负数），按先后平铺成 [起, 止, …]，最多 2000 段（core/held-time.ts stopsBefore）。没停过的没有这一项 */
+  stops?: number[];
   frames: RequestFrame[];
   /** 2026-12-02 路线第 2 项：页面脚本设的请求头（Cookie 等浏览器加的不在这里） */
   headers?: { name: string; value: string }[];

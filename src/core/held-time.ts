@@ -30,6 +30,29 @@ export function heldBefore(spans: readonly number[], t: number, run: number = HE
   return held;
 }
 
+/** 请求上带多久以内的停顿段（毫秒）：开着记录时，8e 在 match/1 上量到读钟到发出最长 11 秒（用电池） */
+export const STOPS_BACK_MS = 20_000;
+/** 请求上最多带几段停顿（多了留最近的） */
+export const STOPS_MAX = 2000;
+
+/**
+ * 2026-12-18（8e 实测 match/1）：往回只数页面自己跑的 3 秒，算出的 held 只有多出来的时间的一小部分（548 毫秒对 2～3 秒、1.1 秒对 7 秒）。
+ * 要分清是 3 秒的窗口漏了更早的停顿，还是记录时页面没停也变慢了，先把停顿段本身带在请求上：
+ * 发请求那一刻（t）以前 back 毫秒里页面停着的各段，换成相对 t 的毫秒（负数），按先后平铺成 [起, 止, 起, 止, …]。
+ * 跨过窗口开头的从开头算起，跨过 t 的止于 0；最多 max 段，多了留最近的。spans 同 heldBefore
+ */
+export function stopsBefore(spans: readonly number[], t: number, back: number = STOPS_BACK_MS, max: number = STOPS_MAX): number[] {
+  const rev: number[] = [];
+  for (let k = spans.length - 2; k >= 0 && rev.length < max * 2; k -= 2) {
+    const a = spans[k];
+    if (!(a < t)) continue;
+    const b = Math.min(spans[k + 1], t);
+    if (b <= t - back) break;
+    rev.push(b - t, Math.max(a, t - back) - t);
+  }
+  return rev.reverse();
+}
+
 /**
  * 各请求「发请求的时间 − 值里的时间」（d，毫秒）去掉页面停着的那部分。停着只会让 d 变大，真实的 d 在 [d − held, d] 里。
  * 各个往最小的那个 d 靠，最多靠 held：这是各次差得最少的一组，最大的减最小的正好是 max(d − held) − min(d)。
