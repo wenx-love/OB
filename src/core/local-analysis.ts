@@ -21,6 +21,7 @@ import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type ExportValues, type PageFunctionRef } from './function-export.js';
 import { shapeCandidates, type ShapeCandidate } from './shape-candidates.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, valueFlow, ownNames, type ValueFlow, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
+import { passAt, type PassKind } from './call-pass.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
@@ -102,6 +103,8 @@ export type LocalJob =
   | { job: 'own-names'; code: string; offset: number; mode: 'loc' | 'in' }
   /** 这些位置各自所在的函数的参数名 */
   | { job: 'fn-params'; code: string; offsets: number[] }
+  /** 2026-12-18 观鸟记录：一帧调用里面那个函数的那一行，交过去的第 index 个实参是什么（call-pass.ts） */
+  | { job: 'call-pass'; code: string; items: { at: number; index: number }[] }
   /** 2026-12-16 「复现代码」：断点时的这次调用是不是标准的加密、解密（cipher-call.ts）。pieces、values：切出的代码、页面里读到的值，写死在里面的也当密钥、IV 试 */
   | { job: 'cipher-call'; args: unknown[]; got: PageResult | null; pieces?: string[]; values?: ExportValues; maxMs: number }
   /** 2026-12-06 spa14：at 处的调用的这几个实参各写进了请求的哪个字段（值和几个字段都相同时分是哪个；arg-fields.ts） */
@@ -206,7 +209,7 @@ const rsaOpened = (r: RsaCallDecrypt | null, texts: string[]): RsaOpened | null 
 };
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = RecordScan | KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaOpened | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
+export type LocalResult = RecordScan | KeyUses | CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaOpened | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | PassKind[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -419,6 +422,8 @@ function runJob(j: LocalJob): LocalResult {
       return matchCipherCall({ args: j.args, got: j.got, maxMs: j.maxMs, ...(j.pieces ? { fixed: fixedSources(j.pieces, j.values ?? {}), hint: j.pieces.join('\n') } : {}) });
     case 'fn-params':
       return paramsAt(astOf(j.code) as any, j.offsets);
+    case 'call-pass':
+      return passAt(astOf(j.code) as any, j.items);
     case 'arg-fields':
       return argFields(astOf(j.code) as any, j.code, j.at, j.args, j.argc);
     case 'explain-text':

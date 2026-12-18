@@ -7258,6 +7258,62 @@ function outermostHolder(c: CallRecordRow, a: CallValue): { frame: number; names
   if (k + 1 >= read && k + 1 < c.frames.length) return null;
   return { frame: k, names: c.args.filter((x) => x.frame === k && same(x)).map((x) => x.name.split('.')[0]) };
 }
+/**
+ * 2026-12-18 用户（观鸟记录 birdreport 的 sign：加密位置标到了 jQuery 的 ajax 上，调用 MD5 的是下面一行网站自己的 beforeSend）：
+ * outermostHolder 读到的几帧都拿着这个值、再往外的没读（按写法挑出的函数只读两帧，往上找到的函数只读自己那一帧）时，接着往外认：
+ *  - 同一条调用栈上别的记录读到的帧照着用：c 在它执行期间发生、它的调用栈是 c 的外面几帧的（往上找到的函数），或者它在 c 执行期间发生、调用栈经过 c 的
+ *  - 没人读的帧夹在两个拿着这个值的帧中间：是一层层传下来的
+ *  - 再往外谁都没读的那一帧：看它调用里面那个函数的那一行交过去的是什么（call-pass.ts）：没改过的自己的参数，接着往外；函数里的变量，是在这个函数里给出的；现拼的式子，是在这一行给出的
+ * 返回同 outermostHolder；看不出来的 null（照旧按库的边界标）；用户已经点了别的字段 undefined
+ */
+async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, word: string, alive: () => boolean): Promise<{ frame: number; names: string[] } | null | undefined> {
+  const same = (x: CallValue): boolean => (a.s !== undefined ? x.s === a.s : x.h !== undefined && x.h === a.h);
+  const read = c.read ?? 1;
+  /** 每一帧读到的值：c 自己读的、同一条调用栈上别的记录读的；谁都没读的帧没有 */
+  const seen = new Map<number, CallValue[]>();
+  for (let j = 0; j < Math.min(read, c.frames.length); j++) seen.set(j, c.args.filter((x) => x.frame === j));
+  for (const o of cryptoCalls) {
+    if (o === c || !o.frames.length) continue;
+    // o 的第 j 帧是 c 的第 j + shift 帧
+    let shift: number | null = null;
+    if (nestedIn(c, o)) { const d = frameOfCall(c, o, 1); if (d > 0) shift = d; }
+    else if (nestedIn(o, c)) { const e = frameOfCall(o, c, 1); if (e > 0) shift = -e; }
+    if (shift === null) continue;
+    for (let j = Math.max(0, -shift); j < (o.read ?? 1) && j < o.frames.length; j++) {
+      const at = j + shift;
+      if (at < read || at >= c.frames.length) continue;
+      const l = seen.get(at) ?? [];
+      l.push(...o.args.filter((x) => x.frame === j).map((x) => ({ ...x, frame: at })));
+      seen.set(at, l);
+    }
+  }
+  const holds = (j: number): boolean | undefined => { const l = seen.get(j); return l ? l.some(same) : undefined; };
+  const namesAt = (j: number): string[] => (seen.get(j) ?? []).filter(same).map((x) => x.name.split('.')[0]);
+  let k = a.frame;
+  while (k + 1 < c.frames.length) {
+    const h = holds(k + 1);
+    if (h === true) { k++; continue; }
+    if (h === false) break;
+    let j = k + 2;
+    while (j < c.frames.length && holds(j) === undefined) j++;
+    if (j < c.frames.length && holds(j) === true) { k = j; continue; }
+    const atK = frameScriptOffset(c.frames[k]), atN = frameScriptOffset(c.frames[k + 1]);
+    if (!atK || !atN || atK.sc.source.length > 3_000_000 || atN.sc.source.length > 3_000_000) return null;
+    const ps = (await localTry<(string[] | null)[]>({ job: 'fn-params', code: atK.sc.source, offsets: [atK.offset] }, owner, word + '位置：看 ' + shortUrl(atK.sc.url) + ' 里函数的参数出错'))?.[0] ?? null;
+    if (!alive()) return undefined;
+    if (!ps) return null;
+    const index = namesAt(k).map((n) => ps.indexOf(n)).find((i) => i >= 0);
+    // 第 k 帧拿着它的是函数里的变量：在那个函数里给出的（调用的地方按「不是参数」标在第 k 帧）
+    if (index === undefined) break;
+    const pass = (await localTry<({ kind: 'param' | 'local'; name: string } | { kind: 'expr' } | null)[]>({ job: 'call-pass', code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + '位置：看 ' + shortUrl(atN.sc.url) + ' 里调用的实参出错'))?.[0] ?? null;
+    if (!alive()) return undefined;
+    if (!pass) return null;
+    if (pass.kind === 'param') { k++; seen.set(k, [{ ...a, name: pass.name, frame: k }]); continue; }
+    if (pass.kind === 'local') return { frame: k + 1, names: [pass.name] };
+    break;
+  }
+  return { frame: k, names: namesAt(k) };
+}
 /** o（c 执行时也在执行的一次记录）是 c 的调用栈里从 from 往外的哪一帧：那一帧的函数就是 o 的函数（同一个脚本、同一个名字），再往外的调用者都与 o 记到的相同 */
 function frameOfCall(c: CallRecordRow, o: CallRecordRow, from: number): number {
   const o0 = o.frames[0];
@@ -7315,7 +7371,12 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   for (const m of marks) {
     // 2026-12-16：返回时才读到的、它自己的变量：就是在这个函数里给出的，标准算法也是在它里面调用的。可能改过的参数定不了是哪里给出的
     if (m.value.local) { if (m.value.local === 'own' && !through) made.push({ what: m.what, verb: m.verb, frame: 0, inside: true }); continue; }
-    const h = outermostHolder(c, m.value);
+    let h = outermostHolder(c, m.value);
+    if (!h) {
+      const b = await holderBeyond(c, m.value, owner, word, alive);
+      if (b === undefined) return null;
+      h = b;
+    }
     if (!h) continue;
     let inside = false;
     if (h.frame >= 1) {
