@@ -7763,10 +7763,13 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
   const eBits = e.toString(2).length;
   // 指数和模差不多长：用的是私钥指数
   const priv = eBits > 64 || pad.kind === 'pkcs1-sig';
-  const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' + (pad.digest ? '（摘要是 ' + pad.digest + '）' : '') : '没有填充（明文的字节直接当整数）';
+  const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' + (pad.digest ? '（摘要是 ' + pad.digest + '）' : '') : '无填充';
+  // 2026-12-18 用户（lark 登录页的 password）：标题写成「RSA 公钥加密，无填充（1024 位，e=65537）」：位数、公钥指数跟在填充后面（私钥运算的指数不是公钥，只写位数）
+  const size = '（' + rsa.bits + ' 位' + (!priv && eBits <= 53 ? '，e=' + String(Number(e)) : '') + '）';
   out.push(pad.kind === 'unknown'
-    ? provHead('warn', '加密方式', 'RSA ' + (priv ? '私钥运算' : '公钥加密') + '，填充不确定')
-    : provHead('ok', '加密方式', 'RSA ' + (priv ? '私钥运算（签名）' : '公钥加密') + '，' + padText + (rsa.reversed ? '（不是标准的：明文是倒过来放进去的）' : pad.kind === 'none' ? '' : '（标准的）')));
+    ? provHead('warn', '加密方式', 'RSA ' + (priv ? '私钥运算' : '公钥加密') + '，填充不确定' + size)
+    : provHead('ok', '加密方式', 'RSA ' + (priv ? '私钥运算（签名）' : '公钥加密') + '，' + padText + size + (rsa.reversed ? '（不是标准的：明文是倒过来放进去的）' : pad.kind === 'none' ? '' : '（标准的）'),
+      pad.kind === 'none' ? { hint: '明文的字节直接当整数，没有补任何字节' } : {}));
   if (pad.kind === 'unknown') out.push(provEvidence('模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP'));
   out.push(provLine('info', '这个值 = 底数^e mod n，写成 ' + rsa.output));
   // 2026-12-07 用户：要加密的明文、模、指数放进一个框（和 AES 的密钥框一样）
@@ -10868,7 +10871,7 @@ function rsaKeyBox(rsa: RsaOpened, texts: [string, string][], plain: ParamRow): 
   else if (k?.pem) rows.push({ k: what, v: k.pem, m: rsa.bits + ' 位 · PEM（' + (k.kind === 'public' ? 'SPKI' : 'PKCS#8') + '），由页面解密时用的' + (rsa.crt ? '两个素数和指数' : '模和指数') + '写成', pre: true });
   else if (k) rows.push({ k: '模 n', v: k.n, m: rsa.bits + ' 位，十六进制' }, ...(k.exp ? [{ k: '私钥指数 d', v: k.exp, m: '十六进制' }] : []));
   rows.push('填充：' + (pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5（密钥前面补 00 02、' + pad.random + ' 个随机字节和一个 00，凑满 ' + size + ' 个字节）' : pad.kind === 'oaep' ? 'OAEP（' + pad.hash + '，标签为空）'
-    : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（密钥前面补 00 01、一串 FF 和一个 00，凑满 ' + size + ' 个字节）' : '没有填充'));
+    : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（密钥前面补 00 01、一串 FF 和一个 00，凑满 ' + size + ' 个字节）' : '无填充'));
   return paramBox(rows);
 }
 /**
@@ -10894,7 +10897,7 @@ async function keyLayerLines(e: { path: string; value: string }, key: RecordedKe
   const facts = encodingFacts(e.value);
   if (rsa && (rsa.hex === keyHex || (keyText !== undefined && rsa.text === keyText))) {
     const pad = rsa.padding;
-    const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' : '没有填充';
+    const padText = (pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' : '无填充') + '（' + rsa.bits + ' 位）';
     const shape = pad.kind === 'pkcs1-enc' ? '00 02 + ' + pad.random + ' 个非零的随机字节 + 00 + ' + rsa.hex.length / 2 + ' 个字节' : pad.kind === 'oaep' ? 'OAEP 的块（用 MGF1 解开掩码，标签的摘要对得上），里面是 ' + rsa.hex.length / 2 + ' 个字节' : '';
     const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c): c is CallRecordRow => !!c);
     const label = used[0]?.label ?? '模幂函数';
