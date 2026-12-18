@@ -20,6 +20,8 @@ export interface IrSample {
   body: { name: string; value: string }[];
   /** 发请求的时间（毫秒） */
   time: number;
+  /** 2026-12-18：发这个请求以前页面停着的毫秒数（NetworkRequestInfo.held，见 core/held-time.ts）；没停过的没有 */
+  held?: number;
   /** 线上这个字段的值（地址参数是解码后的） */
   value: string;
   /** 这个字段在地址里原样的写法（URL 编码过的）；不在地址里、拿不到时没有 */

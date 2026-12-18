@@ -21,6 +21,7 @@ import { variantsFromFindings } from './field-verdict.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
+import { heldPulled } from './held-time.js';
 
 /** 记到的一个中间值：key 是它是什么（例如「btoa 第 1 次的实参」），values 和样本一一对应（这次没记到的是 undefined） */
 export interface SearchAnchor { key: string; label: string; values: (string | undefined)[] }
@@ -314,13 +315,16 @@ function roundest(lo: number, hi: number, mean: number): number {
   }
   return Math.round(mean);
 }
-/** 各次不一样的一段数字当成时间：发请求的时间减去它，各次差不多（timeSkewLimit：毫秒的 2 秒、秒的 3 秒以内）才算 */
+/**
+ * 各次不一样的一段数字当成时间：发请求的时间减去它，各次差不多（timeSkewLimit：毫秒的 2 秒、秒的 3 秒以内）才算。
+ * 2026-12-18（8e，match/1）：发请求以前页面停着的那部分先去掉（core/held-time.ts heldPulled）：差得多少、平均差、减去的数都按去掉以后的算；没停过的和原来一样
+ */
 function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | null {
   if (!texts.every((t) => /^-?\d{6,16}$/.test(t) && String(Number(t)) === t)) return null;
   const nums = texts.map(Number);
   for (const unit of ['ms', 's'] as const) {
     const scale = unit === 's' ? 1000 : 1;
-    const d = nums.map((x, i) => c.samples[i].time - x * scale);
+    const d = heldPulled(nums.map((x, i) => c.samples[i].time - x * scale), c.samples.map((s) => s.held));
     const spread = Math.max(...d) - Math.min(...d);
     // 2026-12-14（DeepSeek 任务 G 的 N02）：和拿规则跑时（site-rules ruleRun 的 limit）用同一个数：这里认作时间的，规则那边也认
     if (spread > timeSkewLimit(unit, nums.every((x) => x % 1000 === 0))) continue;

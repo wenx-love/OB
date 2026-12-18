@@ -14,6 +14,7 @@
  */
 import { DIGESTS, SWAPPABLE, type ConstSwap, type DigestName } from './algo-kit.js';
 import { hasUnknown, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
+import { heldPulled } from './held-time.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
 const HISTORY_CAP = 5;
@@ -114,6 +115,7 @@ export const noteKey = (u: string): string => (OTHER_WAY.test(u) ? '\u0001还有
  * 搜索（pipeline-search solveTime）和拿规则跑（ruleRun 的 limit）用同一个数：搜索认作时间的，规则那边也认。
  * 2026-12-18 用户定「收紧」：原来毫秒的 5 秒、秒的 6 秒，现在 2 秒、3 秒（秒的多 1 秒是这一秒里的零头）。和 xor-envelope 里认时间戳的抖动同样是 2 秒；
  * 记录加密调用时断点会停住页面，算出时间和发出请求之间被拉长：真实网站上量到的单次停顿最长约 0.3 秒，一个请求中间只停几次，2 秒以内。
+ * 2026-12-18（8e，match/1）：上面这句在 match/1 上不成立，一个请求中间停了 1～2 秒。页面停着的时间先从各请求的差里去掉再比（core/held-time.ts），这个数不变。
  * whole：毫秒数只到整秒（末三位都是 000，match/1 的 Date.parse(new Date())），和秒的一样多 1 秒的零头
  */
 export const timeSkewLimit = (unit: 'ms' | 's', whole = false): number => (unit === 's' || whole ? 3000 : 2000);
@@ -394,7 +396,7 @@ function unHex(v: string, utf8: boolean): string | null {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
 }
 /** 有这次请求的输入（路径、参数）时给 timeOfValue：拼接的分隔符是空的，靠算出别的各段找时间那一段 */
-type TimeSample = { time: number; value: string; path?: string; query?: { name: string; value: string }[]; body?: { name: string; value: string }[] };
+type TimeSample = { time: number; held?: number; value: string; path?: string; query?: { name: string; value: string }[]; body?: { name: string; value: string }[] };
 const fullSample = (s: TimeSample | undefined): IrSample | null => (s && typeof s.path === 'string' && Array.isArray(s.query) && Array.isArray(s.body) ? s as IrSample : null);
 /** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 / 十六进制 → xor → concat 里的 time。拿不到时 null */
 const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -457,7 +459,7 @@ export interface RuleRun {
   root: IrNode;
   /** 各样本的时钟（解出的时间推回去的） */
   clocks: (number | undefined)[];
-  /** 这一页的运行时偏移（发请求的时间 − 减去的数 − 解出的时间，取第一个样本的）；管线里没有时间那一步时 null */
+  /** 这一页的运行时偏移（发请求的时间 − 减去的数 − 解出的时间，取第一个样本的；2026-12-18 起先去掉页面停着的那部分，见 heldPulled）；管线里没有时间那一步时 null */
   runtime: number | null;
   /** 各样本推出的偏移和它最多差多少毫秒（应该只有几毫秒到几百毫秒） */
   skew: number;
@@ -474,7 +476,12 @@ export function ruleRun(root: IrNode, samples: TimeSample[]): RuleRun {
   if (first < 0) return { root, clocks: samples.map(() => undefined), runtime: null, skew: 0, limit: timeSkewLimit('ms') };
   const node = tv[first]!.node;
   const scale = node.unit === 's' ? 1000 : 1;
-  const est = (i: number): number | null => (tv[i] ? samples[i].time - node.minus - tv[i]!.t * scale : null);
+  // 2026-12-18（8e，match/1）：去掉页面停着的那部分（core/held-time.ts heldPulled）：记录加密调用时断点停住页面，请求晚发了；没停过的和原来一样
+  const raw = samples.map((s, i) => (tv[i] ? s.time - node.minus - tv[i]!.t * scale : null));
+  const got = raw.flatMap((x, i) => (x === null ? [] : [i]));
+  const pulled = heldPulled(got.map((i) => raw[i]!), got.map((i) => samples[i].held));
+  const at = new Map(got.map((i, k) => [i, pulled[k]]));
+  const est = (i: number): number | null => at.get(i) ?? null;
   const runtime = est(first)!;
   const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x): x is number => x !== null).map((x) => Math.abs(x - runtime)));
   // 几段时间各有偏移时（第 5 步搜出来的会有）：都平移同一个差，保留它们之间的差（只有一段、或者偏移都一样时和直接换成 runtime 一样）

@@ -7,6 +7,7 @@ import { FIRST_STATEMENT_URL, OVER_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { isTinyAnonymous, tinyKey, RecentTiny, FloodMeter } from './tiny-scripts.js';
 import { setCookieExpiry } from '../../core/value-history.js';
+import { heldBefore } from '../../core/held-time.js';
 import { createRoundCapture } from './round-capture.js';
 import type {
   DebuggerConnectionStatus,
@@ -134,6 +135,30 @@ const stopNow = new Map<string, number>();
 let stopCount = 0;
 /** 我们自己发的 resume 带来的 resumed 事件不转给面板（面板没收到那次暂停） */
 const swallowResumed = new Map<number, number>();
+/**
+ * 2026-12-18（8e，match/1）：主会话每次停下到继续的各段（core/held-time.ts）：发请求时算出这之前页面停着多久（NetworkRequestInfo.held），认时间那一步从差里去掉。
+ * 谁停的都算：记录加密调用的断点、用户的断点、被跳过的 debugger、DevTools 的插桩、单步；插件自己放行、不转给面板的那次 resumed 也照样结束一段。
+ * 两头都取后台收到事件的时间（和请求的事件同一条通道、同样的先后），段的长短里消息的延迟差不多抵掉。
+ * heldSpans 平铺成 [起, 止, 起, 止, …]，留最近的 HELD_SPANS_MAX～2×HELD_SPANS_MAX 段；heldSince：现在停着的这一次从什么时候起
+ */
+const heldSpans = new Map<number, number[]>();
+const heldSince = new Map<number, number>();
+const HELD_SPANS_MAX = 4000;
+/** 停下了。前一次没收到继续就又停了的（不该有）：前一次什么时候结束的不知道，不记，免得多算 */
+function heldOpen(tabId: number): void { heldSince.set(tabId, Date.now()); }
+/** 继续了（收到 Debugger.resumed，或者页面换了、关了 Debugger 也算这一次结束） */
+function heldClose(tabId: number): void {
+  const a = heldSince.get(tabId);
+  if (a === undefined) return;
+  heldSince.delete(tabId);
+  const b = Date.now();
+  if (!(b > a)) return;
+  let s = heldSpans.get(tabId);
+  if (!s) { s = []; heldSpans.set(tabId, s); }
+  s.push(a, b);
+  // 攒到两倍再一次删掉旧的一半：反调试的页面一秒能停几百次，每次都挪一遍太费
+  if (s.length > HELD_SPANS_MAX * 4) s.splice(0, s.length - HELD_SPANS_MAX * 2);
+}
 
 export function setSkipDebuggerStatements(tabId: number, enabled: boolean): void {
   if (enabled) {
@@ -190,6 +215,7 @@ async function stopScriptNotices(tabId: number, count: number): Promise<void> {
   if (paused()) {
     if (ours) await sendCommand(tabId, 'Debugger.resume', {}).catch(() => undefined);
     stopNow.set(key, 0);
+    heldClose(tabId);
     pauseOurs.delete(tabId);
     if (heldForStorm.delete(tabId)) emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } });
     else { hooks.onResumed?.(tabId); emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } }); }
@@ -251,7 +277,7 @@ function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
   heldForStorm.delete(tabId);
-  if (!keepMutes) { floodOff.delete(tabId); floodMeters.delete(tabId); pauseOurs.delete(tabId); }
+  if (!keepMutes) { floodOff.delete(tabId); floodMeters.delete(tabId); pauseOurs.delete(tabId); heldSpans.delete(tabId); heldSince.delete(tabId); }
   reqMeta.delete(tabId);
 }
 
@@ -479,6 +505,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 
   if (method === 'Debugger.paused') {
     markPaused(tabId, '', params);
+    heldOpen(tabId);
     pauseOurs.set(tabId, (Array.isArray((params as any)?.hitBreakpoints) && (params as any).hitBreakpoints.length > 0) || (params as any)?.reason === 'step');
     // 插桩暂停（本插件不设插桩断点，是 DevTools 等其他客户端设的，例如为 source map 布断点）：不是用户的断点，不交给面板，由设它的客户端恢复
     if ((params as any)?.reason === 'instrumentation') return;
@@ -500,6 +527,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === 'Debugger.resumed') {
     stopNow.set(tk(tabId, ''), 0);
     pauseOurs.delete(tabId);
+    heldClose(tabId);
     // 因为风暴停着的那一次被继续了（用户点了面板上的「继续运行」，或在 DevTools 里按了继续）：这次不是面板知道的暂停，不转给面板
     if (heldForStorm.delete(tabId)) { emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } }); return; }
     const sw = swallowResumed.get(tabId) ?? 0;
@@ -508,6 +536,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
     stopNow.set(tk(tabId, ''), 0);
+    heldClose(tabId);
     pageResetEvent(tabId);
   } else if (method === 'Network.requestServedFromCache') {
     const p = params as any;
@@ -569,6 +598,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ''), type: String(p.type || ''), documentURL: String(p.documentURL || '') });
     rounds.request(tabId, p);
     const req = networkRequestOf(p);
+    // 2026-12-18：这之前页面停着多久（见 heldSpans）。从收到这个事件的时间往回数：这个请求发出以前的停顿，暂停、继续的事件都先到了
+    const held = req ? heldBefore(heldSpans.get(tabId) ?? [], Date.now()) : 0;
+    if (req && held > 0) req.held = held;
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
     // 记录加密调用自己加的那句 debugger：记下编号，不当成页面的脚本

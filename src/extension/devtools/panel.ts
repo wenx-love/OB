@@ -8451,13 +8451,14 @@ function rawQueryValue(url: string, name: string): string | undefined {
   return undefined;
 }
 /** 一个请求当信封的样本：接口路径、地址里别的参数（按先后）、正文第一层的字段，都不含这个字段自己 */
-function envelopeSampleOf(x: NetworkRequestInfo, f: WireField, value: string): EnvelopeSample | null {
+function envelopeSampleOf(x: NetworkRequestInfo, f: WireField, value: string): (EnvelopeSample & { held?: number }) | null {
   let u: URL;
   try { u = new URL(x.url); } catch { return null; }
   const query: { name: string; value: string }[] = [];
   u.searchParams.forEach((v, k) => { if (!(f.where === 'query' && k === f.field)) query.push({ name: k, value: v }); });
   const body = wireFieldsOf(x).filter((g) => (g.where === 'form' || g.where === 'body') && !/[.[]/.test(g.path) && !(g.where === f.where && g.path === f.path)).map((g) => ({ name: g.path, value: g.value }));
-  return { value, path: u.pathname, query, body, time: x.time };
+  // 2026-12-18：发请求以前页面停着的毫秒数一起带上：认时间那一步先从差里去掉（core/held-time.ts；XOR 包里认时间戳的不用它）
+  return { value, path: u.pathname, query, body, time: x.time, ...(x.held ? { held: x.held } : {}) };
 }
 async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadView | null> {
   const v = f.value.trim();

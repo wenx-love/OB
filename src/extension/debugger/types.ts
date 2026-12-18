@@ -91,6 +91,11 @@ export interface NetworkRequestInfo {
   type: string;
   /** 毫秒时间戳 */
   time: number;
+  /**
+   * 2026-12-18（8e，match/1）：发这个请求以前页面停着的毫秒数：从发请求往回数页面自己跑的 3 秒，这中间停着的都算
+   * （记录加密调用的断点、用户的断点、被跳过的 debugger、单步，谁停的都算；core/held-time.ts）。认时间那一步先从差里去掉它。没停过的没有这一项
+   */
+  held?: number;
   frames: RequestFrame[];
   /** 2026-12-02 路线第 2 项：页面脚本设的请求头（Cookie 等浏览器加的不在这里） */
   headers?: { name: string; value: string }[];
