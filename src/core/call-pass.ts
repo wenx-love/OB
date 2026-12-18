@@ -187,6 +187,75 @@ function runsBefore(n: t.Node, rhs: t.Node | null | undefined, call: Call): bool
   const args0 = call.arguments.length ? call.arguments[0].start! : call.end!;
   return (n.start! < call.start! && !(rhs && within(call, rhs))) || (n.start! >= args0 && n.end! <= call.end!);
 }
+/** root 里从上到下包着 target 的节点（按位置） */
+function pathTo(root: t.Node, target: t.Node): t.Node[] {
+  const out: t.Node[] = [];
+  let n: t.Node | null = root;
+  while (n) {
+    out.push(n);
+    if (n === target) return out;
+    let next: t.Node | null = null;
+    for (const k of t.VISITOR_KEYS[n.type] ?? []) {
+      const v = (n as unknown as Record<string, unknown>)[k];
+      for (const c of Array.isArray(v) ? v : [v]) { const x = c as t.Node | null; if (x && typeof x.type === 'string' && x.start! <= target.start! && target.end! <= x.end! && (x !== n)) { next = x; break; } }
+      if (next) break;
+    }
+    n = next;
+  }
+  return out;
+}
+/** 包着一个节点时，里面的一定会执行的那些节点；条件、循环、switch、try、短路（&& || ?? ?:）、?.、函数都不在里面 */
+const ALWAYS = new Set(['ExpressionStatement', 'VariableDeclaration', 'VariableDeclarator', 'BlockStatement', 'ReturnStatement', 'ThrowStatement', 'AssignmentExpression', 'SequenceExpression', 'BinaryExpression', 'UnaryExpression', 'UpdateExpression', 'CallExpression', 'NewExpression', 'MemberExpression', 'TemplateLiteral', 'TaggedTemplateExpression', 'ArrayExpression', 'ObjectExpression', 'ObjectProperty', 'SpreadElement', 'ParenthesizedExpression', 'AwaitExpression']);
+/** 短路赋值（a ||= b、a &&= b、a ??= b）：右边不一定求值，左边的变量也不一定被写 */
+const LOGICAL_ASSIGN = new Set(['||=', '&&=', '??=']);
+/** 包在别的节点里的时候，里面的一定会执行 */
+const always = (n: t.Node): boolean => ALWAYS.has(n.type) && !(t.isAssignmentExpression(n) && LOGICAL_ASSIGN.has(n.operator));
+/** 写在 n 的赋值，只要这次调用执行了，就一定在它之前执行过（n 已知写在调用前面或实参里） */
+function surelyRuns(f: t.Function, n: t.Node, call: Call): boolean {
+  const a = pathTo(f.body, n), b = pathTo(f.body, call);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  // a[i - 1] 是两者共同的那一层；从它下面一层到 n 的上一层都要是一定会执行的
+  for (let j = i; j < a.length - 1; j++) if (!always(a[j])) return false;
+  return true;
+}
+/** g 里给 name 的每一处赋值都一定会执行（g 自己的代码里，不经过条件、循环、里面的函数），并且值确实变了 */
+function surelyWrites(g: t.Function, name: string): boolean {
+  let n = 0, ok = true;
+  const go = (v: unknown): void => {
+    if (!ok || !v || typeof (v as t.Node).type !== 'string') return;
+    const x = v as t.Node;
+    if (t.isFunction(x) && x !== g) { if (!shadows(x, name) && assignsIn(x, name)) ok = false; return; }
+    if ((t.isAssignmentExpression(x) && t.isLVal(x.left) && binds(x.left, name)) || (t.isUpdateExpression(x) && t.isIdentifier(x.argument, { name }))) {
+      n++;
+      const p = pathTo(g.body, x);
+      if (p.slice(1, -1).some((y) => !always(y)) || (t.isAssignmentExpression(x) && (LOGICAL_ASSIGN.has(x.operator) || (x.operator === '=' && keepsValue(x.right, name))))) ok = false;
+    }
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) { const c = (x as unknown as Record<string, unknown>)[k]; if (Array.isArray(c)) c.forEach(go); else go(c); }
+  };
+  go(g.body);
+  return ok && n > 0;
+}
+/** 赋的值可能就是原来的值：x = x || ''、x = x ?? ''、x = c ? x : y */
+/** 空字符串：'' 或者 ``（没有 ${}） */
+const emptyText = (n: t.Node): boolean => (t.isStringLiteral(n) && n.value === '') || (t.isTemplateLiteral(n) && !n.expressions.length && n.quasis.every((q) => !q.value.raw));
+/**
+ * 赋的值可能就是原来的值：x = x || ''、x = x ?? ''、x = c ? x : y；
+ * 2026-12-18 加：只是转成字符串的（x + ''、'' + x、String(x)、x.toString()、x.valueOf()、`${x}`），消息本来就是字符串时值没变
+ */
+const keepsValue = (r: t.Node | null | undefined, name: string): boolean => {
+  if (!r) return false;
+  const me = (x: t.Node): boolean => t.isIdentifier(x, { name });
+  if (me(r)) return true;
+  if (t.isLogicalExpression(r)) return me(r.left) || me(r.right);
+  if (t.isConditionalExpression(r)) return me(r.consequent) || me(r.alternate);
+  if (t.isSequenceExpression(r)) return keepsValue(r.expressions[r.expressions.length - 1], name);
+  if (t.isBinaryExpression(r) && r.operator === '+') return (me(r.left) && emptyText(r.right)) || (emptyText(r.left) && t.isExpression(r.left) && me(r.right));
+  if (t.isTemplateLiteral(r)) return r.expressions.length === 1 && me(r.expressions[0]) && r.quasis.every((q) => !q.value.raw);
+  if (t.isCallExpression(r) && t.isIdentifier(r.callee, { name: 'String' })) return r.arguments.length === 1 && me(r.arguments[0]);
+  if (t.isCallExpression(r) && t.isMemberExpression(r.callee) && !r.arguments.length) return me(r.callee.object) && ['toString', 'valueOf'].includes(keyOf(r.callee) ?? '');
+  return false;
+};
 /**
  * 交过去的 o.d（this.d）是 f 在这次调用之前写进去的现拼的值：f 自己的代码里写在调用前面的 o.d = …至少一处，每一处都是现拼的（或 +=）；
  * 有一处只是抄别处的值（名字、取属性……），或者里面的函数也写 o.d：不算
@@ -203,12 +272,20 @@ function propMade(f: t.Function, m: t.MemberExpression | t.OptionalMemberExpress
     if (t.isAssignmentExpression(x) && same(x.left)) { copied++; return; }
     for (const k of t.VISITOR_KEYS[x.type] ?? []) { const c = (x as unknown as Record<string, unknown>)[k]; if (Array.isArray(c)) c.forEach(inner); else inner(c); }
   };
+  let last = -1;
   walkOwn(f, (n) => {
     if (!t.isAssignmentExpression(n) || !same(n.left) || !runsBefore(n, n.right, call)) return;
-    if (n.operator !== '=' || !copyLike(n.right)) made++;
+    if (!LOGICAL_ASSIGN.has(n.operator) && (n.operator !== '=' || !copyLike(n.right)) && surelyRuns(f, n, call)) { made++; last = Math.max(last, n.end!); }
     else copied++;
   }, inner);
-  return made > 0 && copied === 0;
+  if (!made || copied) return false;
+  let between = false;
+  walkOwn(f, (n) => {
+    if (between || n.start! < last || n.end! > call.start!) return;
+    if (t.isCallExpression(n) || t.isNewExpression(n) || t.isOptionalCallExpression(n)) between = true;
+    else if (t.isIdentifier(base) && ((t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, base.name)) || (t.isUpdateExpression(n) && t.isIdentifier(n.argument, { name: base.name })))) between = true;
+  }, () => undefined);
+  return !between;
 }
 const isArgumentsUse = (n: t.Node, parent: t.Node | null): boolean => t.isIdentifier(n, { name: 'arguments' }) && !(parent && t.isMemberExpression(parent) && parent.object === n && keyOf(parent) === 'length');
 
@@ -228,19 +305,30 @@ export function paramSame(ast: t.File, items: { at: number; name: string }[]): (
     const { f, call, loops } = fr;
     const inLoop = (n: t.Node): boolean => loops.some((l) => within(n, l));
     let changed = false, unknown = false;
-    const wrote = (n: t.Node, rhs: t.Node | null | undefined): void => { if (runsBefore(n, rhs, call)) changed = true; else if (inLoop(n)) unknown = true; };
+    const wrote = (n: t.Node, rhs: t.Node | null | undefined): void => { if (runsBefore(n, rhs, call)) { if (surelyRuns(f, n, call) && !keepsValue(rhs, name)) changed = true; else unknown = true; } else if (inLoop(n)) unknown = true; };
     walkOwn(f, (n, parent) => {
       if (t.isWithStatement(n) || (t.isCallExpression(n) && t.isIdentifier(n.callee, { name: 'eval' })) || isArgumentsUse(n, parent)) unknown = true;
-      else if (t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, name)) wrote(n, n.right);
+      else if (t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, name)) { if (LOGICAL_ASSIGN.has(n.operator)) { if (runsBefore(n, n.right, call) || inLoop(n)) unknown = true; } else wrote(n, n.right); }
       else if (t.isUpdateExpression(n) && t.isIdentifier(n.argument, { name })) wrote(n, null);
-      else if ((t.isForInStatement(n) || t.isForOfStatement(n)) && binds(n.left, name)) { if (n.start! < call.start!) changed = true; }
+      else if ((t.isForInStatement(n) || t.isForOfStatement(n)) && binds(n.left, name)) { if (n.start! < call.start!) unknown = true; }
       else if (t.isVariableDeclarator(n) && binds(n.id, name)) {
         if (parent && t.isVariableDeclaration(parent) && parent.kind !== 'var') unknown = true;
         else if (n.init) wrote(n, n.init);
       } else if ((t.isClassDeclaration(n) && n.id?.name === name) || (t.isCatchClause(n) && binds(n.param, name))) unknown = true;
     }, (g) => {
       if (t.isFunctionDeclaration(g) && g.id?.name === name) changed = true;
-      else if (assignsIn(g, name)) { if (t.isFunctionDeclaration(g) || g.start! < call.start!) changed = true; else if (inLoop(g)) unknown = true; }
+      else if (assignsIn(g, name)) {
+        // 里面的函数声明，在这次调用之前一定被调用过（f 自己的代码里写在前面、不经过条件的 g()），里面的赋值也一定执行：改过
+        let sure = false;
+        // 函数声明，或者 var / let / const 一个名字 = 函数表达式（这个名字后来没有再赋值）
+        let id = t.isFunctionDeclaration(g) && g.id ? g.id.name : '';
+        if (!id) walkOwn(f, (n) => { if (t.isVariableDeclarator(n) && n.init === g && t.isIdentifier(n.id)) id = n.id.name; }, () => undefined);
+        if (id && !t.isFunctionDeclaration(g)) walkOwn(f, (n) => { if ((t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, id)) || (t.isUpdateExpression(n) && t.isIdentifier(n.argument, { name: id }))) id = ''; }, () => undefined);
+        if (id && surelyWrites(g, name)) {
+          walkOwn(f, (n) => { if (!sure && t.isCallExpression(n) && t.isIdentifier(n.callee, { name: id }) && n.end! <= call.start! && surelyRuns(f, n, call)) sure = true; }, () => undefined);
+        }
+        if (sure) changed = true; else if (t.isFunctionDeclaration(g) || g.start! < call.start! || inLoop(g)) unknown = true;
+      }
     });
     return changed ? 'changed' : unknown ? 'unknown' : 'same';
   });
@@ -272,7 +360,7 @@ function madeOf(f: t.Function, name: string, call: Call, loops: t.Node[], depth:
     }
     if (t.isMemberExpression(e) || t.isOptionalMemberExpression(e) || t.isThisExpression(e) || t.isAwaitExpression(e)) return 'copied';
     if (t.isSequenceExpression(e)) return exprKind(e.expressions[e.expressions.length - 1]);
-    if (t.isAssignmentExpression(e)) return e.operator === '=' ? exprKind(e.right) : 'made';
+    if (t.isAssignmentExpression(e)) return e.operator === '=' ? exprKind(e.right) : LOGICAL_ASSIGN.has(e.operator) ? 'unknown' : 'made';
     if (t.isLogicalExpression(e) || t.isConditionalExpression(e)) {
       const ks = t.isLogicalExpression(e) ? [exprKind(e.left), exprKind(e.right)] : [exprKind(e.consequent), exprKind(e.alternate)];
       return ks.every((k) => k === 'made') ? 'made' : ks.every((k) => k === 'copied') ? 'copied' : 'unknown';
@@ -281,11 +369,11 @@ function madeOf(f: t.Function, name: string, call: Call, loops: t.Node[], depth:
   };
   walkOwn(f, (n) => {
     if (t.isWithStatement(n) || (t.isCallExpression(n) && t.isIdentifier(n.callee, { name: 'eval' }))) bad = true;
-    else if (t.isVariableDeclarator(n) && binds(n.id, name)) { if (!t.isIdentifier(n.id)) bad = true; else if (n.init && early(n, n.init)) kinds.push(exprKind(n.init)); }
-    else if (t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, name)) { if (!t.isIdentifier(n.left)) bad = true; else if (early(n, n.right)) kinds.push(n.operator === '=' ? exprKind(n.right) : 'made'); }
-    else if (t.isUpdateExpression(n) && t.isIdentifier(n.argument, { name })) { if (early(n, null)) kinds.push('made'); }
+    else if (t.isVariableDeclarator(n) && binds(n.id, name)) { if (!t.isIdentifier(n.id)) bad = true; else if (n.init && early(n, n.init)) kinds.push(surelyRuns(f, n, call) ? exprKind(n.init) : 'unknown'); }
+    else if (t.isAssignmentExpression(n) && t.isLVal(n.left) && binds(n.left, name)) { if (!t.isIdentifier(n.left)) bad = true; else if (early(n, n.right)) kinds.push(!surelyRuns(f, n, call) || LOGICAL_ASSIGN.has(n.operator) ? 'unknown' : n.operator === '=' ? exprKind(n.right) : 'made'); }
+    else if (t.isUpdateExpression(n) && t.isIdentifier(n.argument, { name })) { if (early(n, null)) kinds.push(surelyRuns(f, n, call) ? 'made' : 'unknown'); }
     else if (((t.isForInStatement(n) || t.isForOfStatement(n)) && binds(n.left, name)) || (t.isCatchClause(n) && binds(n.param, name))) bad = true;
   }, (g) => { if (assignsIn(g, name)) bad = true; });
   if (bad || !kinds.length) return 'unknown';
-  return kinds.includes('made') ? 'made' : kinds.every((k) => k === 'copied') ? 'copied' : 'unknown';
+  return kinds.includes('unknown') ? 'unknown' : kinds.includes('made') ? 'made' : 'copied';
 }

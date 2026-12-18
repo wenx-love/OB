@@ -7266,6 +7266,14 @@ function outermostHolder(c: CallRecordRow, a: CallValue): { frame: number; names
  *  - 再往外谁都没读的那一帧：看它调用里面那个函数的那一行交过去的是什么（call-pass.ts）：没改过的自己的参数，接着往外；函数里的变量，是在这个函数里给出的；现拼的式子，是在这一行给出的
  * 返回同 outermostHolder；看不出来的 null（照旧按库的边界标）；用户已经点了别的字段 undefined
  */
+/**
+ * 2026-12-18（8e 第二轮反例，种子 102 #205：L1 在循环里 x = x + i 以后才往下交，往外追到了 go 的 y，标成 go「在这个函数里」）：
+ * 一帧（at）里拿着这个值的参数 name，到它往下调用为止一定没改过（param-same 是 same）才能顺着它往外追。第 0 帧是进函数时读的，不用看
+ */
+async function sameParam(at: NonNullable<ReturnType<typeof frameScriptOffset>>, name: string, owner: LocalOwner, word: string): Promise<boolean> {
+  const r = await localTry<('same' | 'changed' | 'unknown')[]>({ job: 'param-same', code: at.sc.source, items: [{ at: at.offset, name }] }, owner, word + '位置：看参数改过没有出错');
+  return r?.[0] === 'same';
+}
 async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, word: string, alive: () => boolean): Promise<{ frame: number; names: string[] } | null | undefined> {
   const same = (x: CallValue): boolean => (a.s !== undefined ? x.s === a.s : x.h !== undefined && x.h === a.h);
   const read = c.read ?? 1;
@@ -7301,6 +7309,8 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
       if (!pk) return null;
       const ix = namesAt(k).map((n) => pk.indexOf(n)).find((i) => i >= 0);
       if (ix === undefined) break;
+      // 参数在这一帧往下调用之前可能改过：停在这一帧，交给 callStackRows 按 param-same 认
+      if (k >= 1) { const ok = await sameParam(aK, pk[ix], owner, word); if (!alive()) return undefined; if (!ok) break; }
       if (!aN || aN.sc.source.length > 3_000_000) return null;
       const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
       if (!alive()) return undefined;
@@ -7320,6 +7330,7 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
     const index = namesAt(k).map((n) => ps.indexOf(n)).find((i) => i >= 0);
     // 第 k 帧拿着它的是函数里的变量：在那个函数里给出的（调用的地方按「不是参数」标在第 k 帧）
     if (index === undefined) break;
+    if (k >= 1) { const ok = await sameParam(atK, ps[index], owner, word); if (!alive()) return undefined; if (!ok) break; }
     const pass = (await localTry<({ kind: 'param' | 'local'; name: string } | { kind: 'expr' } | { kind: 'outer' } | { kind: 'made' } | null)[]>({ job: 'call-pass', code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + '位置：看 ' + shortUrl(atN.sc.url) + ' 里调用的实参出错'))?.[0] ?? null;
     if (!alive()) return undefined;
     if (!pass || pass.kind === 'outer') return null;
@@ -7394,7 +7405,10 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
       const pk = aK && aK.sc.source.length <= 3_000_000 ? (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null : null;
       if (!alive()) return null;
       const ix = pk ? h.names.map((n) => pk.indexOf(n)).find((i) => i >= 0) : undefined;
-      if (ix !== undefined && aN && aN.sc.source.length <= 3_000_000) {
+      // 参数在这一帧往下调用之前可能改过：不看外面那一行，交给下面按 param-same 认
+      let keep = ix !== undefined;
+      if (keep && h.frame >= 1 && aK && pk) { keep = await sameParam(aK, pk[ix!], owner, word); if (!alive()) return null; }
+      if (keep && ix !== undefined && aN && aN.sc.source.length <= 3_000_000) {
         const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
         if (!alive()) return null;
         // 那一行交过去的是那个函数在调用前写进对象属性的现拼的值（o.d = o.d + '#'; md5(o.d)）：标在那一帧，在那个函数里拼的
@@ -7422,7 +7436,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
       if (inside && at && mine.length) {
         const made = await localTry<('made' | 'copied' | 'unknown')[]>({ job: 'local-made', code: at.sc.source, items: mine.map((name) => ({ at: at.offset, name })) }, owner, word + '位置：看变量是不是在这里拼的出错');
         if (!alive()) return null;
-        if (made && made.every((x) => x === 'copied')) continue;
+        if (!made || !made.includes('made') || made.includes('unknown')) continue;
       }
       if (!inside && at) {
         const own = [...new Set(h.names.filter((n) => names.includes(n)))];
