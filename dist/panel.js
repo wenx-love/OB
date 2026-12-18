@@ -9551,7 +9551,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BV7qjl0z.js",
+          "/assets/decoder-analysis.worker-CyTLxODa.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -23185,13 +23185,71 @@ const paramNames = (f) => f.params.map((x) => libExports.isIdentifier(x) ? x.nam
 const binds = (p, name) => !!p && Object.prototype.hasOwnProperty.call(libExports.getBindingIdentifiers(p), name);
 const keyOf = (m) => !m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) ? m.property.value : null;
 const within = (n, o) => o.start <= n.start && n.end <= o.end;
+const shadows = (f, name) => f.params.some((p) => binds(p, name)) || ownDecl(f, name);
+function assignsIn(n, name) {
+  let hit = false;
+  const go = (v) => {
+    if (hit || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports.isFunction(x) && shadows(x, name)) return;
+    if (libExports.isAssignmentExpression(x) && libExports.isLVal(x.left) && binds(x.left, name)) {
+      hit = true;
+      return;
+    }
+    if (libExports.isUpdateExpression(x) && libExports.isIdentifier(x.argument, { name })) {
+      hit = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(go);
+      else go(c);
+    }
+  };
+  go(n);
+  return hit;
+}
+function ownDecl(f, name) {
+  let hit = false;
+  const go = (v) => {
+    if (hit || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports.isFunction(x)) {
+      if (libExports.isFunctionDeclaration(x) && x.id?.name === name) hit = true;
+      return;
+    }
+    if (libExports.isVariableDeclarator(x) && binds(x.id, name)) {
+      hit = true;
+      return;
+    }
+    if (libExports.isClassDeclaration(x) && x.id?.name === name) {
+      hit = true;
+      return;
+    }
+    if (libExports.isCatchClause(x) && binds(x.param, name)) {
+      hit = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(go);
+      else go(c);
+    }
+  };
+  go(f.body);
+  return hit;
+}
+const CALLBACK = /* @__PURE__ */ new Set(["map", "forEach", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "sort", "replace", "replaceAll", "then", "catch", "finally", "from", "stringify", "parse", "addEventListener", "setTimeout", "setInterval", "queueMicrotask", "requestAnimationFrame"]);
 function unsure(f, name, call, loops) {
   let bad = false;
   const early = (n) => n.start < call.start || loops.some((l) => within(n, l));
   const visit = (v, parent) => {
     if (bad || !v || typeof v.type !== "string") return;
     const n = v;
-    if (libExports.isFunction(n)) return;
+    if (libExports.isFunction(n)) {
+      if (assignsIn(n, name)) bad = true;
+      return;
+    }
     if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
       bad = true;
       return;
@@ -23252,6 +23310,8 @@ function passAt(ast, items) {
     const call = chain[ci];
     let k = index;
     const cal = call.callee;
+    if (libExports.isCallExpression(cal) || libExports.isOptionalCallExpression(cal) || libExports.isNewExpression(cal)) return null;
+    if ((libExports.isMemberExpression(cal) || libExports.isOptionalMemberExpression(cal)) && CALLBACK.has(keyOf(cal) ?? "")) return null;
     if (!libExports.isNewExpression(call) && (libExports.isMemberExpression(cal) || libExports.isOptionalMemberExpression(cal))) {
       const p = keyOf(cal);
       if (p === "call") k = index + 1;
@@ -23259,17 +23319,156 @@ function passAt(ast, items) {
     }
     if (k >= call.arguments.length || call.arguments.slice(0, k + 1).some((a) => libExports.isSpreadElement(a) || libExports.isArgumentPlaceholder(a))) return null;
     const arg2 = call.arguments[k];
+    let fi = -1;
+    for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports.isFunction(chain[i])) fi = i;
+    if ((libExports.isMemberExpression(arg2) || libExports.isOptionalMemberExpression(arg2)) && fi >= 0 && propMade(chain[fi], arg2, call)) return { kind: "made" };
+    if (libExports.isMemberExpression(arg2) || libExports.isOptionalMemberExpression(arg2) || libExports.isLogicalExpression(arg2) || libExports.isConditionalExpression(arg2) || libExports.isSequenceExpression(arg2) || libExports.isAssignmentExpression(arg2) || libExports.isAwaitExpression(arg2) || libExports.isThisExpression(arg2)) return { kind: "outer" };
     if (!libExports.isIdentifier(arg2)) return { kind: "expr" };
     if (arg2.name === "arguments") return null;
     if (arg2.name === "undefined") return { kind: "expr" };
-    let fi = -1;
-    for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports.isFunction(chain[i])) fi = i;
-    if (fi < 0) return { kind: "local", name: arg2.name };
+    if (fi < 0) return null;
     const f = chain[fi];
-    if (!paramNames(f).includes(arg2.name)) return { kind: "local", name: arg2.name };
+    if (!paramNames(f).includes(arg2.name)) return ownDecl(f, arg2.name) ? { kind: "local", name: arg2.name } : { kind: "outer" };
     const loops = chain.slice(fi + 1, ci).filter((n) => libExports.isLoop(n));
     return unsure(f, arg2.name, call, loops) ? null : { kind: "param", name: arg2.name };
   });
+}
+function frameAt(ast, at) {
+  const chain = chainAt(ast, at);
+  let ci = -1;
+  for (let i = chain.length - 1; i >= 0 && ci < 0; i--) {
+    const n = chain[i];
+    if (!libExports.isCallExpression(n) && !libExports.isNewExpression(n) && !libExports.isOptionalCallExpression(n)) continue;
+    const argsAt = n.arguments.length ? n.arguments[0].start ?? n.end : n.end;
+    if (at >= n.start && at < argsAt) ci = i;
+  }
+  let fi = -1;
+  for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports.isFunction(chain[i])) fi = i;
+  if (ci < 0 || fi < 0) return null;
+  return { f: chain[fi], call: chain[ci], loops: chain.slice(fi + 1, ci).filter((n) => libExports.isLoop(n)) };
+}
+function walkOwn(f, each, fn) {
+  const visit = (v, parent) => {
+    if (!v || typeof v.type !== "string") return;
+    const n = v;
+    if (libExports.isFunction(n)) {
+      fn(n);
+      return;
+    }
+    each(n, parent);
+    for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) for (const x of c) visit(x, n);
+      else visit(c, n);
+    }
+  };
+  if (libExports.isBlockStatement(f.body)) for (const s of f.body.body) visit(s, f.body);
+  else visit(f.body, null);
+}
+function runsBefore(n, rhs, call) {
+  const args0 = call.arguments.length ? call.arguments[0].start : call.end;
+  return n.start < call.start && !(rhs && within(call, rhs)) || n.start >= args0 && n.end <= call.end;
+}
+function propMade(f, m, call) {
+  const key2 = keyOf(m), base = m.object;
+  if (key2 === null || !(libExports.isIdentifier(base) || libExports.isThisExpression(base))) return false;
+  const same2 = (x) => libExports.isMemberExpression(x) && keyOf(x) === key2 && (libExports.isThisExpression(base) ? libExports.isThisExpression(x.object) : libExports.isIdentifier(x.object, { name: base.name }));
+  const copyLike = (r) => libExports.isIdentifier(r) || libExports.isMemberExpression(r) || libExports.isOptionalMemberExpression(r) || libExports.isThisExpression(r) || libExports.isAwaitExpression(r) || libExports.isLogicalExpression(r) || libExports.isConditionalExpression(r) || libExports.isSequenceExpression(r) || libExports.isAssignmentExpression(r);
+  let made = 0, copied = 0;
+  const inner2 = (v) => {
+    if (copied || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports.isAssignmentExpression(x) && same2(x.left)) {
+      copied++;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(inner2);
+      else inner2(c);
+    }
+  };
+  walkOwn(f, (n) => {
+    if (!libExports.isAssignmentExpression(n) || !same2(n.left) || !runsBefore(n, n.right, call)) return;
+    if (n.operator !== "=" || !copyLike(n.right)) made++;
+    else copied++;
+  }, inner2);
+  return made > 0 && copied === 0;
+}
+const isArgumentsUse = (n, parent) => libExports.isIdentifier(n, { name: "arguments" }) && !(parent && libExports.isMemberExpression(parent) && parent.object === n && keyOf(parent) === "length");
+function paramSame(ast, items) {
+  return items.map(({ at, name }) => {
+    const fr = frameAt(ast, at);
+    if (!fr || !paramNames(fr.f).includes(name)) return "unknown";
+    const { f, call, loops } = fr;
+    const inLoop = (n) => loops.some((l) => within(n, l));
+    let changed = false, unknown = false;
+    const wrote = (n, rhs) => {
+      if (runsBefore(n, rhs, call)) changed = true;
+      else if (inLoop(n)) unknown = true;
+    };
+    walkOwn(f, (n, parent) => {
+      if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" }) || isArgumentsUse(n, parent)) unknown = true;
+      else if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, name)) wrote(n, n.right);
+      else if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name })) wrote(n, null);
+      else if ((libExports.isForInStatement(n) || libExports.isForOfStatement(n)) && binds(n.left, name)) {
+        if (n.start < call.start) changed = true;
+      } else if (libExports.isVariableDeclarator(n) && binds(n.id, name)) {
+        if (parent && libExports.isVariableDeclaration(parent) && parent.kind !== "var") unknown = true;
+        else if (n.init) wrote(n, n.init);
+      } else if (libExports.isClassDeclaration(n) && n.id?.name === name || libExports.isCatchClause(n) && binds(n.param, name)) unknown = true;
+    }, (g2) => {
+      if (libExports.isFunctionDeclaration(g2) && g2.id?.name === name) changed = true;
+      else if (assignsIn(g2, name)) {
+        if (libExports.isFunctionDeclaration(g2) || g2.start < call.start) changed = true;
+        else if (inLoop(g2)) unknown = true;
+      }
+    });
+    return changed ? "changed" : unknown ? "unknown" : "same";
+  });
+}
+function localMade(ast, items) {
+  return items.map(({ at, name }) => {
+    const fr = frameAt(ast, at);
+    return fr ? madeOf(fr.f, name, fr.call, fr.loops, 0) : "unknown";
+  });
+}
+function madeOf(f, name, call, loops, depth) {
+  if (depth > 4 || f.params.some((p) => binds(p, name)) || !ownDecl(f, name)) return "unknown";
+  const early = (n, rhs) => runsBefore(n, rhs, call) || loops.some((l) => within(n, l));
+  const kinds = [];
+  let bad = false;
+  const exprKind = (e) => {
+    if (libExports.isIdentifier(e)) {
+      if (e.name === "undefined") return "made";
+      if (f.params.some((p) => binds(p, e.name)) || !ownDecl(f, e.name)) return "copied";
+      return madeOf(f, e.name, call, loops, depth + 1);
+    }
+    if (libExports.isMemberExpression(e) || libExports.isOptionalMemberExpression(e) || libExports.isThisExpression(e) || libExports.isAwaitExpression(e)) return "copied";
+    if (libExports.isSequenceExpression(e)) return exprKind(e.expressions[e.expressions.length - 1]);
+    if (libExports.isAssignmentExpression(e)) return e.operator === "=" ? exprKind(e.right) : "made";
+    if (libExports.isLogicalExpression(e) || libExports.isConditionalExpression(e)) {
+      const ks = libExports.isLogicalExpression(e) ? [exprKind(e.left), exprKind(e.right)] : [exprKind(e.consequent), exprKind(e.alternate)];
+      return ks.every((k) => k === "made") ? "made" : ks.every((k) => k === "copied") ? "copied" : "unknown";
+    }
+    return "made";
+  };
+  walkOwn(f, (n) => {
+    if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) bad = true;
+    else if (libExports.isVariableDeclarator(n) && binds(n.id, name)) {
+      if (!libExports.isIdentifier(n.id)) bad = true;
+      else if (n.init && early(n, n.init)) kinds.push(exprKind(n.init));
+    } else if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, name)) {
+      if (!libExports.isIdentifier(n.left)) bad = true;
+      else if (early(n, n.right)) kinds.push(n.operator === "=" ? exprKind(n.right) : "made");
+    } else if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name })) {
+      if (early(n, null)) kinds.push("made");
+    } else if ((libExports.isForInStatement(n) || libExports.isForOfStatement(n)) && binds(n.left, name) || libExports.isCatchClause(n) && binds(n.param, name)) bad = true;
+  }, (g2) => {
+    if (assignsIn(g2, name)) bad = true;
+  });
+  if (bad || !kinds.length) return "unknown";
+  return kinds.includes("made") ? "made" : kinds.every((k) => k === "copied") ? "copied" : "unknown";
 }
 const keyName = (n, computed) => {
   if (!n) return null;
@@ -24511,6 +24710,10 @@ function runJob(j) {
       return paramsAt(astOf(j.code), j.offsets);
     case "call-pass":
       return passAt(astOf(j.code), j.items);
+    case "param-same":
+      return paramSame(astOf(j.code), j.items);
+    case "local-made":
+      return localMade(astOf(j.code), j.items);
     case "arg-fields":
       return argFields(astOf(j.code), j.code, j.at, j.args, j.argc);
     case "explain-text":
@@ -25896,7 +26099,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BV7qjl0z.js",
+        "/assets/decoder-analysis.worker-CyTLxODa.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -27337,7 +27540,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BV7qjl0z.js",
+          "/assets/decoder-analysis.worker-CyTLxODa.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -32735,7 +32938,21 @@ async function holderBeyond(c, a, owner, word, alive) {
       k++;
       continue;
     }
-    if (h === false) break;
+    if (h === false) {
+      const aK = frameScriptOffset(c.frames[k]), aN = frameScriptOffset(c.frames[k + 1]);
+      if (!aK || aK.sc.source.length > 3e6) return null;
+      const pk = (await localTry({ job: "fn-params", code: aK.sc.source, offsets: [aK.offset] }, owner, word + "位置：看参数出错"))?.[0] ?? null;
+      if (!alive()) return void 0;
+      if (!pk) return null;
+      const ix = namesAt(k).map((n) => pk.indexOf(n)).find((i) => i >= 0);
+      if (ix === void 0) break;
+      if (!aN || aN.sc.source.length > 3e6) return null;
+      const ps2 = (await localTry({ job: "call-pass", code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + "位置：看调用的实参出错"))?.[0] ?? null;
+      if (!alive()) return void 0;
+      if (ps2?.kind === "made") return { frame: k + 1, names: [] };
+      if (ps2 === null || ps2.kind === "expr") break;
+      return null;
+    }
     let j = k + 2;
     while (j < c.frames.length && holds(j) === void 0) j++;
     if (j < c.frames.length && holds(j) === true) {
@@ -32751,13 +32968,14 @@ async function holderBeyond(c, a, owner, word, alive) {
     if (index === void 0) break;
     const pass = (await localTry({ job: "call-pass", code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + "位置：看 " + shortUrl(atN.sc.url) + " 里调用的实参出错"))?.[0] ?? null;
     if (!alive()) return void 0;
-    if (!pass) return null;
+    if (!pass || pass.kind === "outer") return null;
     if (pass.kind === "param") {
       k++;
       seen.set(k, [{ ...a, name: pass.name, frame: k }]);
       continue;
     }
     if (pass.kind === "local") return { frame: k + 1, names: [pass.name] };
+    if (pass.kind === "made") return { frame: k + 1, names: [] };
     break;
   }
   return { frame: k, names: namesAt(k) };
@@ -32803,6 +33021,18 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       continue;
     }
     let h = outermostHolder(c, m.value);
+    if (h && h.frame + 1 < c.frames.length && h.frame + 1 < (c.read ?? 1)) {
+      const aK = frameScriptOffset(c.frames[h.frame]), aN = frameScriptOffset(c.frames[h.frame + 1]);
+      const pk = aK && aK.sc.source.length <= 3e6 ? (await localTry({ job: "fn-params", code: aK.sc.source, offsets: [aK.offset] }, owner, word + "位置：看参数出错"))?.[0] ?? null : null;
+      if (!alive()) return null;
+      const ix = pk ? h.names.map((n) => pk.indexOf(n)).find((i) => i >= 0) : void 0;
+      if (ix !== void 0 && aN && aN.sc.source.length <= 3e6) {
+        const ps2 = (await localTry({ job: "call-pass", code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + "位置：看调用的实参出错"))?.[0] ?? null;
+        if (!alive()) return null;
+        if (ps2?.kind === "made") h = { frame: h.frame + 1, names: [] };
+        else if (ps2 && ps2.kind !== "expr") continue;
+      }
+    }
     if (!h) {
       const b = await holderBeyond(c, m.value, owner, word, alive);
       if (b === void 0) return null;
@@ -32817,6 +33047,22 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       const names2 = ps?.[0] ?? null;
       if (!names2) continue;
       inside2 = !h.names.some((n) => names2.includes(n));
+      const mine = [...new Set(h.names)];
+      if (inside2 && at2 && mine.length) {
+        const made2 = await localTry({ job: "local-made", code: at2.sc.source, items: mine.map((name) => ({ at: at2.offset, name })) }, owner, word + "位置：看变量是不是在这里拼的出错");
+        if (!alive()) return null;
+        if (made2 && made2.every((x) => x === "copied")) continue;
+      }
+      if (!inside2 && at2) {
+        const own2 = [...new Set(h.names.filter((n) => names2.includes(n)))];
+        const same2 = await localTry({ job: "param-same", code: at2.sc.source, items: own2.map((name) => ({ at: at2.offset, name })) }, owner, word + "位置：看参数改过没有出错");
+        if (!alive()) return null;
+        if (!same2) continue;
+        if (!same2.includes("same")) {
+          if (same2.includes("changed")) inside2 = true;
+          else continue;
+        }
+      }
     }
     const frame = inside2 ? h.frame : h.frame + 1;
     if (frame < c.frames.length && frame > through) made.push({ what: m.what, verb: m.verb, frame, inside: inside2 });
@@ -35166,7 +35412,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BV7qjl0z.js",
+        "/assets/decoder-analysis.worker-CyTLxODa.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {

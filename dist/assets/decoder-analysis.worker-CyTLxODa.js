@@ -44290,7 +44290,7 @@ function detectStringArrayAccess(fn, paramNames2) {
   let hasAccess = false;
   let arrayName = null;
   const writes = /* @__PURE__ */ new Set();
-  walkOwn(fn, (n) => {
+  walkOwn$1(fn, (n) => {
     if (libExports$2.isAssignmentExpression(n)) writes.add(n.left);
     else if (libExports$2.isUpdateExpression(n) || libExports$2.isUnaryExpression(n, { operator: "delete" })) writes.add(n.argument);
     if (!libExports$2.isMemberExpression(n) || !n.computed || !libExports$2.isIdentifier(n.object) || writes.has(n)) return;
@@ -44412,7 +44412,7 @@ function detectRotation(body) {
   });
   return found;
 }
-function walkOwn(fn, visit) {
+function walkOwn$1(fn, visit) {
   const walk2 = (n) => {
     visit(n);
     for (const key2 of libExports$2.VISITOR_KEYS[n.type] ?? []) {
@@ -44436,7 +44436,7 @@ function ownShape(fn) {
     }
   };
   if (block) declsIn(block.body);
-  walkOwn(fn, (n) => {
+  walkOwn$1(fn, (n) => {
     if (libExports$2.isReturnStatement(n)) returns.push(n);
     else if (libExports$2.isVariableDeclarator(n) && libExports$2.isIdentifier(n.id) && (libExports$2.isFunctionExpression(n.init) || libExports$2.isArrowFunctionExpression(n.init))) localFns.add(n.id.name);
     else if (libExports$2.isAssignmentExpression(n) && libExports$2.isIdentifier(n.left)) assigned.add(n.left.name);
@@ -44494,7 +44494,7 @@ function hasOwnDispatchLoop(fn) {
     walk2(body);
   };
   let found = false;
-  walkOwn(fn, (n) => {
+  walkOwn$1(fn, (n) => {
     if (found || !(libExports$2.isWhileStatement(n) || libExports$2.isDoWhileStatement(n) || libExports$2.isForStatement(n))) return;
     const fetched = /* @__PURE__ */ new Set();
     let cmp = 0;
@@ -46491,10 +46491,10 @@ function dynamicScope(ref, binding2, name, reassignCode) {
     const at2 = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
     if (writes) return stop({ code: "callee-dynamic-scope", message: `${at2}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
     const v = e.getFunctionParent();
-    const shadows = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
-    if (global2 && !shadows) continue;
+    const shadows2 = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
+    if (global2 && !shadows2) continue;
     const p = { code: "callee-dynamic-scope", message: `${at2}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
-    if (shadows) return stop(p, first);
+    if (shadows2) return stop(p, first);
     first ??= p;
     runtime ??= `${at2}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
   }
@@ -61883,13 +61883,71 @@ const paramNames = (f) => f.params.map((x) => libExports$2.isIdentifier(x) ? x.n
 const binds = (p, name) => !!p && Object.prototype.hasOwnProperty.call(libExports$2.getBindingIdentifiers(p), name);
 const keyOf$1 = (m) => !m.computed && libExports$2.isIdentifier(m.property) ? m.property.name : libExports$2.isStringLiteral(m.property) ? m.property.value : null;
 const within = (n, o) => o.start <= n.start && n.end <= o.end;
+const shadows = (f, name) => f.params.some((p) => binds(p, name)) || ownDecl(f, name);
+function assignsIn(n, name) {
+  let hit = false;
+  const go = (v) => {
+    if (hit || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports$2.isFunction(x) && shadows(x, name)) return;
+    if (libExports$2.isAssignmentExpression(x) && libExports$2.isLVal(x.left) && binds(x.left, name)) {
+      hit = true;
+      return;
+    }
+    if (libExports$2.isUpdateExpression(x) && libExports$2.isIdentifier(x.argument, { name })) {
+      hit = true;
+      return;
+    }
+    for (const k of libExports$2.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(go);
+      else go(c);
+    }
+  };
+  go(n);
+  return hit;
+}
+function ownDecl(f, name) {
+  let hit = false;
+  const go = (v) => {
+    if (hit || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports$2.isFunction(x)) {
+      if (libExports$2.isFunctionDeclaration(x) && x.id?.name === name) hit = true;
+      return;
+    }
+    if (libExports$2.isVariableDeclarator(x) && binds(x.id, name)) {
+      hit = true;
+      return;
+    }
+    if (libExports$2.isClassDeclaration(x) && x.id?.name === name) {
+      hit = true;
+      return;
+    }
+    if (libExports$2.isCatchClause(x) && binds(x.param, name)) {
+      hit = true;
+      return;
+    }
+    for (const k of libExports$2.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(go);
+      else go(c);
+    }
+  };
+  go(f.body);
+  return hit;
+}
+const CALLBACK = /* @__PURE__ */ new Set(["map", "forEach", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "sort", "replace", "replaceAll", "then", "catch", "finally", "from", "stringify", "parse", "addEventListener", "setTimeout", "setInterval", "queueMicrotask", "requestAnimationFrame"]);
 function unsure(f, name, call, loops) {
   let bad = false;
   const early = (n) => n.start < call.start || loops.some((l) => within(n, l));
   const visit = (v, parent) => {
     if (bad || !v || typeof v.type !== "string") return;
     const n = v;
-    if (libExports$2.isFunction(n)) return;
+    if (libExports$2.isFunction(n)) {
+      if (assignsIn(n, name)) bad = true;
+      return;
+    }
     if (libExports$2.isWithStatement(n) || libExports$2.isCallExpression(n) && libExports$2.isIdentifier(n.callee, { name: "eval" })) {
       bad = true;
       return;
@@ -61950,6 +62008,8 @@ function passAt(ast, items) {
     const call = chain[ci];
     let k = index2;
     const cal = call.callee;
+    if (libExports$2.isCallExpression(cal) || libExports$2.isOptionalCallExpression(cal) || libExports$2.isNewExpression(cal)) return null;
+    if ((libExports$2.isMemberExpression(cal) || libExports$2.isOptionalMemberExpression(cal)) && CALLBACK.has(keyOf$1(cal) ?? "")) return null;
     if (!libExports$2.isNewExpression(call) && (libExports$2.isMemberExpression(cal) || libExports$2.isOptionalMemberExpression(cal))) {
       const p = keyOf$1(cal);
       if (p === "call") k = index2 + 1;
@@ -61957,17 +62017,156 @@ function passAt(ast, items) {
     }
     if (k >= call.arguments.length || call.arguments.slice(0, k + 1).some((a) => libExports$2.isSpreadElement(a) || libExports$2.isArgumentPlaceholder(a))) return null;
     const arg = call.arguments[k];
+    let fi = -1;
+    for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports$2.isFunction(chain[i])) fi = i;
+    if ((libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg)) && fi >= 0 && propMade(chain[fi], arg, call)) return { kind: "made" };
+    if (libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg) || libExports$2.isLogicalExpression(arg) || libExports$2.isConditionalExpression(arg) || libExports$2.isSequenceExpression(arg) || libExports$2.isAssignmentExpression(arg) || libExports$2.isAwaitExpression(arg) || libExports$2.isThisExpression(arg)) return { kind: "outer" };
     if (!libExports$2.isIdentifier(arg)) return { kind: "expr" };
     if (arg.name === "arguments") return null;
     if (arg.name === "undefined") return { kind: "expr" };
-    let fi = -1;
-    for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports$2.isFunction(chain[i])) fi = i;
-    if (fi < 0) return { kind: "local", name: arg.name };
+    if (fi < 0) return null;
     const f = chain[fi];
-    if (!paramNames(f).includes(arg.name)) return { kind: "local", name: arg.name };
+    if (!paramNames(f).includes(arg.name)) return ownDecl(f, arg.name) ? { kind: "local", name: arg.name } : { kind: "outer" };
     const loops = chain.slice(fi + 1, ci).filter((n) => libExports$2.isLoop(n));
     return unsure(f, arg.name, call, loops) ? null : { kind: "param", name: arg.name };
   });
+}
+function frameAt(ast, at2) {
+  const chain = chainAt(ast, at2);
+  let ci = -1;
+  for (let i = chain.length - 1; i >= 0 && ci < 0; i--) {
+    const n = chain[i];
+    if (!libExports$2.isCallExpression(n) && !libExports$2.isNewExpression(n) && !libExports$2.isOptionalCallExpression(n)) continue;
+    const argsAt = n.arguments.length ? n.arguments[0].start ?? n.end : n.end;
+    if (at2 >= n.start && at2 < argsAt) ci = i;
+  }
+  let fi = -1;
+  for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports$2.isFunction(chain[i])) fi = i;
+  if (ci < 0 || fi < 0) return null;
+  return { f: chain[fi], call: chain[ci], loops: chain.slice(fi + 1, ci).filter((n) => libExports$2.isLoop(n)) };
+}
+function walkOwn(f, each, fn) {
+  const visit = (v, parent) => {
+    if (!v || typeof v.type !== "string") return;
+    const n = v;
+    if (libExports$2.isFunction(n)) {
+      fn(n);
+      return;
+    }
+    each(n, parent);
+    for (const k of libExports$2.VISITOR_KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) for (const x of c) visit(x, n);
+      else visit(c, n);
+    }
+  };
+  if (libExports$2.isBlockStatement(f.body)) for (const s of f.body.body) visit(s, f.body);
+  else visit(f.body, null);
+}
+function runsBefore(n, rhs, call) {
+  const args0 = call.arguments.length ? call.arguments[0].start : call.end;
+  return n.start < call.start && !(rhs && within(call, rhs)) || n.start >= args0 && n.end <= call.end;
+}
+function propMade(f, m, call) {
+  const key2 = keyOf$1(m), base2 = m.object;
+  if (key2 === null || !(libExports$2.isIdentifier(base2) || libExports$2.isThisExpression(base2))) return false;
+  const same2 = (x) => libExports$2.isMemberExpression(x) && keyOf$1(x) === key2 && (libExports$2.isThisExpression(base2) ? libExports$2.isThisExpression(x.object) : libExports$2.isIdentifier(x.object, { name: base2.name }));
+  const copyLike = (r) => libExports$2.isIdentifier(r) || libExports$2.isMemberExpression(r) || libExports$2.isOptionalMemberExpression(r) || libExports$2.isThisExpression(r) || libExports$2.isAwaitExpression(r) || libExports$2.isLogicalExpression(r) || libExports$2.isConditionalExpression(r) || libExports$2.isSequenceExpression(r) || libExports$2.isAssignmentExpression(r);
+  let made = 0, copied = 0;
+  const inner = (v) => {
+    if (copied || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports$2.isAssignmentExpression(x) && same2(x.left)) {
+      copied++;
+      return;
+    }
+    for (const k of libExports$2.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(inner);
+      else inner(c);
+    }
+  };
+  walkOwn(f, (n) => {
+    if (!libExports$2.isAssignmentExpression(n) || !same2(n.left) || !runsBefore(n, n.right, call)) return;
+    if (n.operator !== "=" || !copyLike(n.right)) made++;
+    else copied++;
+  }, inner);
+  return made > 0 && copied === 0;
+}
+const isArgumentsUse = (n, parent) => libExports$2.isIdentifier(n, { name: "arguments" }) && !(parent && libExports$2.isMemberExpression(parent) && parent.object === n && keyOf$1(parent) === "length");
+function paramSame(ast, items) {
+  return items.map(({ at: at2, name }) => {
+    const fr = frameAt(ast, at2);
+    if (!fr || !paramNames(fr.f).includes(name)) return "unknown";
+    const { f, call, loops } = fr;
+    const inLoop = (n) => loops.some((l) => within(n, l));
+    let changed = false, unknown = false;
+    const wrote = (n, rhs) => {
+      if (runsBefore(n, rhs, call)) changed = true;
+      else if (inLoop(n)) unknown = true;
+    };
+    walkOwn(f, (n, parent) => {
+      if (libExports$2.isWithStatement(n) || libExports$2.isCallExpression(n) && libExports$2.isIdentifier(n.callee, { name: "eval" }) || isArgumentsUse(n, parent)) unknown = true;
+      else if (libExports$2.isAssignmentExpression(n) && libExports$2.isLVal(n.left) && binds(n.left, name)) wrote(n, n.right);
+      else if (libExports$2.isUpdateExpression(n) && libExports$2.isIdentifier(n.argument, { name })) wrote(n, null);
+      else if ((libExports$2.isForInStatement(n) || libExports$2.isForOfStatement(n)) && binds(n.left, name)) {
+        if (n.start < call.start) changed = true;
+      } else if (libExports$2.isVariableDeclarator(n) && binds(n.id, name)) {
+        if (parent && libExports$2.isVariableDeclaration(parent) && parent.kind !== "var") unknown = true;
+        else if (n.init) wrote(n, n.init);
+      } else if (libExports$2.isClassDeclaration(n) && n.id?.name === name || libExports$2.isCatchClause(n) && binds(n.param, name)) unknown = true;
+    }, (g) => {
+      if (libExports$2.isFunctionDeclaration(g) && g.id?.name === name) changed = true;
+      else if (assignsIn(g, name)) {
+        if (libExports$2.isFunctionDeclaration(g) || g.start < call.start) changed = true;
+        else if (inLoop(g)) unknown = true;
+      }
+    });
+    return changed ? "changed" : unknown ? "unknown" : "same";
+  });
+}
+function localMade(ast, items) {
+  return items.map(({ at: at2, name }) => {
+    const fr = frameAt(ast, at2);
+    return fr ? madeOf(fr.f, name, fr.call, fr.loops, 0) : "unknown";
+  });
+}
+function madeOf(f, name, call, loops, depth) {
+  if (depth > 4 || f.params.some((p) => binds(p, name)) || !ownDecl(f, name)) return "unknown";
+  const early = (n, rhs) => runsBefore(n, rhs, call) || loops.some((l) => within(n, l));
+  const kinds = [];
+  let bad = false;
+  const exprKind = (e) => {
+    if (libExports$2.isIdentifier(e)) {
+      if (e.name === "undefined") return "made";
+      if (f.params.some((p) => binds(p, e.name)) || !ownDecl(f, e.name)) return "copied";
+      return madeOf(f, e.name, call, loops, depth + 1);
+    }
+    if (libExports$2.isMemberExpression(e) || libExports$2.isOptionalMemberExpression(e) || libExports$2.isThisExpression(e) || libExports$2.isAwaitExpression(e)) return "copied";
+    if (libExports$2.isSequenceExpression(e)) return exprKind(e.expressions[e.expressions.length - 1]);
+    if (libExports$2.isAssignmentExpression(e)) return e.operator === "=" ? exprKind(e.right) : "made";
+    if (libExports$2.isLogicalExpression(e) || libExports$2.isConditionalExpression(e)) {
+      const ks = libExports$2.isLogicalExpression(e) ? [exprKind(e.left), exprKind(e.right)] : [exprKind(e.consequent), exprKind(e.alternate)];
+      return ks.every((k) => k === "made") ? "made" : ks.every((k) => k === "copied") ? "copied" : "unknown";
+    }
+    return "made";
+  };
+  walkOwn(f, (n) => {
+    if (libExports$2.isWithStatement(n) || libExports$2.isCallExpression(n) && libExports$2.isIdentifier(n.callee, { name: "eval" })) bad = true;
+    else if (libExports$2.isVariableDeclarator(n) && binds(n.id, name)) {
+      if (!libExports$2.isIdentifier(n.id)) bad = true;
+      else if (n.init && early(n, n.init)) kinds.push(exprKind(n.init));
+    } else if (libExports$2.isAssignmentExpression(n) && libExports$2.isLVal(n.left) && binds(n.left, name)) {
+      if (!libExports$2.isIdentifier(n.left)) bad = true;
+      else if (early(n, n.right)) kinds.push(n.operator === "=" ? exprKind(n.right) : "made");
+    } else if (libExports$2.isUpdateExpression(n) && libExports$2.isIdentifier(n.argument, { name })) {
+      if (early(n, null)) kinds.push("made");
+    } else if ((libExports$2.isForInStatement(n) || libExports$2.isForOfStatement(n)) && binds(n.left, name) || libExports$2.isCatchClause(n) && binds(n.param, name)) bad = true;
+  }, (g) => {
+    if (assignsIn(g, name)) bad = true;
+  });
+  if (bad || !kinds.length) return "unknown";
+  return kinds.includes("made") ? "made" : kinds.every((k) => k === "copied") ? "copied" : "unknown";
 }
 function namesIn(n, at2) {
   const out = [];
@@ -68334,6 +68533,10 @@ function runJob(j) {
       return paramsAt(astOf(j.code), j.offsets);
     case "call-pass":
       return passAt(astOf(j.code), j.items);
+    case "param-same":
+      return paramSame(astOf(j.code), j.items);
+    case "local-made":
+      return localMade(astOf(j.code), j.items);
     case "arg-fields":
       return argFields(astOf(j.code), j.code, j.at, j.args, j.argc);
     case "explain-text":
