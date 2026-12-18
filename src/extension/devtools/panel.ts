@@ -6099,7 +6099,13 @@ function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
   // setRequestHeader 2 秒里停了 40 多次、被当成太频繁不再盯，后面的请求都没记到
   const secret = classifyFields(wireFieldsOf(r), r.time).secret.map((x) => x.f);
   const names = (where: WireField['where']): string[] => [...new Set(secret.filter((g) => g.where === where).map((g) => g.field))].slice(0, 12);
-  const out: CallRecordWatch[] = [{ what: 'xhr-open' }, { what: 'fetch' }];
+  // 2026-12-18 lark：open、fetch 带上这次请求的路径：别的地址（安全脚本定时上报的）在用户正在用页面时不停（call-recorder.ts 的 USER_IDLE）
+  let path = '';
+  try { path = new URL(r.url).pathname; } catch { path = ''; }
+  // 页面给的可能是相对地址（idp/login、../idp/login）：去掉开头的斜杠再找；太短的（/a）不限
+  const tail = path.replace(/^\/+/, '');
+  const urls = tail.length >= 3 ? { urls: [tail] } : {};
+  const out: CallRecordWatch[] = [{ what: 'xhr-open', ...urls }, { what: 'fetch', ...urls }];
   const hs = names('header'), cs = names('cookie');
   if (hs.length) out.push({ what: 'set-header', names: hs });
   if (cs.length) out.push({ what: 'cookie', names: cs });

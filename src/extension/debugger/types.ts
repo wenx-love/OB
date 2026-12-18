@@ -275,6 +275,8 @@ export interface CallRecordWatch {
   what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa' | 'subtle-encrypt' | 'subtle-decrypt' | 'subtle-sign' | 'subtle-digest' | 'subtle-import';
   /** set-header：只在这几个请求头名上停；cookie：只在写这几个 Cookie 时停 */
   names?: string[];
+  /** 2026-12-18 lark：xhr-open / fetch：这次请求的路径。地址里有它的照样停；别的地址在用户正在用页面时不停（见 call-recorder.ts 的 USER_IDLE） */
+  urls?: string[];
 }
 export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; maxMs: number; watches?: CallRecordWatch[] }
 export interface CallRecordFrame {

@@ -497,7 +497,36 @@ const unless = (press: boolean, input = false): string => '(() => { try { const 
  * 给猜的函数和与这次请求无关的脚本里的函数用（见 CallRecordPoint.far）；写字段的函数、有关的脚本里认出的加密函数照旧（按回车登录的页面在按键的处理里加密）
  */
 const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'focus', 'focusin', 'blur', 'focusout', 'mousemove', 'pointermove', 'touchmove'];
-export const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true), UNLESS_INPUT = unless(true, true);
+/**
+ * 2026-12-18 a0 在 lark 复现页上接着量（dist-new2）：点击都送到了，每遍还丢一个按键，账号或密码就错了。丢的那一下页面不在处理输入事件：安全脚本的定时器
+ * 上报（xreplay 每 3 秒、fl 每 5 秒），一串停在 open、setRequestHeader 和十来个编码函数上，前后二三十毫秒，按键正好落在里面。
+ * USER_IDLE：用户最近在用页面（userActivation.isActive：五秒内按过键、点过）时，只在处理用户的一个动作做完的事件（点击、松开、抬起按键、提交……）
+ * 和页面脚本自己造的事件里停，定时器、网络回调、别的事件里不停；用户没在用页面时照旧都停。点击处理里排进去的 Promise 回调还在这个事件里，照样停。
+ * 给猜的函数、无关脚本里的函数（UNLESS_INPUT）和盯着的浏览器自带的 open、fetch、setRequestHeader、Cookie 写入（这次请求的地址照样停）用；
+ * 写字段的函数、有关的脚本里认出的加密函数照旧（点登录以后 await 了再加密的页面也记得到）
+ */
+const DONE_EVENTS = ['click', 'auxclick', 'dblclick', 'contextmenu', 'mouseup', 'pointerup', 'touchend', 'keyup', 'submit', 'change', 'reset', 'paste', 'cut', 'copy', 'drop'];
+export const USER_IDLE = '(() => { try { const g = globalThis; if (!g.document) return true;'
+  + ' const act = (w) => { try { return w.navigator.userActivation.isActive === true } catch { return false } };'
+  + ' if (!act(g) && !(g.top !== g && act(g.top))) return true;'
+  + ' const done = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.isTrusted !== true || ' + JSON.stringify(DONE_EVENTS) + '.indexOf(e.type) >= 0) } catch { return false } };'
+  + ' if (done(g) || (g.parent !== g && done(g.parent)) || (g.top !== g.parent && done(g.top))) return true;'
+  + ' for (let i = 0; i < g.length && i < 8; i++) if (done(g[i])) return true;'
+  + ' return false } catch { return true } })()';
+export const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true), UNLESS_INPUT = unless(true, true) + ' && ' + USER_IDLE;
+/** 地址（第 arg 个实参）里有这几段之一；不是字符串的（URL、Request 对象）当成有 */
+const urlHas = (arg: number, urls: string[]): string => '((s) => { if (typeof s !== "string") return true;'
+  + ' const has = (p) => { const n = s.length, m = p.length; for (let i = 0; i + m <= n; i++) { let j = 0; while (j < m && s[i + j] === p[j]) j++; if (j === m) return true } return false };'
+  + ' return ' + urls.map((u) => 'has(' + JSON.stringify(u) + ')').join(' || ') + ' })(arguments[' + arg + '])';
+/** 盯着的浏览器自带函数的断点什么时候停（见 USER_IDLE） */
+function watchStop(w: CallRecordWatch): string {
+  const only = watchCondition(w), parts = only ? ['(' + only + ')'] : [];
+  const urls = (w.urls ?? []).filter((u) => u.length > 0 && u.length <= 300).slice(0, 4);
+  if ((w.what === 'xhr-open' || w.what === 'fetch') && urls.length) parts.push('(' + urlHas(w.what === 'fetch' ? 0 : 1, urls) + ' || ' + USER_IDLE + ')');
+  else if (w.what === 'xhr-open' || w.what === 'fetch' || w.what === 'set-header' || w.what === 'cookie') parts.push(USER_IDLE);
+  parts.push(UNLESS_REFOCUS);
+  return parts.join(' && ');
+}
 /**
  * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
  * 也就是 >= "N=" 且 < "N>"（'>' 紧跟在 '=' 后面）
@@ -561,7 +590,9 @@ function mergeWatches(ws: CallRecordWatch[]): CallRecordWatch[] {
   for (const w of ws) {
     if (!WATCH_EXPR[w.what]) continue;
     const had = by.get(w.what);
-    if (!had) { by.set(w.what, { what: w.what, ...(w.names?.length ? { names: [...w.names] } : {}) }); continue; }
+    if (!had) { by.set(w.what, { what: w.what, ...(w.names?.length ? { names: [...w.names] } : {}), ...(w.urls?.length ? { urls: [...w.urls] } : {}) }); continue; }
+    if (!had.urls || !w.urls?.length) delete had.urls;
+    else for (const u of w.urls) if (!had.urls.includes(u)) had.urls.push(u);
     if (!had.names || !w.names?.length) { delete had.names; continue; }
     for (const n of w.names) if (!had.names.includes(n)) had.names.push(n);
   }
@@ -1234,7 +1265,7 @@ export class CallRecorder {
           const loc = await this.locationOf(o.objectId);
           // 又换了网页：不下了，新网页最前面那次停下时下。接着下的话，这里求到的可能已经是新网页里的，两边抢着下同一处
           if (doc !== this.docs) break;
-          const only = watchCondition(w), condition = only ? '(' + only + ') && ' + UNLESS_REFOCUS : UNLESS_REFOCUS;
+          const condition = watchStop(w);
           const bp = await this.put('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, condition });
           const id = String(bp?.breakpointId ?? '');
           if (!id) continue;
