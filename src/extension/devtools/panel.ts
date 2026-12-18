@@ -4923,12 +4923,26 @@ let callRecBar: HTMLElement | null = null;
  * app.js（webpack 打包、混淆过）里，原来 300 万个字符以上的脚本不找，记录时一个也没下断点。实测在这个脚本里找一遍约 5 秒
  */
 const ENTRY_SCAN_MAX = 8_000_000;
+/**
+ * 2026-12-18 用户（lark.yuekeyun.com 登录页：app.js 有 5,080,358 个字符，登录、RSA 加密都在里面）：原来只看 300 万个字符以内的脚本，记录时写 password 的函数
+ * 一个也没下断点，记到的 encryptedString 也往外找不到交过来的那一帧（库和业务代码的模块边界、参数是哪一帧传来的、公钥写在哪都看不了），加密位置只能停在库里。
+ * 只针对一个脚本的分析（写字段的函数、记到的调用所在的函数、它往外传值的那几帧、公钥的字面量）和找加密函数一样看到 ENTRY_SCAN_MAX；
+ * 把每个脚本都扫一遍的（找库、找 SM2 公钥、找随机数……）照旧只看 300 万个字符以内的
+ */
+const ONE_SCRIPT_MAX = ENTRY_SCAN_MAX;
 const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
 /**
  * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」）：记录时也在按代码写法挑出的
  * 做计算的函数上等着（shape-candidates.ts，不看名字），最多 SHAPE_POINTS_MAX 个；原文里一处位运算、字符转数字、进制转换都没有的脚本不用解析
  */
 const SHAPE_POINTS_MAX = 80;
+/**
+ * 2026-12-18 用户（lark.yuekeyun.com 登录页，「我要的是所有网站通用」）：页面上还有好几个阿里的安全脚本（验证码、设备指纹、行为采集），里面混淆过的函数
+ * 大多是循环里异或、取字符编码的写法，按写法挑出的 139 个函数里 135 个在它们里面；鼠标一动、一按键它们就调用，记录时页面十秒停了五百多次，点登录发不出请求。
+ * 按写法挑的函数先从和这次请求有关的脚本里挑：写这个字段的函数所在的脚本、发这次请求的调用栈上的脚本。找到了写字段的函数时只从这些脚本里挑；
+ * 没有时别的脚本每个最多挑 SHAPE_PER_SCRIPT 个（按分数），一共不超过 SHAPE_POINTS_MAX 个。认出的加密函数少时空出来的位置只给有关的脚本里的
+ */
+const SHAPE_PER_SCRIPT = 16;
 const SHAPE_MARK = /\^|<<|>>|imul|charCodeAt|fromCharCode|toString\(\s*(?:2|16|32|36)\s*\)/;
 /**
  * 2026-12-17 用户：「记录加密调用点击完要过一会才行……你看看速度能不能加快」。网易云登录后的页面 55 个脚本，点了以后要先把每个脚本分析完
@@ -5198,7 +5212,7 @@ async function onCallFound(index: number, found: CallRecordFound[], tried: numbe
   const bySc = new Map<Script, { offset: number; expr: string }[]>();
   for (const fd of found) {
     const at = frameScriptOffset(fd);
-    if (!at || at.sc.source.length > 3_000_000) { meta.unlisted++; continue; }
+    if (!at || at.sc.source.length > ONE_SCRIPT_MAX) { meta.unlisted++; continue; }
     const l = bySc.get(at.sc) ?? [];
     l.push({ offset: at.offset, expr: fd.expr });
     bySc.set(at.sc, l);
@@ -5238,7 +5252,7 @@ async function onClimbed(points: CallRecordClimbed[]): Promise<void> {
   await listFrameScripts(points.map((c) => ({ ...(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber }), url: c.url })), () => true);
   for (const c of points) {
     const at = frameScriptOffset(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber });
-    if (!at || at.sc.source.length > 3_000_000) continue;
+    if (!at || at.sc.source.length > ONE_SCRIPT_MAX) continue;
     const fns = await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: at.sc.source, at: [{ offset: at.offset, mode: c.fn ? 'loc' as const : 'write' as const }] }, 'rec', '记录加密调用：看 ' + shortUrl(at.sc.url) + ' 里的函数出错');
     const fn = fns?.[0];
     const meta = recPoints[c.index];
@@ -5332,7 +5346,7 @@ async function seedFromNative(row: CallRecordRow): Promise<void> {
   await listFrameScripts(row.what === 'cookie' ? row.frames.slice(0, 2) : row.frames.slice(0, 1), () => callRec.active);
   for (const fr of row.what === 'cookie' ? row.frames.slice(0, 2) : row.frames.slice(0, 1)) {
     const at = frameScriptOffset(fr);
-    if (!at || at.sc.source.length > 3_000_000) continue;
+    if (!at || at.sc.source.length > ONE_SCRIPT_MAX) continue;
     const ask = fr.scriptId + ':' + fr.lineNumber + ':' + fr.columnNumber;
     if (nativeSeedAsked.has(ask)) continue;
     nativeSeedAsked.add(ask);
@@ -5412,7 +5426,7 @@ async function valueChain(start: CallRecordFound[], alive: () => boolean): Promi
       if (seen.has(k) || steps.length >= 8) continue;
       seen.add(k);
       const at = frameScriptOffset(fd);
-      if (!at || at.sc.source.length > 3_000_000) continue;
+      if (!at || at.sc.source.length > ONE_SCRIPT_MAX) continue;
       const sc = at.sc;
       const what = '字段溯源：分析 ' + scriptLabel(sc) + ' 出错';
       const tf = ((await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: [{ offset: at.offset, mode: 'loc' }] }, 'field', what)) ?? [null])[0];
@@ -5465,7 +5479,7 @@ async function hookHeaderWriters(alive: () => boolean, progress: (text: string) 
   const bySc = new Map<Script, { hook: CallRecordHooked; offset: number }[]>();
   for (const h of hooks) {
     const at = frameScriptOffset(h);
-    if (!at || at.sc.source.length > 3_000_000) continue;
+    if (!at || at.sc.source.length > ONE_SCRIPT_MAX) continue;
     const l = bySc.get(at.sc) ?? [];
     l.push({ hook: h, offset: at.offset });
     bySc.set(at.sc, l);
@@ -5749,7 +5763,7 @@ async function startCallRecording(): Promise<void> {
   callRec.note = '';
   updateCallRecBar();
   try {
-    interface Planned { point: CallRecordPoint; key: string; depth: number; pre?: CallRecordFound[]; chain?: ChainArm[]; score?: number }
+    interface Planned { point: CallRecordPoint; key: string; depth: number; pre?: CallRecordFound[]; chain?: ChainArm[]; score?: number; sc?: Script }
     const say = (text: string): void => { callRec.note = text; updateCallRecBar(); };
     // ① 往里追的起点：写这个字段的函数
     const sf = traceSeedsFor;
@@ -5758,18 +5772,19 @@ async function startCallRecording(): Promise<void> {
     const kept = hookSeedsKept;
     if (sf && !seedList.length && kept && sf.value && kept.value === sf.value && kept.field !== sf.field) { seedList.push(...kept.seeds); seedField = kept.field; }
     if (sf && !seedList.length && sf.header) {
-      for (const sc of sf.scan.filter((x) => x.source.length <= 3_000_000 && /headers?\b|setRequestHeader/i.test(x.source)).slice(0, 6)) {
+      for (const sc of sf.scan.filter((x) => x.source.length <= ONE_SCRIPT_MAX && /headers?\b|setRequestHeader/i.test(x.source)).slice(0, 6)) {
         say('正在 ' + shortUrl(sc.url) + ' 里找名字是运行时算出来的请求头写入…');
         const ws = await localTry<{ start: number; end: number }[]>({ job: 'computed-writes', code: sc.source }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错');
         for (const w of ws ?? []) seedList.push({ sc, start: w.start, end: w.end });
       }
     }
     const seeds: Planned[] = [];
+    const seedScs = new Set<Script>();
     const seedsBySc = new Map<Script, TraceSeed[]>();
     for (const s of seedList.slice(0, 24)) { const l = seedsBySc.get(s.sc) ?? []; l.push(s); seedsBySc.set(s.sc, l); }
     for (const [sc, list] of seedsBySc) {
       const d = runtimeOf(sc);
-      if (!d || sc.source.length > 3_000_000) continue;
+      if (!d || sc.source.length > ONE_SCRIPT_MAX) continue;
       say('正在看 ' + shortUrl(sc.url) + ' 里写「' + seedField + '」的函数…');
       const fns = await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: list.map((s) => ({ offset: s.start, end: s.end, mode: 'write' as const })) }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错');
       (fns ?? []).forEach((fn, k) => {
@@ -5777,7 +5792,7 @@ async function startCallRecording(): Promise<void> {
         const tp = tracedPoint(sc, d, fn, '写「' + seedField + '」的函数 ' + (fn.name || '(匿名函数)') + '（' + shortUrl(sc.url) + '）');
         const pre = list[k]?.pre, chain = list[k]?.chain;
         // 2026-12-10 第 4 步：写字段的函数执行期间也记它调用的浏览器自带函数（sort、join、btoa、Date……）
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, point: { ...tp.point, prims: true }, depth: 0, ...(pre?.length ? { pre } : {}), ...(chain?.length ? { chain } : {}) });
+        if (tp && !seeds.some((x) => x.key === tp.key)) { seeds.push({ ...tp, point: { ...tp.point, prims: true }, depth: 0, ...(pre?.length ? { pre } : {}), ...(chain?.length ? { chain } : {}) }); seedScs.add(sc); }
       });
     }
     // ② 认出的加密函数
@@ -5833,7 +5848,7 @@ async function startCallRecording(): Promise<void> {
         const start = cdpPosOf(sc, c.bodyStart, d), end = cdpPosOf(sc, c.end, d);
         if (!start || !end) continue;
         knownKeys.add(k);
-        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + '（' + scriptLabel(sc) + '）', kind: 'shape', what: 'fn', scriptId: d.scriptId, ...pointWhere(sc, d), start, end } });
+        shapes.push({ key: k, depth: -1, score: c.score, sc, point: { label: c.label + '（' + scriptLabel(sc) + '）', kind: 'shape', what: 'fn', scriptId: d.scriptId, ...pointWhere(sc, d), start, end } });
       }
     }
     shapes.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -5861,11 +5876,18 @@ async function startCallRecording(): Promise<void> {
     // 2026-12-14：按写法挑出的函数最多占 SHAPE_POINTS_MAX 个；认出的加密函数少时，空出来的位置给它们
     const entryList = points.filter((x) => !seedKeys.has(x.key));
     const shapeList = shapes.filter((x) => !seedKeys.has(x.key));
+    // 2026-12-18 lark（见 SHAPE_PER_SCRIPT）：和这次请求有关的脚本：写字段的函数所在的、看字段时看过的调用栈上的、选中的请求调用栈上的
+    const near = new Set<Script>([...seedScs, ...(sf?.scan ?? [])]);
+    for (const fr of selReq?.frames ?? []) { const at = frameScriptOffset(fr); if (at) near.add(at.sc); }
+    const nearShapes = shapeList.filter((x) => !!x.sc && near.has(x.sc));
+    const perScript = new Map<Script | undefined, number>();
+    const farShapes = seeds.length ? [] : shapeList.filter((x) => !(x.sc && near.has(x.sc)) && perScript.set(x.sc, (perScript.get(x.sc) ?? 0) + 1).get(x.sc)! <= SHAPE_PER_SCRIPT);
+    const shapeOrder = [...nearShapes, ...farShapes];
     const room = Math.max(0, CALL_POINTS_MAX - seeds.length);
-    let shapeTake = Math.min(shapeList.length, SHAPE_POINTS_MAX, room);
+    let shapeTake = Math.min(shapeOrder.length, SHAPE_POINTS_MAX, room);
     const entryTake = Math.min(entryList.length, room - shapeTake);
-    shapeTake = Math.min(shapeList.length, room - entryTake);
-    const all = [...seeds, ...entryList.slice(0, entryTake), ...shapeList.slice(0, shapeTake)];
+    shapeTake = Math.max(shapeTake, Math.min(nearShapes.length, room - entryTake));
+    const all = [...seeds, ...entryList.slice(0, entryTake), ...shapeOrder.slice(0, shapeTake)];
     const allCount = seeds.length + entryList.length + shapeList.length;
     const sent = all.slice(0, CALL_POINTS_MAX);
     const plan: CallRecordPlan = { points: sent.map((x) => x.point), maxRows: CRYPTO_CALLS_MAX, maxMs: 15 * 60_000, ...(watches.length ? { watches } : {}) };
@@ -7309,7 +7331,7 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
     if (h === true) { k++; continue; }
     if (h === false) {
       const aK = frameScriptOffset(c.frames[k]), aN = frameScriptOffset(c.frames[k + 1]);
-      if (!aK || aK.sc.source.length > 3_000_000) return null;
+      if (!aK || aK.sc.source.length > ONE_SCRIPT_MAX) return null;
       const pk = (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null;
       if (!alive()) return undefined;
       if (!pk) return null;
@@ -7317,7 +7339,7 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
       if (ix === undefined) break;
       // 参数在这一帧往下调用之前可能改过：停在这一帧，交给 callStackRows 按 param-same 认
       if (k >= 1) { const ok = await sameParam(aK, pk[ix], owner, word); if (!alive()) return undefined; if (!ok) break; }
-      if (!aN || aN.sc.source.length > 3_000_000) return null;
+      if (!aN || aN.sc.source.length > ONE_SCRIPT_MAX) return null;
       const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
       if (!alive()) return undefined;
       // 闭包、全局、对象的属性里的（读不到）：看不出来；现拼的、看不出是哪个实参的（展开、apply、回调）照旧停在这里
@@ -7329,7 +7351,7 @@ async function holderBeyond(c: CallRecordRow, a: CallValue, owner: LocalOwner, w
     while (j < c.frames.length && holds(j) === undefined) j++;
     if (j < c.frames.length && holds(j) === true) { k = j; continue; }
     const atK = frameScriptOffset(c.frames[k]), atN = frameScriptOffset(c.frames[k + 1]);
-    if (!atK || !atN || atK.sc.source.length > 3_000_000 || atN.sc.source.length > 3_000_000) return null;
+    if (!atK || !atN || atK.sc.source.length > ONE_SCRIPT_MAX || atN.sc.source.length > ONE_SCRIPT_MAX) return null;
     const ps = (await localTry<(string[] | null)[]>({ job: 'fn-params', code: atK.sc.source, offsets: [atK.offset] }, owner, word + '位置：看 ' + shortUrl(atK.sc.url) + ' 里函数的参数出错'))?.[0] ?? null;
     if (!alive()) return undefined;
     if (!ps) return null;
@@ -7408,13 +7430,13 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
     // 2026-12-18 8e 的反例：读到的下一帧里没有这个值时，那一行交过去的不是现拼的（取属性、闭包、全局的名字、自己的变量、参数）就说不准是那一行拼的：不标，退回按库的边界
     if (h && h.frame + 1 < c.frames.length && h.frame + 1 < (c.read ?? 1)) {
       const aK = frameScriptOffset(c.frames[h.frame]), aN = frameScriptOffset(c.frames[h.frame + 1]);
-      const pk = aK && aK.sc.source.length <= 3_000_000 ? (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null : null;
+      const pk = aK && aK.sc.source.length <= ONE_SCRIPT_MAX ? (await localTry<(string[] | null)[]>({ job: 'fn-params', code: aK.sc.source, offsets: [aK.offset] }, owner, word + '位置：看参数出错'))?.[0] ?? null : null;
       if (!alive()) return null;
       const ix = pk ? h.names.map((n) => pk.indexOf(n)).find((i) => i >= 0) : undefined;
       // 参数在这一帧往下调用之前可能改过：不看外面那一行，交给下面按 param-same 认
       let keep = ix !== undefined;
       if (keep && h.frame >= 1 && aK && pk) { keep = await sameParam(aK, pk[ix!], owner, word); if (!alive()) return null; }
-      if (keep && ix !== undefined && aN && aN.sc.source.length <= 3_000_000) {
+      if (keep && ix !== undefined && aN && aN.sc.source.length <= ONE_SCRIPT_MAX) {
         const ps2 = (await localTry<({ kind: string } | null)[]>({ job: 'call-pass', code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + '位置：看调用的实参出错'))?.[0] ?? null;
         if (!alive()) return null;
         // 那一行交过去的是那个函数在调用前写进对象属性的现拼的值（o.d = o.d + '#'; md5(o.d)）：标在那一帧，在那个函数里拼的
@@ -7432,7 +7454,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
     if (h.frame >= 1) {
       // 这个值在这一帧是参数还是函数里的变量
       const at = frameScriptOffset(c.frames[h.frame]);
-      const ps = at && at.sc.source.length <= 3_000_000 ? await localTry<(string[] | null)[]>({ job: 'fn-params', code: at.sc.source, offsets: [at.offset] }, owner, word + '位置：看 ' + shortUrl(at.sc.url) + ' 里函数的参数出错') : null;
+      const ps = at && at.sc.source.length <= ONE_SCRIPT_MAX ? await localTry<(string[] | null)[]>({ job: 'fn-params', code: at.sc.source, offsets: [at.offset] }, owner, word + '位置：看 ' + shortUrl(at.sc.url) + ' 里函数的参数出错') : null;
       if (!alive()) return null;
       const names = ps?.[0] ?? null;
       if (!names) continue;
@@ -7465,7 +7487,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   if (biz < 0 && libLike && c.frames.length > 2) {
     const ats = c.frames.slice(0, 10).map((fr) => frameScriptOffset(fr));
     const sc0 = ats[0]?.sc;
-    if (sc0 && sc0.source.length <= 3_000_000 && ats.every((a) => !a || a.sc === sc0)) {
+    if (sc0 && sc0.source.length <= ONE_SCRIPT_MAX && ats.every((a) => !a || a.sc === sc0)) {
       const mods = await localTry<({ start: number; end: number } | null)[]>({ job: 'module-at', code: sc0.source, offsets: ats.map((a) => (a ? a.offset : -1)) }, owner, word + '位置：看 ' + shortUrl(sc0.url) + ' 里的模块出错');
       if (!alive()) return null;
       const m0 = mods?.[0];
@@ -7762,7 +7784,7 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
   out.push(paramBox(rsaRows));
   // 公钥（模）写在哪：调用栈上的脚本先找，再找别的脚本，再找更早的返回内容
   const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x);
-  const order = [...new Set([...onStack, ...scripts])].filter((sc) => sc.source.length <= 3_000_000).slice(0, 40);
+  const order = [...new Set([...onStack, ...scripts])].filter((sc) => sc.source.length <= ONE_SCRIPT_MAX).slice(0, 40);
   let keyLine: HTMLElement | null = null;
   for (const sc of order) {
     const spot = await localTry<{ start: number; end: number; how: 'der' | 'hex' } | null>({ job: 'rsa-key-spot', code: sc.source, n: rsa.n }, 'field', '加密方式核对：在 ' + shortUrl(sc.url) + ' 里找公钥出错');
@@ -10676,7 +10698,7 @@ async function decryptCallerAt(c: CallRecordRow, layers: CallRecordRow[], alive:
   if (file > 0 && file <= next) return file;
   if (file > 0 && !LIB_URL.test(c.frames[file].url) && (LIB_URL.test(f0.url) || CRYPTO_FILE.test(f0.url.split(/[?#]/)[0].split('/').pop() ?? ''))) return file;
   const ats = c.frames.slice(0, file > 0 ? file : 10).map((fr) => frameScriptOffset(fr)), sc = ats[0]?.sc;
-  if (ats.length > 2 && sc && sc.source.length <= 3_000_000 && CRYPTO_LIB_CODE.test(sc.source)) {
+  if (ats.length > 2 && sc && sc.source.length <= ONE_SCRIPT_MAX && CRYPTO_LIB_CODE.test(sc.source)) {
     const mods = await localTry<({ start: number; end: number } | null)[]>({ job: 'module-at', code: sc.source, offsets: ats.map((a) => (a ? a.offset : -1)) }, 'resp', '解密位置：看 ' + shortUrl(sc.url) + ' 里的模块出错');
     if (!alive()) return null;
     const m = mods?.[0], out = m && CRYPTO_LIB_CODE.test(sc.source.slice(m.start, m.end)) ? ats.findIndex((a, i) => i > 0 && !!a && (a.offset < m.start || a.offset >= m.end)) : -1;
@@ -10724,7 +10746,7 @@ async function staticDecryptPlace(c: CallRecordRow, from: number, value: string,
   const k = cipherLook(value);
   for (let i = from; i > 0 && i < c.frames.length && i < from + 3; i++) {
     const at = frameScriptOffset(c.frames[i]);
-    if (!at || at.sc.source.length > 3_000_000) break;
+    if (!at || at.sc.source.length > ONE_SCRIPT_MAX) break;
     const holds = [...c.args.filter((a) => a.frame === i && looksSame(a, k)), ...(c.longs ?? []).filter((a) => a.frame === i && sameLong(a, k.long))].map((a) => a.name.split('.')[0]);
     const u = await localTry<KeyUses>({ job: 'key-uses', code: at.sc.source, at: at.offset, holds: [...new Set(holds)] }, 'resp', '解密位置：分析 ' + shortUrl(at.sc.url) + ' 出错');
     if (!alive()) return null;
@@ -10749,7 +10771,7 @@ const ASYM_CALL = /rsa|sm2|jsencrypt|privateDecrypt/i;
  */
 async function keySiteUses(at: LocalSite, from: string, many: boolean, alive: () => boolean): Promise<{ uses: KeyUses['uses']; key: boolean } | null | undefined> {
   const { u, site } = at, asym = !site.cipher && ASYM_CALL.test(site.callee);
-  if (site.cipher || (!asym && !many) || u.code.length > 3_000_000) return null;
+  if (site.cipher || (!asym && !many) || u.code.length > ONE_SCRIPT_MAX) return null;
   const what = '解密位置：分析 ' + shortUrl(u.sc.url) + ' 出错';
   const found: KeyUses['uses'] = [], stored: string[] = [];
   const look = async (offset: number): Promise<KeyUses | null> => {
@@ -10936,7 +10958,7 @@ function codeRow(src: CodeSrc, start: number, end: number, tag: string, where: s
  * 返回 null：用户已经点了别的
  */
 async function codePlaceRows(src: CodeSrc, at: { start: number; end: number; fn: string }, word: '解密' | '加密', owner: LocalOwner, alive: () => boolean, isCall = true, name = word + '位置'): Promise<HTMLElement[] | null> {
-  if (src.code.length > 3_000_000) return [];
+  if (src.code.length > ONE_SCRIPT_MAX) return [];
   const res = await localTry<ChainResult>({ job: 'call-chain', code: src.code, offset: at.start }, owner, word + '位置：分析 ' + shortUrl(src.sc.url) + ' 出错');
   if (!alive()) return null;
   if (!res || !res.rows.length) return [];

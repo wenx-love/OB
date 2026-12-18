@@ -236,6 +236,10 @@ const STALL_POINT_HITS = 4;
  * awaitPromise 时 V8 在微任务里才答复：页面正在执行的那段脚本没执行完，就一直不答复
  */
 const PROBE_EXPR = '(async () => {})()';
+/** 一个点在哪个脚本（见 SCRIPT_NOISE_TASKS）：有地址的按地址（刷新后、iframe 里的那一份算同一个），eval 出来的按哈希 */
+const scriptKeyOf = (p: CallRecordPoint): string => p.url || (p.hash ? 'h:' + p.hash : 's:' + p.scriptId);
+/** 写给人看的脚本名字 */
+const scriptNameOf = (p: CallRecordPoint): string => (p.url ? p.url.split(/[?#]/)[0].split('/').pop() || p.url : 'eval 生成的脚本');
 const GROUP = 'ob-recover-call-record';
 /**
  * 2026-12-15 网易云音乐（用户：记录时刷新页面后卡十几秒，「怎么正确怎么来，要严谨」）：检查副作用的求值，每次都要把下了断点的函数全部重新改一遍
@@ -276,6 +280,25 @@ const NOISE_HITS = 24;
 const PAUSE_BUDGET = 150;
 /** 按总次数撤的函数这段时间里至少停了几次（停得少的不撤：发一次请求时经过的那一串函数各停一两次） */
 const BUDGET_MIN_HITS = 10;
+/**
+ * 2026-12-18 用户（lark.yuekeyun.com 登录页：开始记录后点登录，页面一直停着，/idp/loginAccountAndPwd 发不出去；「我要的是所有网站通用」）。
+ * 页面上阿里的安全脚本（fireyejs.js、et_f.js、feilin）混淆过，里面几十个按写法挑出的函数（循环里异或、取字符编码），鼠标、键盘一动就调用；
+ * 每个函数十秒里只停六到十三次，按函数数的几条（NOISE_HITS、BUDGET_MIN_HITS）一次只撤得掉一个：开始记录后移动鼠标、填表、点登录，页面停了近六百次、空了九秒。
+ * 取过的源码留着（见 rawSource，原来每往上找到一批调用者都重新取一遍几百 KB 的源码）、加上这条以后，同样的操作停三百次，页面没有超过 0.4 秒的空档。
+ * 真实页面上 et_f.js 是把鼠标数据攒起来一段执行里一起编码的（3 秒里 200 次停在 5 段执行里），不够这条的段数，靠按函数撤的那几条；
+ * 这条管的是每个事件里都调用一回的写法（每下鼠标停十几次、分在几个脚本里）：一秒移几下鼠标就整组撤掉，不用一个个撤。
+ * 按脚本看：SCRIPT_NOISE_MS 里同一个脚本里猜的函数停了 SCRIPT_NOISE_HITS 次以上，分在 SCRIPT_NOISE_TASKS 段以上不同的脚本执行里（鼠标、键盘事件，定时器，各是一段），
+ * 停到的有 SCRIPT_NOISE_FNS 个以上，就是这个脚本一直在跑：停到的都撤掉，这个脚本记成停得密的，以后它里面猜的函数停一次就撤。
+ * 一次请求里算加密是一段（或 await 隔开的几段）执行，停得再多也不按这条撤；用户连着点几次、页面加载时一连发十几个请求、每次调用一回签名函数的（几秒里十来段，每段停在签名函数和它的几层调用者上）也不撤。
+ * 分段靠 watchStall 的探测：页面执行完一段脚本时它答复。
+ * 写字段的函数所在的脚本不按这条撤（算法多半就在那里）；认出的加密函数、写字段的函数本来就不是猜的
+ */
+const SCRIPT_NOISE_MS = 3000;
+const SCRIPT_NOISE_HITS = 60;
+const SCRIPT_NOISE_TASKS = 20;
+const SCRIPT_NOISE_FNS = 3;
+/** 取过的源码一共留多少个字符（见 rawSource）：一份 5 MB 的打包脚本加上几份小的 */
+const RAW_KEEP_CHARS = 20_000_000;
 /**
  * 2026-12-15 DeepSeek 验收 H（Bilibili：开始记录后刷新，页面卡了四十多秒，堆涨到两 GB 多，「页面停着（OOM）」）。刷新后第一个请求的 w_rid
  * 是在 Vue 挂载 → 请求中间件这一串调用里算的，停下时调用栈有 180 层。V8 每停一次，要给每个调试会话把每一层的作用域都拷一份：实测只开一个会话、
@@ -694,6 +717,13 @@ export class CallRecorder {
   /** 猜的函数最近 NOISE_WINDOW_MS 里每次停下的时间；记录的暂停最近 NOISE_WINDOW_MS 里每次的时间（见 noteNoise） */
   private noise = new Map<number, number[]>();
   private pauseTimes: number[] = [];
+  /** 每个脚本里猜的函数最近 SCRIPT_NOISE_MS 里每次停下：时间、第几段执行（探测的编号）、哪个函数；停得密的脚本（见 SCRIPT_NOISE_TASKS） */
+  private scriptNoise = new Map<string, { t: number; task: number; i: number }[]>();
+  private noisyScripts = new Set<string>();
+  /** 取过的源码（见 rawSource）：键是第几个网页、脚本编号、哈希 */
+  private raws = new Map<string, string>();
+  /** 停下时没有在途的探测：各算一段 */
+  private looseTasks = 0;
   /** 盯着浏览器自带函数的那一次写字段的调用从什么时候开始盯（见 PRIM_SLOW_MS）；primsSlow：这份文档里盯的那一次太慢，之后不再盯；primsOff：页面的堆涨多了，这份文档里不再盯（见 onHeap） */
   private primArmedAt = 0;
   private primsSlow = false;
@@ -968,6 +998,9 @@ export class CallRecorder {
     this.stallHits.clear();
     this.noise.clear();
     this.pauseTimes = [];
+    this.scriptNoise.clear();
+    this.noisyScripts.clear();
+    this.raws.clear();
     this.rescued = 0;
     this.heapVia = undefined;
     this.primArmedAt = 0; this.primsSlow = false; this.primsOff = false; this.heapMin = null; this.heapAt = 0; this.heapSoft = false; this.heapOver = 0; this.heapHard = 0;
@@ -1670,13 +1703,26 @@ export class CallRecorder {
     }
   }
 
-  /** 一份脚本的源码，不留着（留着的份数有限，见 keepText）；取不到给 null */
+  /**
+   * 一份脚本的源码；取不到给 null。2026-12-18 lark（app.js 5 MB，后台没留它的源码）：往上找到调用者时每加一批都要对着同一个地址的几份脚本看一遍（见 noteOthers），
+   * 原来每次都重新取：点一次登录停了 44 次、取了 47 次源码，每次停一百多毫秒。取过的按编号、哈希和第几个网页留几份（见 RAW_KEEP_CHARS）
+   */
   private async rawSource(scriptId: string): Promise<string | null> {
-    const had = this.hooks.script?.(scriptId)?.source;
-    if (had) return had;
+    const at = this.hooks.script?.(scriptId);
+    if (at?.source) return at.source;
+    const key = this.docs + ':' + scriptId + ':' + (at?.hash ?? '');
+    const kept = this.raws.get(key);
+    if (kept !== undefined) return kept;
     try {
       const r = await this.send('Debugger.getScriptSource', { scriptId });
-      return typeof r?.scriptSource === 'string' ? r.scriptSource : null;
+      const src = typeof r?.scriptSource === 'string' ? r.scriptSource : null;
+      if (src && src.length <= RAW_KEEP_CHARS) {
+        this.raws.set(key, src);
+        let total = 0;
+        for (const v of this.raws.values()) total += v.length;
+        for (const [k, v] of this.raws) { if (total <= RAW_KEEP_CHARS || this.raws.size <= 1) break; this.raws.delete(k); total -= v.length; }
+      }
+      return src;
     } catch { return null; }
   }
 
@@ -2263,6 +2309,7 @@ export class CallRecorder {
       this.unarm(i, 'hot');
       this.hooks.log('info', '记录加密调用：' + plan.points[i].label + ' ' + NOISE_WINDOW_MS / 1000 + ' 秒里停了 ' + l.length + ' 次（页面一直在调用它，多半是广告、上报之类的代码），不再记录它，免得拖慢页面');
     }
+    this.noteScriptNoise(points, now);
     const total = this.pauseTimes.length;
     if (total < PAUSE_BUDGET) return;
     const off: [number, number][] = [];
@@ -2277,6 +2324,32 @@ export class CallRecorder {
     for (const [i] of off) { this.noise.delete(i); this.unarm(i, 'hot'); }
     this.hooks.log('info', '记录加密调用：' + NOISE_WINDOW_MS / 1000 + ' 秒里停了 ' + total + ' 次，停得太密，撤掉这段时间里停了 ' + BUDGET_MIN_HITS + ' 次以上的 ' + off.length + ' 个猜的函数（'
       + off.slice(0, 3).map(([i, n]) => plan.points[i].label + ' ' + n + ' 次').join('、') + (off.length > 3 ? ' 等' : '') + '），免得拖慢页面');
+  }
+
+  /** 停在猜的函数上、继续运行以后（见 SCRIPT_NOISE_TASKS）：按脚本数，一直在跑的脚本里猜的函数都撤掉 */
+  private noteScriptNoise(points: number[], now: number): void {
+    const plan = this.plan;
+    if (!this.active || !plan) return;
+    // 这一次停在第几段执行里：watchStall 刚发的、或还没答复的探测
+    const task = this.probe ? this.probe.gen : -1 - ++this.looseTasks;
+    let seedOwn: Set<string> | null = null;
+    for (const i of new Set(points)) {
+      if (!this.guessed(i) || this.muted.has(i)) continue;
+      const k = scriptKeyOf(plan.points[i]);
+      seedOwn ??= new Set(plan.points.slice(0, this.initial).filter((p) => p.kind === 'traced').map(scriptKeyOf));
+      if (seedOwn.has(k)) continue;
+      if (this.noisyScripts.has(k)) { this.unarm(i, 'hot'); continue; }
+      const l = (this.scriptNoise.get(k) ?? []).filter((x) => now - x.t <= SCRIPT_NOISE_MS);
+      l.push({ t: now, task, i });
+      this.scriptNoise.set(k, l);
+      const fns = [...new Set(l.map((x) => x.i))].filter((j) => !this.muted.has(j));
+      if (l.length < SCRIPT_NOISE_HITS || new Set(l.map((x) => x.task)).size < SCRIPT_NOISE_TASKS || fns.length < SCRIPT_NOISE_FNS) continue;
+      this.noisyScripts.add(k);
+      this.scriptNoise.delete(k);
+      for (const j of fns) this.unarm(j, 'hot');
+      this.hooks.log('info', '记录加密调用：' + scriptNameOf(plan.points[i]) + ' 里猜的 ' + fns.length + ' 个函数 ' + SCRIPT_NOISE_MS / 1000 + ' 秒里在 ' + new Set(l.map((x) => x.task)).size
+        + ' 段不同的脚本执行里一共停了 ' + l.length + ' 次（这个脚本一直在跑：鼠标、键盘事件，定时器里都在调用，多半是安全、上报之类的代码），不再记录它们；这个脚本里别的猜的函数停一次就撤，免得拖慢页面');
+    }
   }
 
   /**
