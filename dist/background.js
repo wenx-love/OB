@@ -4921,6 +4921,37 @@ class TinyForward {
     this.held.clear();
   }
 }
+class FloodMeter {
+  constructor(perSec = 5e3, secs = 5, now = Date.now) {
+    this.perSec = perSec;
+    this.secs = secs;
+    this.now = now;
+    this.counts = new Array(secs).fill(0);
+    this.stamps = new Array(secs).fill(-Infinity);
+  }
+  counts;
+  stamps;
+  done = false;
+  add() {
+    if (this.done) return false;
+    const s = Math.floor(this.now() / 1e3), slot = (s % this.secs + this.secs) % this.secs;
+    if (this.stamps[slot] !== s) {
+      this.stamps[slot] = s;
+      this.counts[slot] = 0;
+    }
+    this.counts[slot]++;
+    if (this.counts[slot] % 64 || this.total() < this.perSec * this.secs) return false;
+    this.done = true;
+    return true;
+  }
+  /** 最近 secs 秒里一共多少段 */
+  total() {
+    const s = Math.floor(this.now() / 1e3);
+    let t = 0;
+    for (let i = 0; i < this.secs; i++) if (s - this.stamps[i] < this.secs) t += this.counts[i];
+    return t;
+  }
+}
 const CHALLENGE_STATUSES = /* @__PURE__ */ new Set([202, 401, 403, 412, 429, 503]);
 const REDIRECTS = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
 const CHALLENGE_SCRIPT_MAX = 3e6;
@@ -5460,6 +5491,64 @@ function setSkipDebuggerStatements(tabId, enabled) {
   }
   for (const [k, st] of anonByHash) if (k.startsWith(tabId + "|")) delete st.mute;
 }
+const floodMeters = /* @__PURE__ */ new Map();
+const pauseOurs = /* @__PURE__ */ new Map();
+const floodOff = /* @__PURE__ */ new Set();
+const scriptNoticesOff = (tabId) => floodOff.has(tabId);
+const FLOOD_OFF_WHY = "这一页的主页面每秒新建上千段脚本（反调试），插件停收了脚本通知，断点和记录加密调用用不了；刷新页面后重新开始";
+function noteFlood(tabId, params) {
+  if (floodOff.has(tabId) || !isTinyAnonymous(params)) return;
+  let m = floodMeters.get(tabId);
+  if (!m) {
+    m = new FloodMeter();
+    floodMeters.set(tabId, m);
+  }
+  if (!m.add()) return;
+  floodOff.add(tabId);
+  void stopScriptNotices(tabId, m.total());
+}
+async function stopScriptNotices(tabId, count) {
+  log(tabId, "warn", "主页面 5 秒内新建了 " + count + " 段很短的匿名脚本（反调试），插件停收这个页面的脚本通知，免得 DevTools 卡死");
+  try {
+    await hooks.onScriptFlood?.(tabId);
+  } catch {
+  }
+  if (!attachedTabs.has(tabId) || !floodOff.has(tabId)) return;
+  const key = tk(tabId, ""), paused = () => (stopNow.get(key) ?? 0) > 0, ours = heldForStorm.has(tabId) || pauseOurs.get(tabId) === true;
+  if (paused() && ours) await sendCommand(tabId, "Debugger.resume", {}).catch(() => void 0);
+  await sendCommand(tabId, "Debugger.disable", {}).catch(() => void 0);
+  if (!attachedTabs.has(tabId)) return;
+  if (paused()) {
+    if (ours) await sendCommand(tabId, "Debugger.resume", {}).catch(() => void 0);
+    stopNow.set(key, 0);
+    pauseOurs.delete(tabId);
+    if (heldForStorm.delete(tabId)) emit(tabId, { type: "debugger-event", event: { kind: "antidebug-released" } });
+    else {
+      hooks.onResumed?.(tabId);
+      emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
+    }
+  }
+  if (!floodOff.has(tabId)) return;
+  const m = mutedDebugger.get(tabId);
+  if (m) {
+    for (const [k, b] of [...m]) if (!b.sid) m.delete(k);
+  }
+  for (const k of [...anonByHash.keys()]) if (k.startsWith(tk(tabId, "") + "|")) anonByHash.delete(k);
+  heldForStorm.delete(tabId);
+  emit(tabId, { type: "debugger-event", event: { kind: "script-flood", count, seconds: 5 } });
+}
+async function resumeScriptNotices(tabId) {
+  floodMeters.delete(tabId);
+  if (!floodOff.delete(tabId) || !attachedTabs.has(tabId)) return;
+  try {
+    await sendCommand(tabId, "Debugger.enable", {});
+    await sendCommand(tabId, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
+    await sendCommand(tabId, "Debugger.setAsyncCallStackDepth", { maxDepth: 16 }).catch(() => void 0);
+    log(tabId, "info", "页面换了，重新收脚本通知");
+  } catch (e) {
+    log(tabId, "error", "重新打开 Debugger 没成功：" + String(e?.message ?? e));
+  }
+}
 function markPaused(tabId, sid, params) {
   stopNow.set(tk(tabId, sid), ++stopCount);
   if (params) params.obStop = stopCount;
@@ -5496,6 +5585,11 @@ function clearDebuggerSkipState(tabId, keepMutes) {
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
   heldForStorm.delete(tabId);
+  if (!keepMutes) {
+    floodOff.delete(tabId);
+    floodMeters.delete(tabId);
+    pauseOurs.delete(tabId);
+  }
   reqMeta.delete(tabId);
 }
 function guardMutedStorm(tabId, sid, hash) {
@@ -5678,6 +5772,7 @@ function pageResetEvent(tabId) {
   if (resetAwaitingDocument.has(tabId)) return;
   resetAwaitingDocument.add(tabId);
   clearDebuggerSkipState(tabId, true);
+  void resumeScriptNotices(tabId);
   hooks.onReset?.(tabId, "page navigated or reloaded");
 }
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -5698,6 +5793,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Debugger.paused") {
     markPaused(tabId, "", params);
+    pauseOurs.set(tabId, Array.isArray(params?.hitBreakpoints) && params.hitBreakpoints.length > 0 || params?.reason === "step");
     if (params?.reason === "instrumentation") return;
     const p = params;
     if (p?.reason === "other" && firstStmtScripts.get(tabId)?.has(String(p.callFrames?.[0]?.location?.scriptId ?? ""))) {
@@ -5714,6 +5810,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     deliverPaused(tabId, p);
   } else if (method === "Debugger.resumed") {
     stopNow.set(tk(tabId, ""), 0);
+    pauseOurs.delete(tabId);
     if (heldForStorm.delete(tabId)) {
       emit(tabId, { type: "debugger-event", event: { kind: "antidebug-released" } });
       return;
@@ -5927,6 +6024,7 @@ async function sendQuiet(tabId, method, stop) {
   }
 }
 async function setUserBreakpoint(tabId, at) {
+  if (floodOff.has(tabId)) throw new Error(FLOOD_OFF_WHY);
   const pos = { lineNumber: Math.max(0, Math.floor(at.lineNumber)), columnNumber: Math.max(0, Math.floor(at.columnNumber)) };
   if (at.url || at.scriptHash) {
     const r2 = await sendCommand(tabId, "Debugger.setBreakpointByUrl", { ...at.url ? { url: at.url } : { scriptHash: at.scriptHash }, ...pos });
@@ -6085,6 +6183,7 @@ function handlePaused(tabId, params) {
   emit(tabId, { type: "debugger-event", event: { kind: "paused", info } });
 }
 function handleScriptParsed(tabId, params) {
+  noteFlood(tabId, params);
   let metas = scriptMeta.get(tabId);
   if (!metas) {
     metas = /* @__PURE__ */ new Map();
@@ -7698,6 +7797,15 @@ setHooks({
     callFinishers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转了" : "调试器断开了");
     wasmMods.delete(tabId);
     postPanel(tabId, { type: "debugger-event", event: { kind: "page-reset", reason } });
+  },
+  // 2026-12-18：页面刷脚本，要停收脚本通知了：用到 Debugger 的先收尾（记录加密调用、跟踪要撤自己的断点），攒着没转的小脚本不再转
+  onScriptFlood: async (tabId) => {
+    const why = "这一页的主页面每秒新建上千段脚本（反调试），插件停收了脚本通知";
+    forgetTiny(tabId);
+    await callRecorders.get(tabId)?.stop(why).catch(() => void 0);
+    await vmTracers.get(tabId)?.stop(why).catch(() => void 0);
+    callFinishers.get(tabId)?.reset(why);
+    manualCaptures.get(tabId)?.onReset();
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -8040,6 +8148,7 @@ async function handlePanelCommand(msg, port) {
       case "call-record-start": {
         let data;
         try {
+          if (scriptNoticesOff(msg.tabId)) throw new Error(FLOOD_OFF_WHY);
           data = { success: true, ...await getOrCreateRecorder(msg.tabId).start(msg.plan) };
         } catch (e) {
           data = { success: false, error: String(e?.message ?? e) };

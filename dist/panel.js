@@ -2069,17 +2069,17 @@ function computeCapturePlan(source, ownerStart, ast) {
         owned = holds && parent.start === ownerStart;
       }
       if (!owned) return;
-      const paramNames = [];
+      const paramNames2 = [];
       for (const p of node.params) {
-        if (libExports.isIdentifier(p)) paramNames.push(p.name);
+        if (libExports.isIdentifier(p)) paramNames2.push(p.name);
         else {
-          found.plan = { supported: false, reason: "non-identifier parameter (destructuring/default/rest) is not supported", returns: [], paramNames };
+          found.plan = { supported: false, reason: "non-identifier parameter (destructuring/default/rest) is not supported", returns: [], paramNames: paramNames2 };
           path.stop();
           return;
         }
       }
       if (!libExports.isBlockStatement(node.body) || !node.loc || !node.body.loc) {
-        found.plan = { supported: false, reason: "expression-bodied function has no block body to place return/closing breakpoints", returns: [], paramNames };
+        found.plan = { supported: false, reason: "expression-bodied function has no block body to place return/closing breakpoints", returns: [], paramNames: paramNames2 };
         path.stop();
         return;
       }
@@ -2100,7 +2100,7 @@ function computeCapturePlan(source, ownerStart, ast) {
         entry: pos(entryLoc),
         returns,
         closing: pos({ line: end.line, column: Math.max(0, end.column - 1) }),
-        paramNames
+        paramNames: paramNames2
       };
       path.stop();
     }
@@ -3280,7 +3280,7 @@ function heldDecoderResults(ast, pos2, values, calls) {
 const clip$1 = (s, n = 80) => s.length > n ? s.slice(0, n) + "…" : s;
 const range = (n) => n && n.start != null && n.end != null ? [n.start, n.end] : void 0;
 const compact$1 = (n) => generate(n, { compact: true }).code;
-const keyOf$1 = (n) => n.type + ":" + n.start + ":" + n.end;
+const keyOf$2 = (n) => n.type + ":" + n.start + ":" + n.end;
 function lineStarts(source) {
   const out = [0];
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) out.push(i + 1);
@@ -3568,13 +3568,13 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
       testPath = p.get("discriminant");
       blocks.cases = p.node.cases.map((c) => ({
         label: c.test ? clip$1(text(c.test), 20) : "default",
-        test: c.test ? conditionTexts.get(keyOf$1(c)) ?? text(c.test) : null,
+        test: c.test ? conditionTexts.get(keyOf$2(c)) ?? text(c.test) : null,
         range: [c.consequent[0]?.start ?? c.end, c.end],
         // 末尾不是 break / return / throw / continue 的 case 会贯穿到下一个 case（保守：其余写法都当作会贯穿）
         fallsThrough: !(c.consequent.length && ["BreakStatement", "ReturnStatement", "ThrowStatement", "ContinueStatement"].includes(c.consequent[c.consequent.length - 1].type) && !(libExports.isBreakStatement(c.consequent[c.consequent.length - 1]) && c.consequent[c.consequent.length - 1].label))
       }));
     } else return;
-    const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf$1(n)) ?? text(testPath.node) : null;
+    const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf$2(n)) ?? text(testPath.node) : null;
     const whole = [n.start, n.end ?? n.start];
     const reasons = evalText ? stableSince(testPath, evalText, whole, kind === "logical" ? "左边" : "条件") : [];
     const overwritten = structuralTaken === void 0 ? overwrittenOf(testPath, blocks, whole) : void 0;
@@ -4364,20 +4364,20 @@ function buildExportCheck(plan, values, args, opts = {}) {
   return "(function () { var __ob_guard = 0" + (opts.node?.length ? ", __ob_g = globalThis" : "") + "; return " + rest + "; })()";
 }
 function pageFunctionAt(ast, source, s, e) {
-  let within = null;
+  let within2 = null;
   let around2 = null;
   traverse$3(ast, {
     Function(p) {
       const n2 = p.node;
       if (n2.start == null || n2.end == null) return;
       if (n2.start >= s && n2.end <= e) {
-        if (!within || n2.start < within.node.start) within = p;
+        if (!within2 || n2.start < within2.node.start) within2 = p;
         return;
       }
       if (n2.start <= s && n2.end >= s) around2 = p;
     }
   });
-  const fn = within ?? around2;
+  const fn = within2 ?? around2;
   if (!fn) return null;
   const n = fn.node;
   const parent = fn.parentPath;
@@ -9551,7 +9551,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CB5ZQm8R.js",
+          "/assets/decoder-analysis.worker-BV7qjl0z.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -12990,7 +12990,7 @@ function namesIn$1(n, at) {
       break;
     }
     if (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
-      const k = keyOf(x.property, x.computed) ?? (at && x.computed ? constString(at, x.property)?.value ?? null : null);
+      const k = keyOf$1(x.property, x.computed) ?? (at && x.computed ? constString(at, x.property)?.value ?? null : null);
       if (k) out.push(k);
       x = x.object;
       continue;
@@ -13014,7 +13014,7 @@ function usedAsHeaders(p, obj) {
     if (!par) return false;
     const n = par.node;
     if (par.isObjectProperty() && n.value === r.node && !par.parentPath?.isObjectPattern()) {
-      const k = keyOf(n.key, n.computed);
+      const k = keyOf$1(n.key, n.computed);
       return !!k && HEADERISH.test(k);
     }
     if (par.isAssignmentExpression() && n.right === r.node) return isHeaderish(n.left, par);
@@ -13033,7 +13033,7 @@ function writesHeader(kind, p) {
   if (!obj || !host) return false;
   const h = host.node;
   if (host.isObjectProperty() && h.value === obj.node) {
-    const k = keyOf(h.key, h.computed) ?? (h.computed ? constString(host, h.key)?.value ?? null : null);
+    const k = keyOf$1(h.key, h.computed) ?? (h.computed ? constString(host, h.key)?.value ?? null : null);
     return !!k && HEADERISH.test(k);
   }
   if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left, p);
@@ -13054,7 +13054,7 @@ function conditionalArms(p, crossSelf = false) {
   }
   return out;
 }
-const keyOf = (k, computed) => {
+const keyOf$1 = (k, computed) => {
   if (!computed && libExports.isIdentifier(k)) return k.name;
   if (libExports.isStringLiteral(k)) return k.value;
   if (libExports.isNumericLiteral(k)) return String(k.value);
@@ -13081,16 +13081,16 @@ function fnName(f) {
     const l = p.node.left;
     if (libExports.isIdentifier(l)) return l.name;
     if (libExports.isMemberExpression(l)) {
-      const k = keyOf(l.property, l.computed);
+      const k = keyOf$1(l.property, l.computed);
       if (k) return k;
     }
   }
   if (f.isObjectMethod() || f.isClassMethod()) {
-    const k = keyOf(n.key, n.computed);
+    const k = keyOf$1(n.key, n.computed);
     if (k) return k;
   }
   if (p?.isObjectProperty()) {
-    const k = keyOf(p.node.key, p.node.computed);
+    const k = keyOf$1(p.node.key, p.node.computed);
     if (k) return k;
   }
   return "";
@@ -13109,7 +13109,7 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     return code.slice(a, b).trim().slice(0, 160);
   };
   const keyAt = (p, k, computed) => {
-    const key2 = keyOf(k, computed);
+    const key2 = keyOf$1(k, computed);
     if (key2 !== null || !computed) return { key: key2 };
     const via = constString(p, k);
     return via ? { key: via.value, via } : { key: null };
@@ -13126,7 +13126,7 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     if (typeof v === "string" && v.toLowerCase() === field.toLowerCase()) carriers.add(n.id.name);
   });
   const mayBe = (k, n) => k !== null ? k.toLowerCase() === field.toLowerCase() : libExports.isIdentifier(n) && carriers.has(n.name);
-  const keyMay = (k, computed) => mayBe(keyOf(k, computed), computed ? k : null);
+  const keyMay = (k, computed) => mayBe(keyOf$1(k, computed), computed ? k : null);
   const argMay = (a) => mayBe(libExports.isStringLiteral(a) ? a.value : null, a);
   const add = (kind, node, p, via) => {
     if (node.start == null || node.end == null || seen.has(node.start)) return;
@@ -13160,12 +13160,12 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     const cookieName = (n) => {
       if (libExports.isIdentifier(n)) return /cookie/i.test(n.name);
       if (libExports.isMemberExpression(n)) {
-        const k = keyOf(n.property, n.computed);
+        const k = keyOf$1(n.property, n.computed);
         return !!k && /cookie/i.test(k) || cookieName(n.object);
       }
       return false;
     };
-    const ownName = (n) => libExports.isIdentifier(n) ? n.name : libExports.isMemberExpression(n) ? keyOf(n.property, n.computed) : null;
+    const ownName = (n) => libExports.isIdentifier(n) ? n.name : libExports.isMemberExpression(n) ? keyOf$1(n.property, n.computed) : null;
     const readsOrRemoves = (name) => {
       if (!name) return false;
       const m = /^(get|read|has|exists?|remove|delete|del|clear|erase)/i.exec(name);
@@ -13173,12 +13173,12 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       const rest = name.slice(m[0].length);
       return rest === "" || /^[A-Z_$0-9]/.test(rest) || /^cookie/i.test(rest);
     };
-    const onCookieString = (n) => libExports.isMemberExpression(n) && libExports.isMemberExpression(n.object) && keyOf(n.object.property, n.object.computed) === "cookie";
-    const wanted2 = (n) => n.type === "AssignmentExpression" ? libExports.isMemberExpression(n.left) && keyOf(n.left.property, n.left.computed) === "cookie" && hasName(n.right) : n.type === "CallExpression" && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee);
+    const onCookieString = (n) => libExports.isMemberExpression(n) && libExports.isMemberExpression(n.object) && keyOf$1(n.object.property, n.object.computed) === "cookie";
+    const wanted2 = (n) => n.type === "AssignmentExpression" ? libExports.isMemberExpression(n.left) && keyOf$1(n.left.property, n.left.computed) === "cookie" && hasName(n.right) : n.type === "CallExpression" && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee);
     traverseWhere(ast, wanted2, {
       AssignmentExpression(p) {
         const l = p.node.left;
-        if (libExports.isMemberExpression(l) && keyOf(l.property, l.computed) === "cookie" && hasName(p.node.right)) add("cookie", p.node, p);
+        if (libExports.isMemberExpression(l) && keyOf$1(l.property, l.computed) === "cookie" && hasName(p.node.right)) add("cookie", p.node, p);
       },
       CallExpression(p) {
         const a0 = p.node.arguments[0];
@@ -13205,7 +13205,7 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       case "AssignmentExpression":
         return libExports.isMemberExpression(n.left) && keyMay(n.left.property, n.left.computed);
       case "CallExpression": {
-        const m = libExports.isMemberExpression(n.callee) ? keyOf(n.callee.property, n.callee.computed) : null;
+        const m = libExports.isMemberExpression(n.callee) ? keyOf$1(n.callee.property, n.callee.computed) : null;
         return (m === "append" || m === "set" || m === "setRequestHeader") && argMay(n.arguments[0]);
       }
       case "StringLiteral":
@@ -13230,7 +13230,7 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     CallExpression(p) {
       const c = p.node.callee;
       if (!libExports.isMemberExpression(c)) return;
-      const m = keyOf(c.property, c.computed);
+      const m = keyOf$1(c.property, c.computed);
       if (m !== "append" && m !== "set" && m !== "setRequestHeader") return;
       const name = nameArg(p, p.node.arguments[0]);
       if (name.key === null) return;
@@ -13268,7 +13268,7 @@ function calleeText(n) {
       continue;
     }
     if (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
-      const k = keyOf(x.property, x.computed);
+      const k = keyOf$1(x.property, x.computed);
       parts.unshift(k !== null ? /^[A-Za-z_$][\w$]*$/.test(k) ? "." + k : "[" + JSON.stringify(k) + "]" : "[" + (libExports.isIdentifier(x.property) ? x.property.name : "…") + "]");
       x = x.object;
       continue;
@@ -13302,7 +13302,7 @@ function isIife(p) {
   if (!par) return false;
   if (par.isCallExpression() && par.node.callee === p.node) return true;
   if (par.isMemberExpression() && par.node.object === p.node) {
-    const k = keyOf(par.node.property, par.node.computed);
+    const k = keyOf$1(par.node.property, par.node.computed);
     const g2 = par.parentPath;
     return (k === "call" || k === "apply") && !!g2 && g2.isCallExpression() && g2.node.callee === par.node;
   }
@@ -13419,13 +13419,13 @@ function globalCallee(site) {
   for (let i = 0; i < 4; i++) {
     if (libExports.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
     else if (libExports.isParenthesizedExpression(callee)) callee = callee.expression;
-    else if (libExports.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === "call" || keyOf(callee.property, callee.computed) === "apply")) callee = callee.object;
+    else if (libExports.isMemberExpression(callee) && (keyOf$1(callee.property, callee.computed) === "call" || keyOf$1(callee.property, callee.computed) === "apply")) callee = callee.object;
     else break;
   }
   let name = null;
   if (libExports.isIdentifier(callee)) name = p.scope.getBinding(callee.name) ? null : callee.name;
   else if ((libExports.isMemberExpression(callee) || libExports.isOptionalMemberExpression(callee)) && libExports.isIdentifier(callee.object) && GLOBAL_OBJECTS.has(callee.object.name) && !p.scope.getBinding(callee.object.name)) {
-    name = keyOf(callee.property, callee.computed);
+    name = keyOf$1(callee.property, callee.computed);
   }
   return name && name.length >= 3 && /^[A-Za-z_$][\w$]*$/.test(name) && !BUILTIN_GLOBALS.has(name) ? name : null;
 }
@@ -13477,8 +13477,8 @@ function displayName(ctx, fn) {
   if (got !== void 0) return got;
   let name = fn.name;
   const pp = fn.path.parentPath;
-  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
-    const k = pp.parentPath.node.properties.find((x) => libExports.isObjectProperty(x) && keyOf(x.key, x.computed) === "key" && libExports.isStringLiteral(x.value));
+  if (pp?.isObjectProperty() && keyOf$1(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
+    const k = pp.parentPath.node.properties.find((x) => libExports.isObjectProperty(x) && keyOf$1(x.key, x.computed) === "key" && libExports.isStringLiteral(x.value));
     if (k) name = k.value.value;
   }
   if (!name) {
@@ -13491,9 +13491,9 @@ function displayName(ctx, fn) {
         if (!(up && isIife(up))) name = par.node.id.name;
       } else if (par.isAssignmentExpression()) {
         const l = par.node.left;
-        name = libExports.isIdentifier(l) ? l.name : libExports.isMemberExpression(l) ? keyOf(l.property, l.computed) ?? "" : "";
-      } else if (par.isObjectProperty()) name = keyOf(par.node.key, par.node.computed) ?? "";
-      else if (par.isObjectMethod() || par.isClassMethod()) name = keyOf(par.node.key, par.node.computed) ?? "";
+        name = libExports.isIdentifier(l) ? l.name : libExports.isMemberExpression(l) ? keyOf$1(l.property, l.computed) ?? "" : "";
+      } else if (par.isObjectProperty()) name = keyOf$1(par.node.key, par.node.computed) ?? "";
+      else if (par.isObjectMethod() || par.isClassMethod()) name = keyOf$1(par.node.key, par.node.computed) ?? "";
       else if (par.isFunctionDeclaration() && par.node.id) name = par.node.id.name;
       else if (par.isFunction() && fnName(par)) name = fnName(par);
       p = par;
@@ -13594,7 +13594,7 @@ function syncBodies(ctx, fn) {
   const out = [];
   let c = arg2.callee;
   while (libExports.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
-  const key2 = libExports.isMemberExpression(c) ? keyOf(c.property, c.computed) : libExports.isIdentifier(c) ? c.name : null;
+  const key2 = libExports.isMemberExpression(c) ? keyOf$1(c.property, c.computed) : libExports.isIdentifier(c) ? c.name : null;
   if (libExports.isMemberExpression(c) && (key2 === "apply" || key2 === "call") && libExports.isIdentifier(c.object)) {
     const b = fn.path.scope.getBinding(c.object.name);
     if (b) {
@@ -13623,7 +13623,7 @@ function isRequire(b) {
     if (fn) {
       fn.traverse({
         MemberExpression(p) {
-          if (keyOf(p.node.property, p.node.computed) === "exports") {
+          if (keyOf$1(p.node.property, p.node.computed) === "exports") {
             got = true;
             p.stop();
           }
@@ -13649,7 +13649,7 @@ function requiredModule(b) {
   const arr = fn?.parentPath;
   if (fn && arr?.isArrayExpression() && arr.node.elements.length === 2 && arr.node.elements[0] === fn.node && libExports.isObjectExpression(arr.node.elements[1])) {
     for (const pr of arr.node.elements[1].properties) {
-      if (libExports.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === mod && (libExports.isNumericLiteral(pr.value) || libExports.isStringLiteral(pr.value))) return String(pr.value.value);
+      if (libExports.isObjectProperty(pr) && keyOf$1(pr.key, pr.computed) === mod && (libExports.isNumericLiteral(pr.value) || libExports.isStringLiteral(pr.value))) return String(pr.value.value);
     }
   }
   return mod;
@@ -13663,11 +13663,11 @@ function factoriesOf(ctx) {
   for (const f of ctx.fns) {
     const p = f.path;
     const par = p.parentPath;
-    if (p.isObjectMethod()) put(keyOf(p.node.key, p.node.computed), f);
-    else if (par?.isObjectProperty() && par.node.value === p.node) put(keyOf(par.node.key, par.node.computed), f);
+    if (p.isObjectMethod()) put(keyOf$1(p.node.key, p.node.computed), f);
+    else if (par?.isObjectProperty() && par.node.value === p.node) put(keyOf$1(par.node.key, par.node.computed), f);
     else if (par?.isArrayExpression() && par.node.elements.filter((x) => libExports.isFunction(x)).length >= 2) put(String(par.node.elements.indexOf(p.node)), f);
     else if (par?.isArrayExpression() && par.node.elements.length === 2 && par.node.elements[0] === p.node && par.parentPath.isObjectProperty()) {
-      put(keyOf(par.parentPath.node.key, par.parentPath.node.computed), f);
+      put(keyOf$1(par.parentPath.node.key, par.parentPath.node.computed), f);
     }
   }
   return ctx.factories = m;
@@ -13689,7 +13689,7 @@ function wpExportsOf(ctx, factory) {
     if (!e || !e.node) return null;
     if (e.isMemberExpression() && libExports.isIdentifier(e.node.object)) {
       const mod = requiredModule(e.scope.getBinding(e.node.object.name));
-      const k = keyOf(e.node.property, e.node.computed);
+      const k = keyOf$1(e.node.property, e.node.computed);
       if (mod !== null && k !== null) return { module: mod, name: k };
     }
     const fns = fnsOfExpr(ctx, e);
@@ -13699,7 +13699,7 @@ function wpExportsOf(ctx, factory) {
   const isModule = (o) => libExports.isIdentifier(o) && (params.has(o.name) || o.name === "module");
   const isExports = (o) => {
     if (libExports.isIdentifier(o)) return params.has(o.name) || o.name === "exports";
-    return libExports.isMemberExpression(o) && keyOf(o.property, o.computed) === "exports" && isModule(o.object);
+    return libExports.isMemberExpression(o) && keyOf$1(o.property, o.computed) === "exports" && isModule(o.object);
   };
   factory.path.traverse({
     Function(p) {
@@ -13708,10 +13708,10 @@ function wpExportsOf(ctx, factory) {
     CallExpression(p) {
       const c = p.node.callee;
       const args = p.get("arguments");
-      const k = libExports.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
+      const k = libExports.isMemberExpression(c) ? keyOf$1(c.property, c.computed) : null;
       if (k === "d" && args.length === 2 && args[1].isObjectExpression()) {
         for (const pr of args[1].get("properties")) {
-          const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf(pr.node.key, pr.node.computed) : null;
+          const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf$1(pr.node.key, pr.node.computed) : null;
           const g2 = pr.isObjectMethod() ? pr : pr.isObjectProperty() ? pr.get("value") : null;
           const x = name !== null && g2 ? to(getterResult(g2)) : null;
           if (x) out.set(name, x);
@@ -13721,7 +13721,7 @@ function wpExportsOf(ctx, factory) {
         if (x) out.set(args[1].node.value, x);
       } else if (k === "defineProperty" && args.length === 3 && args[1].isStringLiteral() && args[2].isObjectExpression()) {
         for (const pr of args[2].get("properties")) {
-          if (!(pr.isObjectProperty() || pr.isObjectMethod()) || keyOf(pr.node.key, pr.node.computed) !== "get") continue;
+          if (!(pr.isObjectProperty() || pr.isObjectMethod()) || keyOf$1(pr.node.key, pr.node.computed) !== "get") continue;
           const x = to(getterResult(pr.isObjectMethod() ? pr : pr.get("value")));
           if (x) out.set(args[1].node.value, x);
         }
@@ -13730,7 +13730,7 @@ function wpExportsOf(ctx, factory) {
     AssignmentExpression(p) {
       const l = p.node.left;
       if (!libExports.isMemberExpression(l)) return;
-      const k = keyOf(l.property, l.computed);
+      const k = keyOf$1(l.property, l.computed);
       const right = p.get("right");
       if (k !== null && k !== "exports" && isExports(l.object)) {
         const x = to(right);
@@ -13740,7 +13740,7 @@ function wpExportsOf(ctx, factory) {
       if (k === "exports" && isModule(l.object)) {
         if (right.isObjectExpression()) {
           for (const pr of right.get("properties")) {
-            const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf(pr.node.key, pr.node.computed) : null;
+            const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf$1(pr.node.key, pr.node.computed) : null;
             const x = name === null ? null : pr.isObjectMethod() ? to(pr) : to(pr.get("value"));
             if (x) out.set(name, x);
           }
@@ -13801,8 +13801,8 @@ function esmExportsOf(ctx) {
 function aliasAt(ref) {
   const par = ref.parentPath;
   if (!par) return null;
-  if (par.isAssignmentExpression() && par.node.right === ref.node && libExports.isMemberExpression(par.node.left)) return keyOf(par.node.left.property, par.node.left.computed);
-  if (par.isObjectProperty() && par.node.value === ref.node && !par.parentPath.isObjectPattern()) return keyOf(par.node.key, par.node.computed);
+  if (par.isAssignmentExpression() && par.node.right === ref.node && libExports.isMemberExpression(par.node.left)) return keyOf$1(par.node.left.property, par.node.left.computed);
+  if (par.isObjectProperty() && par.node.value === ref.node && !par.parentPath.isObjectPattern()) return keyOf$1(par.node.key, par.node.computed);
   if (par.isExportSpecifier() && par.node.local === ref.node) return libExports.isIdentifier(par.node.exported) ? par.node.exported.name : par.node.exported.value;
   return null;
 }
@@ -13840,8 +13840,8 @@ function namedOf(ctx) {
 }
 function displayNameShallow(f) {
   const pp = f.path.parentPath;
-  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
-    const k = pp.parentPath.node.properties.find((x) => libExports.isObjectProperty(x) && keyOf(x.key, x.computed) === "key" && libExports.isStringLiteral(x.value));
+  if (pp?.isObjectProperty() && keyOf$1(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
+    const k = pp.parentPath.node.properties.find((x) => libExports.isObjectProperty(x) && keyOf$1(x.key, x.computed) === "key" && libExports.isStringLiteral(x.value));
     if (k) return k.value.value;
   }
   return f.name;
@@ -13856,7 +13856,7 @@ function protoOf(ctx) {
   for (const f of ctx.fns) {
     const par = f.path.parentPath;
     if (!par?.isAssignmentExpression() || par.node.right !== f.path.node || !libExports.isMemberExpression(par.node.left)) continue;
-    const k = keyOf(par.node.left.property, par.node.left.computed);
+    const k = keyOf$1(par.node.left.property, par.node.left.computed);
     if (k === null) continue;
     const key2 = calleeText(par.node.left.object) + "." + k;
     m.set(key2, [...m.get(key2) ?? [], f]);
@@ -13871,20 +13871,20 @@ function memberFn(ctx, holder, name) {
   };
   if (holder.isObjectExpression()) {
     for (const pr of holder.node.properties) {
-      if (libExports.isObjectMethod(pr) && keyOf(pr.key, pr.computed) === name) add(pr);
-      else if (libExports.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === name) add(pr.value);
+      if (libExports.isObjectMethod(pr) && keyOf$1(pr.key, pr.computed) === name) add(pr);
+      else if (libExports.isObjectProperty(pr) && keyOf$1(pr.key, pr.computed) === name) add(pr.value);
     }
   } else if (holder.isClassBody()) {
     for (const mth of holder.node.body) {
       if ((libExports.isClassMethod(mth) || libExports.isClassPrivateMethod(mth)) && libExports.isIdentifier(mth.key) && mth.key.name === name) add(mth);
-      else if (libExports.isClassProperty(mth) && keyOf(mth.key, mth.computed) === name) add(mth.value);
+      else if (libExports.isClassProperty(mth) && keyOf$1(mth.key, mth.computed) === name) add(mth.value);
     }
   } else if (holder.isArrayExpression()) {
     for (const el of holder.node.elements) {
       if (!libExports.isObjectExpression(el)) continue;
-      const k = el.properties.find((x) => libExports.isObjectProperty(x) && keyOf(x.key, x.computed) === "key");
+      const k = el.properties.find((x) => libExports.isObjectProperty(x) && keyOf$1(x.key, x.computed) === "key");
       if (!k || !libExports.isStringLiteral(k.value) || k.value.value !== name) continue;
-      const v = el.properties.find((x) => libExports.isObjectProperty(x) && keyOf(x.key, x.computed) === "value");
+      const v = el.properties.find((x) => libExports.isObjectProperty(x) && keyOf$1(x.key, x.computed) === "value");
       add(v?.value);
     }
   }
@@ -13899,7 +13899,7 @@ function siblingMethod(ctx, at, name) {
   if (m.isObjectMethod()) return { fns: par ? memberFn(ctx, par, name) : [], exact: true };
   if (par?.isObjectProperty() && par.node.value === m.node) {
     const obj = par.parentPath;
-    if (keyOf(par.node.key, par.node.computed) === "value" && obj.parentPath?.isArrayExpression()) return { fns: memberFn(ctx, obj.parentPath, name), exact: true };
+    if (keyOf$1(par.node.key, par.node.computed) === "value" && obj.parentPath?.isArrayExpression()) return { fns: memberFn(ctx, obj.parentPath, name), exact: true };
     return { fns: memberFn(ctx, obj, name), exact: true };
   }
   if (par?.isClassProperty()) return { fns: par.parentPath ? memberFn(ctx, par.parentPath, name) : [], exact: true };
@@ -13976,7 +13976,7 @@ function relateAcrossScripts(scripts2) {
       if (libExports.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
       else if (libExports.isParenthesizedExpression(callee)) callee = callee.expression;
       else if (libExports.isCallExpression(callee) && libExports.isIdentifier(callee.callee, { name: "Object" }) && callee.arguments.length === 1) callee = callee.arguments[0];
-      else if (libExports.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === "call" || keyOf(callee.property, callee.computed) === "apply")) callee = callee.object;
+      else if (libExports.isMemberExpression(callee) && (keyOf$1(callee.property, callee.computed) === "call" || keyOf$1(callee.property, callee.computed) === "apply")) callee = callee.object;
       else break;
     }
     const local = (fns, exact = true) => fns.map((fn) => ({ ctx: c, fn, exact, sync: true }));
@@ -13998,7 +13998,7 @@ function relateAcrossScripts(scripts2) {
       return { targets: fnsOfBinding(c, b).map((y) => ({ ctx: c, fn: y.fn, exact: true, sync: !y.wrapped })), name: name2 };
     }
     if (!libExports.isMemberExpression(callee) && !libExports.isOptionalMemberExpression(callee)) return { targets: [], name: "" };
-    const name = keyOf(callee.property, callee.computed);
+    const name = keyOf$1(callee.property, callee.computed);
     if (name === null) return { targets: [], name: "" };
     let obj = callee.object;
     if (libExports.isIdentifier(obj)) {
@@ -14075,7 +14075,7 @@ function relateAcrossScripts(scripts2) {
   const targetsAt = (c, site) => {
     const r = resolve(c, site);
     const callee = site.node.callee;
-    const key2 = libExports.isMemberExpression(callee) ? keyOf(callee.property, callee.computed) : libExports.isIdentifier(callee) ? callee.name : null;
+    const key2 = libExports.isMemberExpression(callee) ? keyOf$1(callee.property, callee.computed) : libExports.isIdentifier(callee) ? callee.name : null;
     if (key2 !== null && (SYNC_CALLBACK.has(key2) || libExports.isNewExpression(site.node) && key2 === "Promise")) {
       for (const a of site.node.arguments) {
         const f = libExports.isFunction(a) ? c.byNode.get(a) : void 0;
@@ -14186,7 +14186,7 @@ function callbackOf(fn) {
   else if (par?.isObjectProperty() && par.node.value === fn.node) prop2 = par;
   else if (par?.isArrayExpression() && par.parentPath?.isObjectProperty() && par.parentPath.node.value === par.node) prop2 = par.parentPath;
   if (!prop2) return null;
-  const key2 = keyOf(prop2.node.key, prop2.node.computed);
+  const key2 = keyOf$1(prop2.node.key, prop2.node.computed);
   const obj = prop2.parentPath;
   const call = obj?.parentPath;
   if (!key2 || !/^[A-Za-z_$][\w$]*$/.test(key2) || !obj?.isObjectExpression() || !call || !(call.isCallExpression() || call.isNewExpression())) return null;
@@ -14213,7 +14213,7 @@ function writtenObject(w) {
         break;
       }
       if (par.isCallExpression() && par.node.arguments.length > 1 && par.node.arguments[0] !== q2.node && par.node.arguments.includes(q2.node)) {
-        const k = libExports.isMemberExpression(par.node.callee) ? keyOf(par.node.callee.property, par.node.callee.computed) : null;
+        const k = libExports.isMemberExpression(par.node.callee) ? keyOf$1(par.node.callee.property, par.node.callee.computed) : null;
         if (k === "assign" || k === "extend" || k === "merge") {
           target = par.node.arguments[0];
           break;
@@ -17230,7 +17230,7 @@ function calleesOf(fp, focus) {
   const defs = [];
   const idents = [];
   const returns = [];
-  const within = (pos2, r) => pos2 >= r.start && pos2 < r.end;
+  const within2 = (pos2, r) => pos2 >= r.start && pos2 < r.end;
   fp.traverse({
     Function(np) {
       if (!isImmediate(np)) np.skip();
@@ -17281,7 +17281,7 @@ function calleesOf(fp, focus) {
   const taken = /* @__PURE__ */ new Set();
   let from = 0;
   for (let round = 0; round < 3; round++) {
-    for (const z of zones.slice(from)) for (const id of idents) if (within(id.pos, z)) names2.add(id.name);
+    for (const z of zones.slice(from)) for (const id of idents) if (within2(id.pos, z)) names2.add(id.name);
     from = zones.length;
     defs.forEach((d, i) => {
       if (!taken.has(i) && names2.has(d.name)) {
@@ -17291,7 +17291,7 @@ function calleesOf(fp, focus) {
     });
     if (from === zones.length) break;
   }
-  const rank = (pos2) => zones.slice(0, first).some((z) => within(pos2, z)) ? 0 : zones.slice(first).some((z) => within(pos2, z)) ? 1 : 2;
+  const rank = (pos2) => zones.slice(0, first).some((z) => within2(pos2, z)) ? 0 : zones.slice(first).some((z) => within2(pos2, z)) ? 1 : 2;
   const near = (pos2) => focus ? pos2 <= focus.start ? focus.start - pos2 : 1e9 + pos2 - focus.start : -pos2;
   cands.sort((a, b) => rank(a.pos) - rank(b.pos) || near(a.pos) - near(b.pos));
   const list2 = [];
@@ -18900,8 +18900,8 @@ function verifyPipeline(root, samples, o = {}) {
     if (!at && decoded === s.value && !rawOk) at = root;
     fails.push({ sample: i, at, got: at ? r.trace.get(at) ?? null : decoded, want: at ? exp?.get(at) ?? (at === root ? s.raw ?? s.value : s.value) : s.value });
   });
-  const unsure = unsureOf(root);
-  return { n: samples.length, exact, fails, unknown, unsure, confirmed: !unknown && !unsure.length && samples.length >= 3 && exact === samples.length };
+  const unsure2 = unsureOf(root);
+  return { n: samples.length, exact, fails, unknown, unsure: unsure2, confirmed: !unknown && !unsure2.length && samples.length >= 3 && exact === samples.length };
 }
 const RULE_FORMAT = "ob-recover-rule";
 const HISTORY_CAP = 5;
@@ -18945,10 +18945,10 @@ function stripEv(n, allowed) {
     return v;
   }));
 }
-const settled = (requests2, unsure) => requests2 >= 3 && unsure.length === 0;
+const settled = (requests2, unsure2) => requests2 >= 3 && unsure2.length === 0;
 const OTHER_WAY = /^这一页还有别的写法也逐字对得上，[\s\S]*?时两种算出来不一样，分不出是哪一种/;
 const noteKey = (u) => OTHER_WAY.test(u) ? "还有别的写法" : u;
-const timeSkewLimit = (unit) => unit === "s" ? 6e3 : 5e3;
+const timeSkewLimit = (unit, whole = false) => unit === "s" || whole ? 3e3 : 2e3;
 const sameScripts = (a, b) => {
   if (!a.length || !b.length) return true;
   const byUrl = new Map(a.map((s) => [s.url, s.hash]));
@@ -18959,8 +18959,8 @@ const union = (a, b) => [.../* @__PURE__ */ new Set([...a, ...b])].sort();
 const storable = (v) => !!v && !v.unknown && v.n >= 3 && v.exact === v.n;
 const passes = (v) => !!v && !v.unknown && v.n > 0 && v.exact === v.n;
 function bodyOf(r) {
-  const { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt } = r;
-  return { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt };
+  const { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure: unsure2, endpoints, updatedAt } = r;
+  return { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure: unsure2, endpoints, updatedAt };
 }
 function applyPage(existing, page) {
   const at = new Date(page.now).toISOString();
@@ -18989,21 +18989,21 @@ function applyPage(existing, page) {
   if (ruleOk) {
     const v = sameShape ? page.verdict : page.ruleVerdict;
     const keys = sameShape ? new Set(page.verdict.unsure.map(noteKey)) : null;
-    const unsure = keys ? existing.unsure.filter((u) => keys.has(noteKey(u))) : existing.unsure;
+    const unsure2 = keys ? existing.unsure.filter((u) => keys.has(noteKey(u))) : existing.unsure;
     const add = Math.min(page.fresh ?? v.n, v.n);
     const requests2 = existing.requests + add;
-    const status = settled(requests2, unsure) ? "confirmed" : "candidate";
+    const status = settled(requests2, unsure2) ? "confirmed" : "candidate";
     const rule = {
       ...existing,
       requests: requests2,
       pages: existing.pages + (add > 0 ? 1 : 0),
-      unsure,
+      unsure: unsure2,
       status,
       endpoints: union(existing.endpoints, page.endpoints),
       scripts: page.scripts.length ? page.scripts : existing.scripts,
       updatedAt: at,
       // 时间那一步的运行时偏移照最近一次的；以前看出来的（这一步是浏览器自带的 btoa）这一页没看出来也留着
-      ...sameShape && page.root ? { pipeline: stripEv(keepKnown(page.root, existing.pipeline), unsure) } : {}
+      ...sameShape && page.root ? { pipeline: stripEv(keepKnown(page.root, existing.pipeline), unsure2) } : {}
     };
     return { rule, change: existing.status === "candidate" && status === "confirmed" ? "promoted" : "verified" };
   }
@@ -19302,7 +19302,7 @@ function ruleRun(root, samples) {
   const shift = runtime - node.runtime;
   const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" && typeof x === "number" ? x + shift : x);
   const clocks = tv.map((x) => x ? x.t * scale + node.minus + runtime : void 0);
-  return { root: swapped, clocks, runtime, skew, limit: timeSkewLimit(node.unit) };
+  return { root: swapped, clocks, runtime, skew, limit: timeSkewLimit(node.unit, node.whole === true || tv.every((x) => !x || x.t % 1e3 === 0)) };
 }
 function latin1$1(x, utf8) {
   if (!utf8) {
@@ -19388,7 +19388,7 @@ function markSeen(root, samples, clocks, btoaArgs2) {
 function settleRuleByBtoa(pipeline, samples, btoaArgs2) {
   if (!btoaArgs2.length || !samples.length) return null;
   const run = ruleRun(pipeline, samples);
-  if (run.skew > 5e3) return null;
+  if (run.skew > run.limit) return null;
   const st = settleByBtoa(run.root, samples, run.clocks, btoaArgs2);
   if (!st) return null;
   const verdict = verifyPipeline(st.root, samples, { clock: (_, i) => run.clocks[i] });
@@ -19654,20 +19654,20 @@ function solveTime(texts, c) {
     const scale = unit === "s" ? 1e3 : 1;
     const d = nums.map((x, i) => c.samples[i].time - x * scale);
     const spread = Math.max(...d) - Math.min(...d);
-    if (spread > timeSkewLimit(unit)) continue;
+    if (spread > timeSkewLimit(unit, nums.every((x) => x % 1e3 === 0))) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
     let minus = 0, runtime = 0;
     const notes = [];
     let ev;
     if (Math.abs(mean) <= DAY) {
-      runtime = Math.abs(mean) <= 5e3 ? 0 : Math.round(mean);
+      runtime = Math.abs(mean) <= timeSkewLimit("ms") ? 0 : Math.round(mean);
       ev = runtime ? "各次请求的这一段都等于发请求的时间" + (unit === "s" ? "（秒）" : "") + "减去页面运行时算的偏移 " + runtime + "（各次相同）" : "各次请求的这一段都是发请求时的时间戳" + (unit === "s" ? "（秒）" : "（毫秒）");
     } else {
       const lit2 = c.numConsts.flatMap((x) => unit === "s" ? [x, x * 1e3] : [x]).flatMap((x) => [x, -x]).filter((x) => x !== 0 && Math.abs(mean - x) <= DAY).sort((a, b) => Math.abs(mean - a) - Math.abs(mean - b))[0];
       if (lit2 !== void 0) {
         minus = lit2;
         const rest = mean - lit2;
-        runtime = Math.abs(rest) <= 5e3 ? 0 : Math.round(rest);
+        runtime = Math.abs(rest) <= timeSkewLimit("ms") ? 0 : Math.round(rest);
         ev = (lit2 < 0 ? "加上的 " + -lit2 : "减去的 " + lit2) + " 写在脚本里" + (runtime ? "；剩下的 " + runtime + " 各次请求都一样" : "");
       } else {
         minus = unit === "s" ? roundest(Math.max(...d) - 1e3, Math.min(...d), mean) : Math.round(mean);
@@ -20338,8 +20338,8 @@ function ruleLiterals(n) {
 function pageFromSearch(rule, found) {
   const v = found.verdict;
   if (found.cut || v.unknown || v.exact !== v.n || !samePipeline(found.root, rule.pipeline)) return null;
-  const unsure = [.../* @__PURE__ */ new Set([...v.unsure, ...rule.unsure.filter(needsScript)])];
-  return { root: found.root, verdict: { ...v, unsure, confirmed: v.confirmed && !unsure.length } };
+  const unsure2 = [.../* @__PURE__ */ new Set([...v.unsure, ...rule.unsure.filter(needsScript)])];
+  return { root: found.root, verdict: { ...v, unsure: unsure2, confirmed: v.confirmed && !unsure2.length } };
 }
 function perturb(s, k) {
   const qy = s.query, bd = s.body;
@@ -21015,16 +21015,16 @@ function xorEnvelope(samples, o = {}) {
     }
     if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
       const found = [];
-      let unsure = false;
+      let unsure2 = false;
       for (const { L, sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
         const ok = sols.filter((k) => minPeriod(k) === L).map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j) && x.j.period);
-        if (ok.length && more) unsure = true;
+        if (ok.length && more) unsure2 = true;
         found.push(...ok);
       }
-      if (budget.n <= 0) unsure = true;
+      if (budget.n <= 0) unsure2 = true;
       const top = Math.max(-1, ...found.map((x) => x.j.proofs));
       const best = found.filter((x) => x.j.proofs === top);
-      if (!unsure && best.length === 1 && choosable(best[0].j)) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
+      if (!unsure2 && best.length === 1 && choosable(best[0].j)) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
     }
     if (!pick) continue;
     if (cs.length === 1 && new Set(pick.key).size === 2) return null;
@@ -21133,8 +21133,8 @@ function envelopePipeline(env, samples, o) {
       case "fields-b64": {
         const order = r.order === "either" ? o.sortedHint ? "sorted" : "given" : r.order;
         const ev = "各次请求的这一段 Base64 解开都是" + (r.withBody ? "地址参数和请求体字段" : "其余地址参数") + "的值" + (r.order === "either" ? "（这一页按字典序和照原来的先后拼出来一样" + (o.sortedHint ? "，写它的代码里有 .sort()" : "") + "）" : r.order === "sorted" ? "按字典序拼起来" : "照原来的先后拼起来");
-        const unsure2 = r.order === "either" && !o.sortedHint ? ["参数按字典序还是照原来的先后拼：这一页两种拼出来一样"] : void 0;
-        return { op: "base64", utf8: true, url: false, pad: true, ev, of: { op: "join", sep: "", of: { op: "params", from: r.withBody ? "query+body" : "query", order, ...unsure2 ? { unsure: unsure2 } : {} } } };
+        const unsure22 = r.order === "either" && !o.sortedHint ? ["参数按字典序还是照原来的先后拼：这一页两种拼出来一样"] : void 0;
+        return { op: "base64", utf8: true, url: false, pad: true, ev, of: { op: "join", sep: "", of: { op: "params", from: r.withBody ? "query+body" : "query", order, ...unsure22 ? { unsure: unsure22 } : {} } } };
       }
       case "time-offset": {
         const minus = r.literal ?? r.delta;
@@ -21176,10 +21176,10 @@ function envelopePipeline(env, samples, o) {
   const sawPad = vals.some((v) => /=$/.test(v));
   const sawBare = vals.some((v) => v.length % 4 !== 0);
   const pad2 = sawPad ? true : sawBare ? false : !url;
-  const unsure = [];
-  if (!sawUrl && !sawStd) unsure.push("外层 Base64 是标准写法（+ /）还是 URL 写法（- _）：这一页的值里这几个字符都没有");
-  if (!sawPad && !sawBare) unsure.push("外层 Base64 带不带 =：这一页的值都不用补 =");
-  const outer2 = { op: "base64", utf8: env.utf8, url, pad: pad2, of: xor2, ev: "线上的值是" + (url ? " URL 写法的" : "") + " Base64" + (pad2 ? "" : "，不带 ="), ...unsure.length ? { unsure } : {} };
+  const unsure2 = [];
+  if (!sawUrl && !sawStd) unsure2.push("外层 Base64 是标准写法（+ /）还是 URL 写法（- _）：这一页的值里这几个字符都没有");
+  if (!sawPad && !sawBare) unsure2.push("外层 Base64 带不带 =：这一页的值都不用补 =");
+  const outer2 = { op: "base64", utf8: env.utf8, url, pad: pad2, of: xor2, ev: "线上的值是" + (url ? " URL 写法的" : "") + " Base64" + (pad2 ? "" : "，不带 ="), ...unsure2.length ? { unsure: unsure2 } : {} };
   const root = o.inQuery ? { op: "urlencode", of: outer2, ev: "这个字段在地址里" } : outer2;
   const expect = samples.map((s, i) => {
     const g2 = segsOf[i];
@@ -21549,8 +21549,8 @@ function settleByCode(root, samples, clocks, expr, where = () => "") {
   if (!hits2.size) return other ? "other" : null;
   const drop = (n, gone) => {
     if (!("unsure" in n) || !n.unsure?.some(gone)) return n;
-    const { unsure, ...rest } = n;
-    const left = unsure.filter((u) => !gone(u));
+    const { unsure: unsure2, ...rest } = n;
+    const left = unsure2.filter((u) => !gone(u));
     return { ...rest, ...left.length ? { unsure: left } : {} };
   };
   const mark = (n, h) => {
@@ -22108,7 +22108,7 @@ function pipelineFromCall(call, std, has) {
 }
 function pipelineFromMatch(parts, std) {
   const nodes = [];
-  const unsure = [];
+  const unsure2 = [];
   for (const p of parts) {
     if ("sep" in p) {
       if (p.sep) nodes.push({ op: "const", value: p.sep, ev: "分隔符" });
@@ -22124,13 +22124,13 @@ function pipelineFromMatch(parts, std) {
     }
     if (p.kind === "canon" && p.fields?.length && p.order) {
       for (const n of p.fields) nodes.push({ op: "field", name: n, ev: p.label });
-      unsure.push("是固定的这几个参数（" + p.fields.join("、") + "）照这个先后拼，还是全部参数" + (p.order === "sorted" ? "按名字排序" : "照原来的先后") + "再拼：这次请求里只有这几个参数，只看值分不出来");
+      unsure2.push("是固定的这几个参数（" + p.fields.join("、") + "）照这个先后拼，还是全部参数" + (p.order === "sorted" ? "按名字排序" : "照原来的先后") + "再拼：这次请求里只有这几个参数，只看值分不出来");
       continue;
     }
     return null;
   }
   if (!nodes.length) return null;
-  return { op: "digest", alg: std.alg, out: std.out, of: ofParts(nodes), ev: "用请求里的值重算找到的拼法", ...unsure.length ? { unsure } : {} };
+  return { op: "digest", alg: std.alg, out: std.out, of: ofParts(nodes), ev: "用请求里的值重算找到的拼法", ...unsure2.length ? { unsure: unsure2 } : {} };
 }
 function pipelineFormula(root) {
   if (root.op !== "digest" || root.enc || root.swap?.length) return null;
@@ -23159,6 +23159,117 @@ function shapeCandidates(ast, max = SHAPE_PER_SCRIPT) {
   });
   out.sort((a, b) => b.score - a.score || a.size - b.size || a.start - b.start);
   return out.slice(0, max).map(({ size: _size, ...c }) => c);
+}
+function chainAt(root, at) {
+  const out = [];
+  let n = root;
+  while (n) {
+    out.push(n);
+    let next = null;
+    for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const v = n[k];
+      for (const c of Array.isArray(v) ? v : [v]) {
+        const x = c;
+        if (x && typeof x.type === "string" && x.start != null && x.end != null && x.start <= at && at < x.end) {
+          next = x;
+          break;
+        }
+      }
+      if (next) break;
+    }
+    n = next;
+  }
+  return out;
+}
+const paramNames = (f) => f.params.map((x) => libExports.isIdentifier(x) ? x.name : libExports.isAssignmentPattern(x) && libExports.isIdentifier(x.left) ? x.left.name : null);
+const binds = (p, name) => !!p && Object.prototype.hasOwnProperty.call(libExports.getBindingIdentifiers(p), name);
+const keyOf = (m) => !m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) ? m.property.value : null;
+const within = (n, o) => o.start <= n.start && n.end <= o.end;
+function unsure(f, name, call, loops) {
+  let bad = false;
+  const early = (n) => n.start < call.start || loops.some((l) => within(n, l));
+  const visit = (v, parent) => {
+    if (bad || !v || typeof v.type !== "string") return;
+    const n = v;
+    if (libExports.isFunction(n)) return;
+    if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
+      bad = true;
+      return;
+    }
+    if (libExports.isIdentifier(n, { name: "arguments" }) && !(parent && libExports.isMemberExpression(parent) && parent.object === n && keyOf(parent) === "length")) {
+      bad = true;
+      return;
+    }
+    if (libExports.isAssignmentExpression(n) && binds(libExports.isLVal(n.left) ? n.left : null, name) && !within(call, n.right) && early(n)) {
+      bad = true;
+      return;
+    }
+    if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name }) && early(n)) {
+      bad = true;
+      return;
+    }
+    if ((libExports.isForInStatement(n) || libExports.isForOfStatement(n)) && libExports.isIdentifier(n.left, { name })) {
+      bad = true;
+      return;
+    }
+    if (libExports.isVariableDeclarator(n) && binds(n.id, name)) {
+      bad = true;
+      return;
+    }
+    if ((libExports.isFunctionDeclaration(n) || libExports.isClassDeclaration(n)) && n.id?.name === name) {
+      bad = true;
+      return;
+    }
+    if (libExports.isCatchClause(n) && binds(n.param, name)) {
+      bad = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) for (const x of c) visit(x, n);
+      else visit(c, n);
+    }
+  };
+  for (const k of libExports.VISITOR_KEYS[f.body.type] ?? []) {
+    const c = f.body[k];
+    if (Array.isArray(c)) for (const x of c) visit(x, f.body);
+    else visit(c, f.body);
+  }
+  if (!libExports.isBlockStatement(f.body)) visit(f.body, null);
+  return bad;
+}
+function passAt(ast, items) {
+  return items.map(({ at, index }) => {
+    const chain = chainAt(ast, at);
+    let ci = -1;
+    for (let i = chain.length - 1; i >= 0 && ci < 0; i--) {
+      const n = chain[i];
+      if (!libExports.isCallExpression(n) && !libExports.isNewExpression(n) && !libExports.isOptionalCallExpression(n)) continue;
+      const argsAt = n.arguments.length ? n.arguments[0].start ?? n.end : n.end;
+      if (at >= n.start && at < argsAt) ci = i;
+    }
+    if (ci < 0) return null;
+    const call = chain[ci];
+    let k = index;
+    const cal = call.callee;
+    if (!libExports.isNewExpression(call) && (libExports.isMemberExpression(cal) || libExports.isOptionalMemberExpression(cal))) {
+      const p = keyOf(cal);
+      if (p === "call") k = index + 1;
+      else if (p === "apply" || p === "bind") return null;
+    }
+    if (k >= call.arguments.length || call.arguments.slice(0, k + 1).some((a) => libExports.isSpreadElement(a) || libExports.isArgumentPlaceholder(a))) return null;
+    const arg2 = call.arguments[k];
+    if (!libExports.isIdentifier(arg2)) return { kind: "expr" };
+    if (arg2.name === "arguments") return null;
+    if (arg2.name === "undefined") return { kind: "expr" };
+    let fi = -1;
+    for (let i = ci - 1; i >= 0 && fi < 0; i--) if (libExports.isFunction(chain[i])) fi = i;
+    if (fi < 0) return { kind: "local", name: arg2.name };
+    const f = chain[fi];
+    if (!paramNames(f).includes(arg2.name)) return { kind: "local", name: arg2.name };
+    const loops = chain.slice(fi + 1, ci).filter((n) => libExports.isLoop(n));
+    return unsure(f, arg2.name, call, loops) ? null : { kind: "param", name: arg2.name };
+  });
 }
 const keyName = (n, computed) => {
   if (!n) return null;
@@ -24398,6 +24509,8 @@ function runJob(j) {
       return matchCipherCall({ args: j.args, got: j.got, maxMs: j.maxMs, ...j.pieces ? { fixed: fixedSources(j.pieces, j.values ?? {}), hint: j.pieces.join("\n") } : {} });
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
+    case "call-pass":
+      return passAt(astOf(j.code), j.items);
     case "arg-fields":
       return argFields(astOf(j.code), j.code, j.at, j.args, j.argc);
     case "explain-text":
@@ -25783,7 +25896,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CB5ZQm8R.js",
+        "/assets/decoder-analysis.worker-BV7qjl0z.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -27224,7 +27337,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CB5ZQm8R.js",
+          "/assets/decoder-analysis.worker-BV7qjl0z.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -32586,6 +32699,69 @@ function outermostHolder(c, a) {
   if (k + 1 >= read2 && k + 1 < c.frames.length) return null;
   return { frame: k, names: c.args.filter((x) => x.frame === k && same2(x)).map((x) => x.name.split(".")[0]) };
 }
+async function holderBeyond(c, a, owner, word, alive) {
+  const same2 = (x) => a.s !== void 0 ? x.s === a.s : x.h !== void 0 && x.h === a.h;
+  const read2 = c.read ?? 1;
+  const seen = /* @__PURE__ */ new Map();
+  for (let j = 0; j < Math.min(read2, c.frames.length); j++) seen.set(j, c.args.filter((x) => x.frame === j));
+  for (const o of cryptoCalls) {
+    if (o === c || !o.frames.length) continue;
+    let shift = null;
+    if (nestedIn(c, o)) {
+      const d = frameOfCall(c, o, 1);
+      if (d > 0) shift = d;
+    } else if (nestedIn(o, c)) {
+      const e = frameOfCall(o, c, 1);
+      if (e > 0) shift = -e;
+    }
+    if (shift === null) continue;
+    for (let j = Math.max(0, -shift); j < (o.read ?? 1) && j < o.frames.length; j++) {
+      const at = j + shift;
+      if (at < read2 || at >= c.frames.length) continue;
+      const l = seen.get(at) ?? [];
+      l.push(...o.args.filter((x) => x.frame === j).map((x) => ({ ...x, frame: at })));
+      seen.set(at, l);
+    }
+  }
+  const holds = (j) => {
+    const l = seen.get(j);
+    return l ? l.some(same2) : void 0;
+  };
+  const namesAt = (j) => (seen.get(j) ?? []).filter(same2).map((x) => x.name.split(".")[0]);
+  let k = a.frame;
+  while (k + 1 < c.frames.length) {
+    const h = holds(k + 1);
+    if (h === true) {
+      k++;
+      continue;
+    }
+    if (h === false) break;
+    let j = k + 2;
+    while (j < c.frames.length && holds(j) === void 0) j++;
+    if (j < c.frames.length && holds(j) === true) {
+      k = j;
+      continue;
+    }
+    const atK = frameScriptOffset(c.frames[k]), atN = frameScriptOffset(c.frames[k + 1]);
+    if (!atK || !atN || atK.sc.source.length > 3e6 || atN.sc.source.length > 3e6) return null;
+    const ps = (await localTry({ job: "fn-params", code: atK.sc.source, offsets: [atK.offset] }, owner, word + "位置：看 " + shortUrl(atK.sc.url) + " 里函数的参数出错"))?.[0] ?? null;
+    if (!alive()) return void 0;
+    if (!ps) return null;
+    const index = namesAt(k).map((n) => ps.indexOf(n)).find((i) => i >= 0);
+    if (index === void 0) break;
+    const pass = (await localTry({ job: "call-pass", code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + "位置：看 " + shortUrl(atN.sc.url) + " 里调用的实参出错"))?.[0] ?? null;
+    if (!alive()) return void 0;
+    if (!pass) return null;
+    if (pass.kind === "param") {
+      k++;
+      seen.set(k, [{ ...a, name: pass.name, frame: k }]);
+      continue;
+    }
+    if (pass.kind === "local") return { frame: k + 1, names: [pass.name] };
+    break;
+  }
+  return { frame: k, names: namesAt(k) };
+}
 function frameOfCall(c, o, from) {
   const o0 = o.frames[0];
   if (!o0) return -1;
@@ -32626,7 +32802,12 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       if (m.value.local === "own" && !through) made.push({ what: m.what, verb: m.verb, frame: 0, inside: true });
       continue;
     }
-    const h = outermostHolder(c, m.value);
+    let h = outermostHolder(c, m.value);
+    if (!h) {
+      const b = await holderBeyond(c, m.value, owner, word, alive);
+      if (b === void 0) return null;
+      h = b;
+    }
     if (!h) continue;
     let inside2 = false;
     if (h.frame >= 1) {
@@ -32661,11 +32842,6 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
     out.push(callFrameRow(fr, tag, here.length > 0 || !made.length && i === biz));
   });
   return { rows: out, place: c.frames[made.length ? made[0].frame : biz] ?? null };
-}
-function placeHead(word, fr, name = word + "位置", cls = "ok") {
-  const spot = frameSpot(fr);
-  const h = provHead(cls, name, spot.text);
-  return spot.code === null ? h : provClick(h, "在代码里定位这一行", () => jumpToFrame(fr));
 }
 function literalNear(c, text) {
   if (text.length < 2 || text.length > 200) return null;
@@ -33186,7 +33362,6 @@ async function subtleVerdictLines(r, f, located, alive) {
   out.push(provLine("info", hit.whole ? "这个值就是 crypto.subtle 算出来的 " + n + " 个字节，写成" + sp + enc2 : "这个值是" + sp + enc2 + "：" + head + "从第 " + (hit.at + 1) + " 个字节起的 " + n + " 个字节是 crypto.subtle 算出来的" + (hit.algo === "AES-GCM" ? "（密文连同 16 个字节的校验值）" : "")));
   if (!located && call?.frames[0]) {
     const what = String(call.what).replace("subtle-", "");
-    out.push(placeHead("加密", call.frames[0]));
     out.push(provHead("info", "这次加密调用的调用栈", "", { hint: "点一行在代码里定位；加密位置标在行上" }));
     call.frames.slice(0, 8).forEach((fr, i) => out.push(callFrameRow(fr, i === 0 ? "加密位置：这里调用了 crypto.subtle." + what : "再往上 #" + i, i === 0)));
   }
@@ -33297,8 +33472,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
   if (innermost) {
     const first = innermost.c;
     const root = returnedAll.filter((x) => x.c === first || mayNest(first, x.c)).sort((a, b) => (a.c.in ?? 0) - (b.c.in ?? 0))[0];
-    const within = returnedAll.filter((x) => x.c === root.c || mayNest(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
-    innermost = within[0] ?? innermost;
+    const within2 = returnedAll.filter((x) => x.c === root.c || mayNest(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
+    innermost = within2[0] ?? innermost;
     const me = innermost.c;
     outer2 = returnedAll.filter((x) => x.c !== me && mayNest(me, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0));
   }
@@ -33479,13 +33654,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, "加密", "field", through);
     if (!st) return null;
-    if (st.place && shown.frames.length > 1) {
-      if (placeAt >= 0) out[placeAt] = placeHead("加密", st.place);
-      else {
-        placeAt = out.length;
-        out.push(placeHead("加密", st.place));
-      }
-    }
+    if (st.place && placeAt >= 0) out[placeAt].style.display = "none";
     if (placeAt < 0 && st.rows.length) placeAt = out.length;
     res.rowsAt = out.length;
     out.push(...st.rows);
@@ -34696,10 +34865,10 @@ async function showFieldProvenance(r, f, out) {
     if (seq === provSeq) verdictPending.textContent = text;
   }, nat?.why ?? [], wasm, found);
   if (seq !== provSeq || !verdict) return;
-  const unsure = verdict.filter((x) => x.dataset.role === "head" && x.classList.contains("warn") && /^加密方式/.test(x.textContent ?? ""));
-  if (unsure.length && steadyField(r, f)) {
+  const unsure2 = verdict.filter((x) => x.dataset.role === "head" && x.classList.contains("warn") && /^加密方式/.test(x.textContent ?? ""));
+  if (unsure2.length && steadyField(r, f)) {
     valueBox.classList.add("steady");
-    for (const x of verdict) if (unsure.includes(x) && /不确定/.test(x.textContent ?? "") || x.dataset.role === "action" || x.dataset.role === "before") x.style.display = "none";
+    for (const x of verdict) if (unsure2.includes(x) && /不确定/.test(x.textContent ?? "") || x.dataset.role === "action" || x.dataset.role === "before") x.style.display = "none";
   }
   verdictPending.replaceWith(...verdict);
   const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
@@ -34997,7 +35166,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CB5ZQm8R.js",
+        "/assets/decoder-analysis.worker-BV7qjl0z.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -35612,17 +35781,16 @@ async function recordedKeyDecrypt(value, r, alive) {
   const hit = cands.find((x) => x.src.from === k.from && (k.text !== void 0 ? x.src.text === k.text : true)) ?? cands.find((x) => x.src.text !== void 0 && x.src.text === k.text || x.src.bytes !== void 0 && Array.from(x.src.bytes, (b) => b.toString(16).padStart(2, "0")).join("") === hex);
   return hit ? { hit: h, row: hit.row, role: hit.role } : null;
 }
-function rsaKeyBox(rsa, texts) {
-  const k = rsa.key, what = k?.kind === "public" ? "公钥" : "私钥", rows = [], pad2 = rsa.padding, size = rsa.bits + 7 >> 3;
+function rsaKeyBox(rsa, texts, plain2) {
+  const k = rsa.key, what = k?.kind === "public" ? "公钥" : "私钥", rows = [plain2], pad2 = rsa.padding, size = rsa.bits + 7 >> 3;
   const own2 = k?.text ? texts[k.text.index] : void 0;
   if (k && own2) rows.push({ k: what, v: own2[0].replace(/\\r/g, "").replace(/\\n/g, "\n").trim(), m: rsa.bits + " 位 · " + k.text.format + (k.text.armored ? "" : "，只有 Base64 正文") + " · " + own2[1], pre: true });
   else if (k?.pem) rows.push({ k: what, v: k.pem, m: rsa.bits + " 位 · PEM（" + (k.kind === "public" ? "SPKI" : "PKCS#8") + "），由页面解密时用的" + (rsa.crt ? "两个素数和指数" : "模和指数") + "写成", pre: true });
   else if (k) rows.push({ k: "模 n", v: k.n, m: rsa.bits + " 位，十六进制" }, ...k.exp ? [{ k: "私钥指数 d", v: k.exp, m: "十六进制" }] : []);
-  rows.push("IV：不用（RSA 没有 IV）");
   rows.push("填充：" + (pad2.kind === "pkcs1-enc" ? "PKCS#1 v1.5（密钥前面补 00 02、" + pad2.random + " 个随机字节和一个 00，凑满 " + size + " 个字节）" : pad2.kind === "oaep" ? "OAEP（" + pad2.hash + "，标签为空）" : pad2.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充（密钥前面补 00 01、一串 FF 和一个 00，凑满 " + size + " 个字节）" : "没有填充"));
   return paramBox(rows);
 }
-async function keyLayerLines(e, key2, r, alive) {
+async function keyLayerLines(e, key2, r, alive, of = "") {
   const keyHex = Array.from(key2.hit.key.bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const keyText = key2.hit.key.source.text;
   const pows = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 12e4 && c.ret?.big && c.ret.h);
@@ -35644,8 +35812,10 @@ async function keyLayerLines(e, key2, r, alive) {
     const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c) => !!c);
     const label = used[0]?.label ?? "模幂函数";
     return [
-      provHead("ok", "加密方式（" + e.path + "）", "RSA（" + rsa.bits + " 位），" + padText + "：用" + (rsa.key?.kind === "public" ? "公" : "私") + "钥解开，就是上面那把密钥"),
-      rsaKeyBox(rsa, [...texts]),
+      // 写法和请求里的 RSA 一样（rsaLines）：页面用私钥解开的，是公钥加密的；用公钥解开的，是私钥运算的
+      provHead("ok", "加密方式（" + e.path + "）", "RSA " + (rsa.key?.kind === "public" ? "私钥运算" : "公钥加密") + "，" + padText + (pad2.kind === "none" ? "" : "（标准的）")),
+      provLine("info", "页面用" + (rsa.key?.kind === "public" ? "公" : "私") + "钥把 " + e.path + " 解开，解出来的就是解" + (of === "(正文)" ? "返回内容" : of ? " " + of + " " : "") + "用的 " + cipherName(key2.hit) + " 密钥"),
+      rsaKeyBox(rsa, [...texts], { k: "明文", v: keyText ?? keyHex, m: keyText !== void 0 ? keyText.length + " 个字符" : keyHex.length / 2 + " 个字节，十六进制" }),
       provEvidence("依据：把 " + e.path + "（" + facts + "）当成一个整数，用发这次请求之后记录到的 " + rsa.ids.length + " 次模幂调用（" + label + "）的指数和模在本地重算，结果和页面那" + (rsa.crt ? "两" : "一") + "次算出来的一样" + (rsa.crt ? "；这两次的模是两个素数，相乘正好 " + rsa.bits + " 位——私钥按中国剩余定理分成两半算，合起来" : "；算出来") + "是 " + (shape2 || "明文") + "，这 " + rsa.hex.length / 2 + " 个字节就是上面的密钥")
     ];
   }
@@ -36099,7 +36269,7 @@ async function showResponseIn(r, out) {
     if (!alive()) return;
     const layers = /* @__PURE__ */ new Map();
     for (const e of recKey2 ? info.encoded.slice(1, 4) : []) {
-      const l = await keyLayerLines(e, recKey2, r, alive);
+      const l = await keyLayerLines(e, recKey2, r, alive, part);
       if (!alive()) return;
       if (l) layers.set(e.path, l);
     }
@@ -38515,6 +38685,20 @@ function handleDebuggerEvent(msg) {
       if (hold) hold.hidden = true;
       break;
     }
+    case "script-flood": {
+      rtLog("warn", "主页面 " + ev.seconds + " 秒内新建了 " + ev.count + " 段很短的匿名脚本（反调试），插件停收了脚本通知；刷新页面后重新开始");
+      const flood = document.getElementById("script-flood");
+      if (flood) flood.hidden = false;
+      for (const id of ["antidebug-banner", "antidebug-hold"]) {
+        const b = document.getElementById(id);
+        if (b) b.hidden = true;
+      }
+      if (userBreakpoints.length) {
+        userBreakpoints.length = 0;
+        markBreakpointRows(activeScript);
+      }
+      break;
+    }
     case "antidebug-storm": {
       rtLog("warn", `页面在 ${ev.seconds} 秒内 ${ev.count} 次执行匿名脚本里的 debugger（反调试）。请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，然后刷新页面`);
       const banner = document.getElementById("antidebug-banner");
@@ -38597,6 +38781,10 @@ function handleDebuggerEvent(msg) {
       break;
     }
     case "page-reset": {
+      {
+        const flood = document.getElementById("script-flood");
+        if (flood) flood.hidden = true;
+      }
       handlePageReset(ev.reason);
       break;
     }
