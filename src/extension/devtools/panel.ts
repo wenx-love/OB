@@ -7357,15 +7357,6 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   });
   return { rows: out, place: c.frames[made.length ? made[0].frame : biz] ?? null };
 }
-/**
- * 「加密位置 / 解密位置」的标题：标出来的那一帧在哪，点了定位。
- * 2026-12-05：标题原来写的是记录到的那个函数（CryptoJS 的 decrypt），而要找的位置是业务代码里调用它的那一处（调用栈里标出来的那一行）
- */
-function placeHead(word: '加密' | '解密', fr: CallRecordFrame, name = word + '位置', cls = 'ok'): HTMLDivElement {
-  const spot = frameSpot(fr);
-  const h = provHead(cls, name, spot.text);
-  return spot.code === null ? h : provClick(h, '在代码里定位这一行', () => jumpToFrame(fr));
-}
 /** 记录到的一个参数是怎么来的：与请求里的哪些值相同、是不是写死的；都不是就是调用时算出来的 */
 /** 短的一段（"9527" 这种）是不是带着引号原样写在这次调用的调用栈前几帧所在的那几行代码里 */
 function literalNear(c: CallRecordRow, text: string): string | null {
@@ -7930,7 +7921,7 @@ async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, located: 
     : '这个值是' + sp + enc + '：' + head + '从第 ' + (hit.at + 1) + ' 个字节起的 ' + n + ' 个字节是 crypto.subtle 算出来的' + (hit.algo === 'AES-GCM' ? '（密文连同 16 个字节的校验值）' : '')));
   if (!located && call?.frames[0]) {
     const what = String(call.what).replace('subtle-', '');
-    out.push(placeHead('加密', call.frames[0]));
+    // 2026-12-18 用户（截图圈出调用栈上面的「加密位置：…」）：「所有网站都不要这句话，我自己会点击下面的栈的」。第一行标绿的就是位置
     out.push(provHead('info', '这次加密调用的调用栈', '', { hint: '点一行在代码里定位；加密位置标在行上' }));
     call.frames.slice(0, 8).forEach((fr, i) => out.push(callFrameRow(fr, i === 0 ? '加密位置：这里调用了 crypto.subtle.' + what : '再往上 #' + i, i === 0)));
   }
@@ -8247,7 +8238,9 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密函数内部、这里调用了加密），不写「算出这个值的函数」
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, '加密', 'field', through);
     if (!st) return null;
-    if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else { placeAt = out.length; out.push(placeHead('加密', st.place)); } }
+    // 2026-12-18 用户（截图圈出调用栈上面的「加密位置：…」）：「所有网站都不要这句话，我自己会点击下面的栈的」。调用栈里标绿的那一行就是位置，上面不再写；
+    // 占着位置的标题留着、不显示（后面按 placeAt 往它前面插加密方式那几行）。调用栈里没有标出来的才写（同解密位置，见 decryptPlaceLines）
+    if (st.place && placeAt >= 0) out[placeAt].style.display = 'none';
     // 没有标题的（只有一帧）：这一段从调用栈的第一行起
     if (placeAt < 0 && st.rows.length) placeAt = out.length;
     res.rowsAt = out.length;
