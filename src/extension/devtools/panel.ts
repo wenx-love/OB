@@ -64,7 +64,7 @@ import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, searchBud
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { settleByBtoa, settleRuleByBtoa, markSeen } from '../../core/btoa-settle.js';
 import { settleByCode, mayReplaceBtoa, type WrittenExpr } from '../../core/btoa-source.js';
-import { pythonCode, fetchCode, copyHeaders, type CopyRequestIn } from '../../core/request-code.js';
+import { pythonCode, fetchCode, copyHeaders, responseIsJson, type CopyRequestIn } from '../../core/request-code.js';
 import { pipelineFromCall, pipelineFromMatch, pipelineFormula, type DigestStd } from '../../core/digest-pipeline.js';
 import type { DigestCall } from '../../core/digest-inputs.js';
 import { applyPage, findRule, keepKnown, parseRules, putRule, rollback, samePipeline, sameScripts, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
@@ -12904,9 +12904,16 @@ async function copyInputOf(r: NetworkRequestInfo, withCookies: boolean): Promise
     const got = await bpRequest({ type: 'network-get-post-data', netRequestId: r.requestId });
     if (got.ok && typeof got.data?.postData === 'string') { body = got.data.base64Encoded ? bodyFromBase64(got.data.postData) : got.data.postData; truncated = false; }
   }
+  // 2026-12-18 用户：「自己判断响应是不是JSON，如果是就.json如果不是代码就.text」：按返回内容判断（取不到的按 Content-Type）
+  let resp: string | null = null;
+  if (manualPanel) {
+    const got = await manualPanel.responseBody(r.requestId, r.url).catch(() => null);
+    if (got && !('error' in got) && !got.truncated) resp = got.base64Encoded ? bodyFromBase64(got.body) : got.body;
+  }
   return {
     method: r.method, url: r.url, headers: copyHeaders(r.sentHeaders, r.headers), cookies, ...(missing.length ? { cookiesWithoutValue: missing } : {}),
     ...(body !== undefined ? { body, binary: isBinaryString(body) } : {}), ...(truncated ? { truncated: true } : {}),
+    responseJson: responseIsJson(resp, r.mimeType),
   };
 }
 /** Base64 的正文：是 UTF-8 的文本时解成文本，不然每个字节一个字符（同后台的 postBodyOf） */

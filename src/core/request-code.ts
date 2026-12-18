@@ -44,6 +44,25 @@ export interface CopyRequestIn {
   binary?: boolean;
   /** 正文太长，只有前一部分 */
   truncated?: boolean;
+  /**
+   * 2026-12-18 用户：「右键复制Python、Fetch请求，自己判断响应是不是JSON，如果是就.json如果不是代码就.text」。
+   * true：返回的是 JSON（面板按返回内容判断，见 responseIsJson），写 response.json() / res.json()；false：写 response.text / res.text()。
+   * 不给（没判断）的照用户最初的例子两行都写
+   */
+  responseJson?: boolean;
+}
+
+/**
+ * 返回内容是不是 JSON：拿得到返回内容的，整段是 JSON 的对象或数组才算（Content-Type 写错的照内容算）；拿不到的按 Content-Type 里有没有 json。
+ * 只认对象、数组：返回一个数字、一个字符串的接口，.text 拿到的和浏览器里看到的一样，.json() 反而会变样
+ */
+export function responseIsJson(body: string | null | undefined, mimeType: string | undefined): boolean {
+  if (typeof body === 'string') {
+    const t = body.replace(/^\uFEFF/, '').trim();
+    if (!/^[[{]/.test(t)) return false;
+    try { const v = JSON.parse(t); return v !== null && typeof v === 'object'; } catch { return false; }
+  }
+  return /\bjson\b|\+json/i.test(mimeType ?? '');
 }
 
 /**
@@ -467,7 +486,8 @@ export function pythonCode(r: CopyRequestIn): string {
     L.push('prepared.url = url');
     L.push('response = session.send(prepared)');
   }
-  L.push('', '#如果返回的是JSON格式的', 'print(response.json())', '# 如果返回的不是JSON格式的', 'print(response.text)', '');
+  if (r.responseJson === undefined) L.push('', '#如果返回的是JSON格式的', 'print(response.json())', '# 如果返回的不是JSON格式的', 'print(response.text)', '');
+  else L.push('', r.responseJson ? 'print(response.json())' : 'print(response.text)', '');
   return [...(useJson ? ['import json', ''] : []), 'import requests', ...(rewrite === null ? [] : ['import urllib3.util.url']), '', '', ...L].join('\n');
 }
 
@@ -506,6 +526,6 @@ export function fetchCode(r: CopyRequestIn): string {
   L.push('  "method": ' + JSON.stringify(method) + ',');
   L.push('  "mode": "cors",');
   L.push('  "credentials": "include"');
-  L.push('}).then((res) => res.text()).then((text) => console.log(text));');
+  L.push(r.responseJson ? '}).then((res) => res.json()).then((data) => console.log(data));' : '}).then((res) => res.text()).then((text) => console.log(text));');
   return L.join('\n') + '\n';
 }
