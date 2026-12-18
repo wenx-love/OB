@@ -250,6 +250,11 @@ export interface CallRecordPoint {
   resolve?: string[];
   /** 2026-12-10 第 4 步：写字段的函数。它执行期间页面调用的浏览器自带函数（sort、join、btoa、Date……）也记（见 call-recorder 的 PRIMS） */
   prims?: boolean;
+  /**
+   * 2026-12-18 lark：所在的脚本和这次请求没关系（不是写字段的函数所在的、不在请求的调用栈上、看字段时没看过）。用户正在按键、按鼠标、移鼠标、换焦点时
+   * 它和猜的函数一样不停（见 call-recorder.ts 的 UNLESS_INPUT）：多半是安全、上报脚本在采集按键和鼠标
+   */
+  far?: boolean;
 }
 /** 往上找到的一个调用者：新加的点的下标、显示用的名字、停的位置（调用处）和 V8 给的函数位置 */
 export interface CallRecordClimbed { index: number; label: string; scriptId: string; url: string; lineNumber: number; columnNumber: number; fn?: { scriptId: string; lineNumber: number; columnNumber: number } }

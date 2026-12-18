@@ -285,7 +285,7 @@ const BUDGET_MIN_HITS = 10;
  * 页面上阿里的安全脚本（fireyejs.js、et_f.js、feilin）混淆过，里面几十个按写法挑出的函数（循环里异或、取字符编码），鼠标、键盘一动就调用；
  * 每个函数十秒里只停六到十三次，按函数数的几条（NOISE_HITS、BUDGET_MIN_HITS）一次只撤得掉一个：开始记录后移动鼠标、填表、点登录，页面停了近六百次、空了九秒。
  * 取过的源码留着（见 rawSource，原来每往上找到一批调用者都重新取一遍几百 KB 的源码）、加上这条以后，同样的操作停三百次，页面没有超过 0.4 秒的空档。
- * 真实页面上 et_f.js 是把鼠标数据攒起来一段执行里一起编码的（3 秒里 200 次停在 5 段执行里），不够这条的段数，靠按函数撤的那几条；
+ * 真实页面上 et_f.js 是把鼠标数据攒起来一段执行里一起编码的（3 秒里 200 次停在 5 段执行里），不够这条的段数，按 SCRIPT_BATCH_TASKS 那条撤；
  * 这条管的是每个事件里都调用一回的写法（每下鼠标停十几次、分在几个脚本里）：一秒移几下鼠标就整组撤掉，不用一个个撤。
  * 按脚本看：SCRIPT_NOISE_MS 里同一个脚本里猜的函数停了 SCRIPT_NOISE_HITS 次以上，分在 SCRIPT_NOISE_TASKS 段以上不同的脚本执行里（鼠标、键盘事件，定时器，各是一段），
  * 停到的有 SCRIPT_NOISE_FNS 个以上，就是这个脚本一直在跑：停到的都撤掉，这个脚本记成停得密的，以后它里面猜的函数停一次就撤。
@@ -297,6 +297,14 @@ const SCRIPT_NOISE_MS = 3000;
 const SCRIPT_NOISE_HITS = 60;
 const SCRIPT_NOISE_TASKS = 20;
 const SCRIPT_NOISE_FNS = 3;
+/**
+ * 另一种一直在跑的写法（真实 lark 页面的 et_f.js：3 秒里停 200 次，只分在 5 段执行里）：把鼠标、按键数据攒起来，定时器里一次调用几十个编码函数。
+ * SCRIPT_NOISE_MS 里停了 SCRIPT_NOISE_HITS 次以上、分在 SCRIPT_BATCH_TASKS 段以上、平均每段 SCRIPT_BATCH_PER_TASK 次以上、停到的有 SCRIPT_BATCH_FNS 个以上，也整组撤掉。
+ * 用户点一次、页面签一次名的，每段只停在签名函数和它的几层调用者上，平均每段到不了这么多；一次加密停得再多也只是一段
+ */
+const SCRIPT_BATCH_TASKS = 3;
+const SCRIPT_BATCH_PER_TASK = 10;
+const SCRIPT_BATCH_FNS = 5;
 /** 取过的源码一共留多少个字符（见 rawSource）：一份 5 MB 的打包脚本加上几份小的 */
 const RAW_KEEP_CHARS = 20_000_000;
 /**
@@ -473,13 +481,23 @@ const WATCH_FRAMES = 8;
  * 工具函数，它是往里追时加进来的，断点停了两次，90 毫秒以后的松开被丢掉，这一次点击就没了。只给猜的函数用（见 guessed）：认出的加密函数、写字段的函数
  * 在按下的处理里照样停，按下就发请求的页面（选下拉框里的一条）还记得到。页面脚本自己造的按下（不是 isTrusted 的）没有松开要等，照样停
  */
-const unless = (press: boolean): string => '(() => { try { const g = globalThis; if (!g.document) return true;'
+const unless = (press: boolean, input = false): string => '(() => { try { const g = globalThis; if (!g.document) return true;'
   + ' const back = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.type === "focus" || e.type === "focusin") && e.relatedTarget === null && e.sourceCapabilities === null && w.navigator.userActivation.isActive === false'
-  + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : '') + ' } catch { return false } };'
+  + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : '')
+  + (input ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && ' + JSON.stringify(INPUT_EVENTS) + '.indexOf(e.type) >= 0' : '') + ' } catch { return false } };'
   + ' if (back(g) || (g.parent !== g && back(g.parent)) || (g.top !== g.parent && back(g.top))) return false;'
   + ' for (let i = 0; i < g.length && i < 8; i++) if (back(g[i])) return false;'
   + ' return true } catch { return true } })()';
-export const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true);
+/**
+ * 2026-12-18 用户（lark 登录页，「我要的是所有网站通用」：记录时点击、输入、XHR 都要照常）。a0 在复现页上对照发出的和页面收到的输入：页面停着的时候到的
+ * 按下、松开、按键 Chrome 都丢掉（和 UNLESS_REFOCUS 那里说的一样），点登录发不出去是点击没了、账号密码没打进去，不是页面卡死（心跳空档都不到 0.7 秒）。
+ * 最容易丢的是一个输入动作的后半截：按键的处理里停了，字符（keypress、input）和松开随后几毫秒就到；按下、换焦点的处理里停了，松开随后就到；
+ * 移动鼠标的处理里停着时按下也常常正好到。安全、上报脚本就是在这些处理里采集的（每按一个键算一次 MD5、每动一下鼠标编码一次）。
+ * UNLESS_INPUT：在 UNLESS_PRESS 的基础上，用户按键、输入、按下、换焦点、移动鼠标的那段处理里也不停（页面脚本自己造的事件照样停）。
+ * 给猜的函数和与这次请求无关的脚本里的函数用（见 CallRecordPoint.far）；写字段的函数、有关的脚本里认出的加密函数照旧（按回车登录的页面在按键的处理里加密）
+ */
+const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'focus', 'focusin', 'blur', 'focusout', 'mousemove', 'pointermove', 'touchmove'];
+export const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true), UNLESS_INPUT = unless(true, true);
 /**
  * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
  * 也就是 >= "N=" 且 < "N>"（'>' 紧跟在 '=' 后面）
@@ -1764,8 +1782,8 @@ export class CallRecorder {
     return there;
   }
 
-  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_PRESS）：肯定不会停在半路的才加条件，看不出来的每次都停 */
-  private stopWhen(index: number): { condition?: string } { return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) ? UNLESS_PRESS : UNLESS_REFOCUS } : {}; }
+  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_INPUT）：肯定不会停在半路的才加条件，看不出来的每次都停 */
+  private stopWhen(index: number): { condition?: string } { return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) || this.plan?.points[index]?.far ? UNLESS_INPUT : UNLESS_REFOCUS } : {}; }
 
   /**
    * V8 在同一处只让下一个按编号的断点。往上找到的调用者（见 climb）本来就是要记的函数时，返回处两边都要：一边记参数和返回值，一边告诉面板、接着往里追它调用的函数。
@@ -2343,7 +2361,10 @@ export class CallRecorder {
       l.push({ t: now, task, i });
       this.scriptNoise.set(k, l);
       const fns = [...new Set(l.map((x) => x.i))].filter((j) => !this.muted.has(j));
-      if (l.length < SCRIPT_NOISE_HITS || new Set(l.map((x) => x.task)).size < SCRIPT_NOISE_TASKS || fns.length < SCRIPT_NOISE_FNS) continue;
+      const tasks = new Set(l.map((x) => x.task)).size;
+      const spread = tasks >= SCRIPT_NOISE_TASKS && fns.length >= SCRIPT_NOISE_FNS;
+      const batch = tasks >= SCRIPT_BATCH_TASKS && l.length >= tasks * SCRIPT_BATCH_PER_TASK && fns.length >= SCRIPT_BATCH_FNS;
+      if (l.length < SCRIPT_NOISE_HITS || (!spread && !batch)) continue;
       this.noisyScripts.add(k);
       this.scriptNoise.delete(k);
       for (const j of fns) this.unarm(j, 'hot');

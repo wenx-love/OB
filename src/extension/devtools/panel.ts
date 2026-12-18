@@ -5833,7 +5833,7 @@ async function startCallRecording(): Promise<void> {
         if (!start || !end) continue;
         const fn = e.kind === 'named' ? inner[named.indexOf(e)] ?? null : null;
         const resolve = fn && fn.bodyStart === e.bodyStart && fn.callees.length ? { resolve: fn.callees } : {};
-        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, point: { label: e.label + '（' + scriptLabel(sc) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
+        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, sc, point: { label: e.label + '（' + scriptLabel(sc) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
       }
     }
     // ②b 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（不看名字）。停在它们里面时后台往上找调用者（call-recorder.ts 的 climb）
@@ -5890,7 +5890,8 @@ async function startCallRecording(): Promise<void> {
     const all = [...seeds, ...entryList.slice(0, entryTake), ...shapeOrder.slice(0, shapeTake)];
     const allCount = seeds.length + entryList.length + shapeList.length;
     const sent = all.slice(0, CALL_POINTS_MAX);
-    const plan: CallRecordPlan = { points: sent.map((x) => x.point), maxRows: CRYPTO_CALLS_MAX, maxMs: 15 * 60_000, ...(watches.length ? { watches } : {}) };
+    // 2026-12-18 lark：和这次请求无关的脚本里的（见 CallRecordPoint.far）：用户正在按键、按鼠标时不停
+    const plan: CallRecordPlan = { points: sent.map((x) => (near.size && x.sc && !near.has(x.sc) ? { ...x.point, far: true } : x.point)), maxRows: CRYPTO_CALLS_MAX, maxMs: 15 * 60_000, ...(watches.length ? { watches } : {}) };
     say(plan.points.length ? '正在 ' + plan.points.length + ' 个函数上下断点…' : watches.length ? '正在浏览器自带的 ' + watchText(watches) + ' 上下断点…' : '正在 WASM 导出函数上下断点…');
     const data = await new Promise<any>((resolve) => {
       callRecReply = resolve;
@@ -7407,7 +7408,7 @@ function libraryLayers(c: CallRecordRow, outer: CallRecordRow[]): number {
 /**
  * 一次记录到的调用的调用栈，标出加密位置：消息、密钥是在哪一帧给出的——再往上的帧里已经没有这个值的那一层
  * （它在那一帧是参数：是调用它的那一行现拼的；不是参数：是那个函数里自己算的）。定不了时标第一个不在加密函数那个脚本里的帧。
- * through：c 外面有几帧是库里一层层把同一个值传出来的加密函数（libraryLayers）：这几帧都是加密函数内部，加密位置在它们外面那一帧，不标在它们上面。
+ * through：c 外面有几帧是库里一层层把同一个值传出来的加密函数（libraryLayers）：这几帧都还在加密库里，加密位置在它们外面那一帧，不标在它们上面。
  * place：标出来的那一帧（标了几帧的取第一个——消息那一帧）；记录里没有调用栈时没有。
  * at（2026-12-17，返回内容的解密）：标在哪一帧、叫什么已经定了的。
  * 返回 null：用户已经点了别的字段
@@ -7419,7 +7420,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   if (!first) return { rows: out, place: null };
   if (at) {
     out.push(provHead('info', at.title, '', { hint: '点一行在代码里定位' }));
-    c.frames.slice(0, Math.max(10, at.index + 2)).forEach((fr, i) => out.push(callFrameRow(fr, i === at.index ? at.name + '：' + at.here : i === 0 ? at.self : i < at.index ? at.self + '内部' : '再往上 #' + i, i === at.index)));
+    c.frames.slice(0, Math.max(10, at.index + 2)).forEach((fr, i) => out.push(callFrameRow(fr, i === at.index ? at.name + '：' + at.here : i === 0 ? at.self : i < at.index ? at.self.replace(/函数$/, '') + '库里的外层' : '再往上 #' + i, i === at.index)));
     return { rows: out, place: c.frames[at.index] ?? null };
   }
   const made: { what: string; verb: string; frame: number; inside: boolean }[] = [];
@@ -7500,7 +7501,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   c.frames.slice(0, Math.max(10, top + 2)).forEach((fr, i) => {
     const here = made.filter((x) => x.frame === i);
     const tag = here.length ? word + '位置：' + here.map((x) => x.what + (x.inside ? '在这个函数里' : '在这一行') + x.verb).join('，')
-      : !made.length && i === biz ? (produced ? word + '位置：这里调用了它' : word + '位置：这里调用了' + word) : i === 0 ? (produced ? '算出这个值的函数' : word + '函数') : i < top ? (i < biz ? word + '函数内部' : '原样传下去') : '再往上 #' + i;
+      : !made.length && i === biz ? (produced ? word + '位置：这里调用了它' : word + '位置：这里调用了' + word) : i === 0 ? (produced ? '算出这个值的函数' : word + '函数') : i < top ? (i < biz ? word + '库里的外层' : '原样传下去') : '再往上 #' + i;
     out.push(callFrameRow(fr, tag, here.length > 0 || (!made.length && i === biz)));
   });
   return { rows: out, place: c.frames[made.length ? made[0].frame : biz] ?? null };
@@ -8386,7 +8387,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   }
   if (shown) {
     res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
-    // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密函数内部、这里调用了加密），不写「算出这个值的函数」
+    // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密库里的外层、这里调用了加密），不写「算出这个值的函数」
+    // 2026-12-18 a0 复核 lark：库里调用它的那几层（encryptedString 调用 BarrettMu_powMod）原来写「加密函数内部」，读起来像在它里面，改成「加密库里的外层」
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, '加密', 'field', through);
     if (!st) return null;
     // 2026-12-18 用户（截图圈出调用栈上面的「加密位置：…」）：「所有网站都不要这句话，我自己会点击下面的栈的」。调用栈里标绿的那一行就是位置，上面不再写；
