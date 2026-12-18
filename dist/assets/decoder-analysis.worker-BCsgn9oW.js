@@ -49707,6 +49707,11 @@ function inlineArrayConstants(ast) {
 const CIPHERS$1 = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
 const HASHES$1 = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
 const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
+const KEY_ZH = { publicKey: "公钥", privateKey: "私钥" };
+const SUFFIX_ZH = { Pem: "（PEM 文本）", Der: "（DER 字节）", Jwk: "（JWK）", Hex: "（十六进制）" };
+const sourceFact = (what, role, suffix) => what + " 解析前的" + KEY_ZH[role] + (SUFFIX_ZH[suffix] ?? "");
+const KEY_PARTS = [["modulus", "模 n"], ["publicExponent", "公钥指数 e"], ["privateExponent", "私钥指数 d"], ["prime1", "素数 p"], ["prime2", "素数 q"], ["exponent1", "d mod (p-1)"], ["exponent2", "d mod (q-1)"], ["coefficient", "q 对 p 的逆元"]];
+const CRYPT_METH = /* @__PURE__ */ new Set(["encrypt", "decrypt", "encryptLong", "decryptLong"]);
 function pathOf(n) {
   if (libExports$2.isIdentifier(n)) return n.name;
   if (libExports$2.isMemberExpression(n)) {
@@ -49804,6 +49809,59 @@ function apiRoleNames(ast, toOriginal) {
     }
     return null;
   };
+  const namesOf = (p, n, depth = 0) => {
+    const props = [];
+    let x = n;
+    while (libExports$2.isMemberExpression(x) || libExports$2.isOptionalMemberExpression(x)) {
+      const k = !x.computed && libExports$2.isIdentifier(x.property) ? x.property.name : libExports$2.isStringLiteral(x.property) ? x.property.value : null;
+      if (k === null) return null;
+      props.unshift(k);
+      x = x.object;
+    }
+    if (libExports$2.isThisExpression(x)) return ["this", ...props];
+    if (!libExports$2.isIdentifier(x)) return props;
+    const b = depth < 2 && props.length ? p.scope.getBinding(x.name) : void 0;
+    const d = b ? definition(b) : null;
+    const alias = d && (d.isMemberExpression() || d.isOptionalMemberExpression()) ? namesOf(d, d.node, depth + 1) : null;
+    return [...alias ?? [x.name], ...props];
+  };
+  const endsWith = (ns, tail) => ns.length >= tail.length && tail.every((s, i) => ns[ns.length - tail.length + i] === s);
+  const algName = (n) => {
+    if (libExports$2.isStringLiteral(n)) return n.value;
+    if (!libExports$2.isObjectExpression(n)) return null;
+    for (const p of n.properties) if (libExports$2.isObjectProperty(p) && !p.computed && (libExports$2.isIdentifier(p.key, { name: "name" }) || libExports$2.isStringLiteral(p.key, { value: "name" })) && libExports$2.isStringLiteral(p.value)) return p.value.value;
+    return null;
+  };
+  const importRole = (call) => {
+    const [f, , alg, , use] = call.node.arguments;
+    if (!libExports$2.isStringLiteral(f)) return null;
+    if (f.value === "spki") return { role: "publicKey", suffix: "Der" };
+    if (f.value === "pkcs8") return { role: "privateKey", suffix: "Der" };
+    if (f.value !== "jwk" || !/^(RSA|EC)/i.test(algName(alg) ?? "") || !libExports$2.isArrayExpression(use)) return null;
+    const us = use.elements.map((e) => libExports$2.isStringLiteral(e) ? e.value : "");
+    const pub = us.some((u) => ["encrypt", "verify", "wrapKey"].includes(u));
+    const pri = us.some((u) => ["decrypt", "sign", "unwrapKey", "deriveKey", "deriveBits"].includes(u));
+    return pub === pri ? null : { role: pub ? "publicKey" : "privateKey", suffix: "Jwk" };
+  };
+  const keySource = (call) => {
+    if (!call.isCallExpression()) return null;
+    const ns = namesOf(call, call.node.callee);
+    if (!ns) return null;
+    if (endsWith(ns, ["KEYUTIL", "getKey"])) {
+      const ht = call.node.arguments[2];
+      if (libExports$2.isStringLiteral(ht)) return /prv$/.test(ht.value) ? { role: "privateKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : /pub$/.test(ht.value) ? { role: "publicKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : null;
+      return { role: null, arg: 0, suffix: "Pem", what: "KEYUTIL.getKey" };
+    }
+    if (endsWith(ns, ["pki", "setRsaPublicKey"]) || endsWith(ns, ["pki", "rsa", "setPublicKey"])) return { role: "publicKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
+    if (endsWith(ns, ["pki", "setRsaPrivateKey"]) || endsWith(ns, ["pki", "rsa", "setPrivateKey"])) return { role: "privateKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
+    if (endsWith(ns, ["pki", "publicKeyFromPem"])) return { role: "publicKey", arg: 0, suffix: "Pem", what: "forge.pki.publicKeyFromPem" };
+    if (endsWith(ns, ["pki", "privateKeyFromPem"])) return { role: "privateKey", arg: 0, suffix: "Pem", what: "forge.pki.privateKeyFromPem" };
+    if (endsWith(ns, ["crypto", "subtle", "importKey"])) {
+      const r = importRole(call);
+      return r ? { role: r.role, arg: 1, suffix: r.suffix, what: "crypto.subtle.importKey" } : null;
+    }
+    return null;
+  };
   const give = (path2, role, fact, depth = 0, seen = /* @__PURE__ */ new Set()) => {
     if (depth > 8 || !path2.node) return;
     if (path2.isIdentifier()) {
@@ -49829,6 +49887,20 @@ function apiRoleNames(ast, toOriginal) {
       }
       record2(b, role, fact + extra);
       if (def) give(def, role, fact, depth + 1, seen);
+      return;
+    }
+    if (path2.isAwaitExpression()) {
+      give(path2.get("argument"), role, fact, depth + 1, seen);
+      return;
+    }
+    if (path2.isCallExpression() && (role === "publicKey" || role === "privateKey")) {
+      const ks = keySource(path2);
+      if (!ks || ks.arg < 0 || ks.role !== null && ks.role !== role) return;
+      const a = path2.get("arguments." + ks.arg);
+      if (!a?.node) return;
+      const ab = a.isIdentifier() ? a.scope.getBinding(a.node.name) : void 0;
+      if (ks.suffix === "Pem" && (a.isObjectExpression() || ab && definition(ab)?.isObjectExpression())) return;
+      give(a, role + ks.suffix, sourceFact(ks.what, role, ks.suffix), depth + 1, seen);
       return;
     }
     if (path2.isCallExpression()) {
@@ -49954,6 +50026,210 @@ function apiRoleNames(ast, toOriginal) {
       }
     }
   });
+  rsaRoles();
+  function rsaRoles() {
+    const giveTo = (call, name, fact) => {
+      let tgt = resultTarget(call);
+      const p = call.parentPath;
+      if (!tgt && p?.isAwaitExpression()) {
+        const pp = p.parentPath;
+        if (pp?.isVariableDeclarator() && pp.node.init === p.node && libExports$2.isIdentifier(pp.node.id)) tgt = pp.get("id");
+        else if (pp?.isAssignmentExpression({ operator: "=" }) && pp.node.right === p.node && libExports$2.isIdentifier(pp.node.left)) tgt = pp.get("left");
+      } else if (!tgt && p?.isMemberExpression() && p.node.object === call.node && libExports$2.isIdentifier(p.node.property, { name: "then" }) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) {
+        const f = p.parentPath.get("arguments.0");
+        const ps = f?.isFunction() ? f.get("params") : [];
+        if (ps[0]?.isIdentifier()) tgt = ps[0];
+      }
+      if (!tgt) return;
+      const b = tgt.scope.getBinding(tgt.node.name);
+      if (b) record2(b, name, fact);
+    };
+    const parts = (args, n, what) => args.slice(0, n).forEach((a, i) => give(a, KEY_PARTS[i][0], what + " 的第 " + (i + 1) + " 个参数（" + KEY_PARTS[i][1] + "）"));
+    const crypt = (u, what) => {
+      const enc = u.meth.startsWith("encrypt");
+      if (u.args[0]) give(u.args[0], enc ? "plaintext" : "ciphertext", what + "." + u.meth + " 的" + (enc ? "明文" : "密文"));
+      giveTo(u.q, enc ? "encrypted" : "decrypted", what + "." + u.meth + " 的结果");
+    };
+    const ids = /* @__PURE__ */ new Map();
+    const idOf = (b) => {
+      let id = ids.get(b);
+      if (id === void 0) {
+        id = ids.size;
+        ids.set(b, id);
+      }
+      return id;
+    };
+    const ctorKey = (p, n) => {
+      if (libExports$2.isIdentifier(n)) {
+        const b = p.scope.getBinding(n.name);
+        return b ? "c" + idOf(b) : "cg:" + n.name;
+      }
+      const ns = namesOf(p, n);
+      return ns ? "cn:" + ns.join(".") : null;
+    };
+    const protoOf2 = (n) => libExports$2.isMemberExpression(n) && !n.computed && libExports$2.isIdentifier(n.property, { name: "prototype" }) ? n.object : null;
+    const owners = /* @__PURE__ */ new Map();
+    const thisOwner = (p) => {
+      let fn = p.getFunctionParent();
+      while (fn?.isArrowFunctionExpression()) fn = fn.getFunctionParent();
+      let o = fn?.node ?? p.scope.getProgramParent().block;
+      const fp = fn?.parentPath;
+      const obj = fn?.isObjectMethod() ? fp : fn && fp?.isObjectProperty() && fp.parentPath?.isObjectExpression() ? fp.parentPath : null;
+      if (fn?.isClassMethod() || fn?.isClassPrivateMethod()) o = fp.parentPath.node;
+      else if (obj) {
+        o = obj.node;
+        const as = obj.parentPath;
+        const x = as?.isAssignmentExpression({ operator: "=" }) && as.node.right === obj.node ? protoOf2(as.node.left) : null;
+        if (x) o = ctorKey(as, x) ?? o;
+      } else if (fp?.isAssignmentExpression({ operator: "=" }) && fp.node.right === fn.node && libExports$2.isMemberExpression(fp.node.left)) {
+        const x = protoOf2(fp.node.left.object);
+        if (x) o = ctorKey(fp, x) ?? o;
+      } else if (fn?.isFunctionDeclaration() && fn.node.id) o = ctorKey(fp, fn.node.id) ?? o;
+      else if (fn?.isFunctionExpression() && fp?.isVariableDeclarator() && libExports$2.isIdentifier(fp.node.id)) o = ctorKey(fp, fp.node.id) ?? o;
+      let id = owners.get(o);
+      if (id === void 0) {
+        id = owners.size;
+        owners.set(o, id);
+      }
+      return id;
+    };
+    const recvKey = (r) => {
+      const ns = namesOf(r, r.node);
+      if (!ns) return null;
+      let x = r.node;
+      while (libExports$2.isMemberExpression(x) || libExports$2.isOptionalMemberExpression(x)) x = x.object;
+      if (libExports$2.isThisExpression(x)) return "this" + thisOwner(r) + "." + ns.slice(1).join(".");
+      if (!libExports$2.isIdentifier(x)) return null;
+      const b = r.scope.getBinding(x.name);
+      if (!b) return "g:" + x.name + (ns.length > 1 ? "." + ns.slice(1).join(".") : "");
+      const id = idOf(b);
+      let rest = "";
+      for (let y = r.node; libExports$2.isMemberExpression(y) || libExports$2.isOptionalMemberExpression(y); y = y.object) rest = "." + (libExports$2.isIdentifier(y.property) && !y.computed ? y.property.name : y.property.value) + rest;
+      return "b" + id + rest;
+    };
+    const GROUP = /* @__PURE__ */ new Set([...CRYPT_METH, "setPublicKey", "setPrivateKey", "setPublic", "setPrivate", "setPrivateEx", "init", "sign", "verify", "signString", "verifyString"]);
+    const SINGLE = /* @__PURE__ */ new Set(["getKey", "publicKeyFromPem", "privateKeyFromPem", "setRsaPublicKey", "setRsaPrivateKey", "setPublicKey", "setPrivateKey", "importKey", "encrypt", "decrypt", "sign", "verify"]);
+    const lastProp2 = (n) => {
+      const c = n.callee;
+      if (!c || c.type !== "MemberExpression" && c.type !== "OptionalMemberExpression") return null;
+      return !c.computed && c.property.type === "Identifier" ? c.property.name : c.property.type === "StringLiteral" ? c.property.value : null;
+    };
+    const groups = /* @__PURE__ */ new Map();
+    const singles = [];
+    traverseWhere(ast, (n) => n.type === "CallExpression" && (GROUP.has(lastProp2(n) ?? "") || SINGLE.has(lastProp2(n) ?? "")), {
+      CallExpression(q2) {
+        const meth = lastProp2(q2.node);
+        if (!meth) return;
+        const args = q2.get("arguments");
+        if (GROUP.has(meth)) {
+          const recv = q2.get("callee.object");
+          const k = recvKey(recv);
+          if (k) {
+            let g = groups.get(k);
+            if (!g) {
+              g = { recv, uses: [] };
+              groups.set(k, g);
+            }
+            g.uses.push({ q: q2, meth, args });
+          }
+        }
+        if (SINGLE.has(meth)) {
+          const ns = namesOf(q2, q2.node.callee);
+          if (ns && ns.length >= 2) singles.push({ q: q2, meth, args, ns });
+        }
+      }
+    });
+    for (const s of singles) {
+      const { q: q2, args, ns } = s;
+      const is2 = (...tail) => endsWith(ns, tail);
+      const m = s.meth;
+      if (is2("crypto", "Cipher", "encrypt") || is2("crypto", "Cipher", "decrypt")) {
+        const enc = m === "encrypt";
+        const w = "KJUR.crypto.Cipher." + m;
+        if (args[0]) give(args[0], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 1 个参数）");
+        if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
+        giveTo(q2, enc ? "encrypted" : "decrypted", w + " 的结果");
+      } else if (is2("pki", "publicKeyFromPem") || is2("pki", "privateKeyFromPem")) {
+        const role = m === "publicKeyFromPem" ? "publicKey" : "privateKey";
+        giveTo(q2, role, "forge.pki." + m + " 解析出的" + KEY_ZH[role]);
+        if (args[0]) give(args[0], role + "Pem", sourceFact("forge.pki." + m, role, "Pem"));
+      } else if (is2("pki", "setRsaPublicKey") || is2("pki", "rsa", "setPublicKey")) {
+        giveTo(q2, "publicKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的公钥");
+        parts(args, 2, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
+      } else if (is2("pki", "setRsaPrivateKey") || is2("pki", "rsa", "setPrivateKey")) {
+        giveTo(q2, "privateKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的私钥");
+        parts(args, 8, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
+      } else if (is2("crypto", "subtle", "importKey")) {
+        const r = importRole(q2);
+        if (!r) continue;
+        const fmt = q2.node.arguments[0].value;
+        giveTo(q2, r.role, "crypto.subtle.importKey 导入的" + KEY_ZH[r.role] + "（格式 " + fmt + "）");
+        if (args[1]) give(args[1], r.role + r.suffix, sourceFact("crypto.subtle.importKey", r.role, r.suffix));
+      } else if (is2("crypto", "subtle", m)) {
+        const alg = algName(q2.node.arguments[0]) ?? "";
+        const w = "crypto.subtle." + m + "（" + alg + "）";
+        if ((m === "encrypt" || m === "decrypt") && /^RSA-OAEP$/i.test(alg)) {
+          const enc = m === "encrypt";
+          if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
+          if (args[2]) give(args[2], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 3 个参数）");
+          giveTo(q2, enc ? "encrypted" : "decrypted", w + " 的结果");
+        } else if ((m === "sign" || m === "verify") && /^(RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i.test(alg)) {
+          if (m === "sign") {
+            if (args[1]) give(args[1], "privateKey", w + " 的私钥（第 2 个参数）");
+            if (args[2]) give(args[2], "message", w + " 签名的数据（第 3 个参数）");
+            giveTo(q2, "signature", w + " 的结果（签名）");
+          } else {
+            if (args[1]) give(args[1], "publicKey", w + " 的公钥（第 2 个参数）");
+            if (args[2]) give(args[2], "signature", w + " 的签名（第 3 个参数）");
+            if (args[3]) give(args[3], "message", w + " 验签的数据（第 4 个参数）");
+          }
+        }
+      }
+    }
+    for (const { recv, uses } of groups.values()) {
+      const ms2 = new Set(uses.map((u) => u.meth));
+      const rb = recv.isIdentifier() ? recv.scope.getBinding(recv.node.name) : void 0;
+      let def = rb ? definition(rb) : null;
+      if (def?.isAwaitExpression()) def = def.get("argument");
+      const made = def?.isNewExpression() ? namesOf(def, def.node.callee) ?? [] : null;
+      if (made && made.length === 1 && made[0] === "JSEncrypt" && globalRoot(def, "JSEncrypt")) continue;
+      if ((ms2.has("setPublicKey") || ms2.has("setPrivateKey")) && [...CRYPT_METH].some((x) => ms2.has(x))) {
+        const why = "（同一个实例上设了密钥又加解密，JSEncrypt 的用法）";
+        for (const u of uses) {
+          if ((u.meth === "setPublicKey" || u.meth === "setPrivateKey") && u.args[0]) give(u.args[0], u.meth === "setPublicKey" ? "publicKey" : "privateKey", u.meth + " 的" + (u.meth === "setPublicKey" ? "公钥" : "私钥") + why);
+          if (CRYPT_METH.has(u.meth)) crypt(u, "JSEncrypt");
+        }
+        if (rb && made) record2(rb, "rsa", "new 出来的实例" + why);
+        continue;
+      }
+      if (made && made[made.length - 1] === "RSAKey" || uses.some((u) => u.meth === "setPublic" && u.args.length === 2) && ms2.has("encrypt")) {
+        for (const u of uses) {
+          if (u.meth === "setPublic") parts(u.args, 2, "RSAKey.setPublic");
+          if (u.meth === "setPrivate") parts(u.args, 3, "RSAKey.setPrivate");
+          if (u.meth === "setPrivateEx") parts(u.args, 8, "RSAKey.setPrivateEx");
+          if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, "RSAKey");
+        }
+        if (rb && made) record2(rb, "rsa", made[made.length - 1] === "RSAKey" ? "new RSAKey() 的实例" : "new 出来的实例（同一个实例上 setPublic(n, e) 又 encrypt，RSAKey 的用法）");
+        continue;
+      }
+      const ks = def ? keySource(def) : null;
+      if (ks) {
+        const pub = uses.some((u) => ["encrypt", "verify", "verifyString"].includes(u.meth));
+        const pri = uses.some((u) => ["decrypt", "sign", "signString"].includes(u.meth));
+        if (pub === pri) continue;
+        const role = pub ? "publicKey" : "privateKey";
+        if (ks.role !== null && ks.role !== role) continue;
+        if (ks.role === null) give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（之后用它" + (pub ? "加密或验签" : "解密或签名") + "）");
+        else if (ks.suffix === "Hex") give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（第 3 个参数写明了）");
+        for (const u of uses) if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, KEY_ZH[role] + "对象");
+        continue;
+      }
+      if (made && endsWith(made, ["crypto", "Signature"]) && ms2.has("init") && ms2.has("sign") !== ms2.has("verify")) {
+        const role = ms2.has("sign") ? "privateKey" : "publicKey";
+        for (const u of uses) if (u.meth === "init" && u.args[0]) give(u.args[0], role, "KJUR.crypto.Signature 的 init 传入的" + KEY_ZH[role] + "（之后" + (role === "privateKey" ? "签名" : "验签") + "）");
+      }
+    }
+  }
   const out = [];
   for (const [b, e] of got) {
     if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
