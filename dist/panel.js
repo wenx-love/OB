@@ -4628,7 +4628,7 @@ function readsOf(p) {
 const touches = (written2, read2) => written2.some((w) => read2.some((r) => hits$1(w, r)));
 const FAR = 2e5;
 const NOT_KEPT = "页面没有把它的结果留在变量里";
-function always(site, top) {
+function always$1(site, top) {
   if (site.isOptionalCallExpression()) return false;
   for (let cur = site; cur !== top; ) {
     const up = cur.parentPath;
@@ -4655,7 +4655,7 @@ function around(site, fn, isDecoded) {
       if (q2.isAssignmentExpression() || q2.isUpdateExpression() || q2.isCallExpression() || q2.isOptionalCallExpression() || q2.isNewExpression() || q2.isTaggedTemplateExpression() || q2.isAwaitExpression() || q2.isYieldExpression() || q2.isVariableDeclarator() && !!q2.node.init || q2.isUnaryExpression({ operator: "delete" })) from = Math.max(from, n.end);
     }
   });
-  const certain = always(site, top) ? { start: from, end } : null;
+  const certain = always$1(site, top) ? { start: from, end } : null;
   const outerLoop = (p) => {
     let out = null;
     for (let q2 = p.parentPath; q2 && q2 !== fn; q2 = q2.parentPath) if (q2.isLoop()) out = q2;
@@ -4883,11 +4883,11 @@ function planFinish(ast, source, call, decoded) {
   const spots = [];
   let done = null;
   if (landing.kind === "return") {
-    spots.push({ start: landing.at.node.start, end: (stmt ?? landing.at.parentPath).node.end + 1, kind: "return", ...always(site, landing.at) ? { via: true } : {} });
+    spots.push({ start: landing.at.node.start, end: (stmt ?? landing.at.parentPath).node.end + 1, kind: "return", ...always$1(site, landing.at) ? { via: true } : {} });
   } else if (landing.kind === "callback") {
     spots.push({ ...spotOf(entryOf(landing.at), "callback"), via: true });
   } else if (stmt) {
-    const from = landing.at.node.end, end = stmt.node.end, sure = always(site, stmt);
+    const from = landing.at.node.end, end = stmt.node.end, sure = always$1(site, stmt);
     if (/[^\s;)}\]]/.test(source.slice(from, end))) {
       if (touches(writtenIn(stmt, from), kept)) return no("页面拿到结果以后，同一句里又把它改了");
       spots.push({ start: from, end, kind: "next", ...sure ? { via: true } : {} });
@@ -9551,7 +9551,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CyTLxODa.js",
+          "/assets/decoder-analysis.worker-C3clqRsi.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -23369,6 +23369,75 @@ function runsBefore(n, rhs, call) {
   const args0 = call.arguments.length ? call.arguments[0].start : call.end;
   return n.start < call.start && !(rhs && within(call, rhs)) || n.start >= args0 && n.end <= call.end;
 }
+function pathTo(root, target) {
+  const out = [];
+  let n = root;
+  while (n) {
+    out.push(n);
+    if (n === target) return out;
+    let next = null;
+    for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const v = n[k];
+      for (const c of Array.isArray(v) ? v : [v]) {
+        const x = c;
+        if (x && typeof x.type === "string" && x.start <= target.start && target.end <= x.end && x !== n) {
+          next = x;
+          break;
+        }
+      }
+      if (next) break;
+    }
+    n = next;
+  }
+  return out;
+}
+const ALWAYS = /* @__PURE__ */ new Set(["ExpressionStatement", "VariableDeclaration", "VariableDeclarator", "BlockStatement", "ReturnStatement", "ThrowStatement", "AssignmentExpression", "SequenceExpression", "BinaryExpression", "UnaryExpression", "UpdateExpression", "CallExpression", "NewExpression", "MemberExpression", "TemplateLiteral", "TaggedTemplateExpression", "ArrayExpression", "ObjectExpression", "ObjectProperty", "SpreadElement", "ParenthesizedExpression", "AwaitExpression"]);
+const LOGICAL_ASSIGN = /* @__PURE__ */ new Set(["||=", "&&=", "??="]);
+const always = (n) => ALWAYS.has(n.type) && !(libExports.isAssignmentExpression(n) && LOGICAL_ASSIGN.has(n.operator));
+function surelyRuns(f, n, call) {
+  const a = pathTo(f.body, n), b = pathTo(f.body, call);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  for (let j = i; j < a.length - 1; j++) if (!always(a[j])) return false;
+  return true;
+}
+function surelyWrites(g2, name) {
+  let n = 0, ok = true;
+  const go = (v) => {
+    if (!ok || !v || typeof v.type !== "string") return;
+    const x = v;
+    if (libExports.isFunction(x) && x !== g2) {
+      if (!shadows(x, name) && assignsIn(x, name)) ok = false;
+      return;
+    }
+    if (libExports.isAssignmentExpression(x) && libExports.isLVal(x.left) && binds(x.left, name) || libExports.isUpdateExpression(x) && libExports.isIdentifier(x.argument, { name })) {
+      n++;
+      const p = pathTo(g2.body, x);
+      if (p.slice(1, -1).some((y) => !always(y)) || libExports.isAssignmentExpression(x) && (LOGICAL_ASSIGN.has(x.operator) || x.operator === "=" && keepsValue(x.right, name))) ok = false;
+    }
+    for (const k of libExports.VISITOR_KEYS[x.type] ?? []) {
+      const c = x[k];
+      if (Array.isArray(c)) c.forEach(go);
+      else go(c);
+    }
+  };
+  go(g2.body);
+  return ok && n > 0;
+}
+const emptyText = (n) => libExports.isStringLiteral(n) && n.value === "" || libExports.isTemplateLiteral(n) && !n.expressions.length && n.quasis.every((q2) => !q2.value.raw);
+const keepsValue = (r, name) => {
+  if (!r) return false;
+  const me = (x) => libExports.isIdentifier(x, { name });
+  if (me(r)) return true;
+  if (libExports.isLogicalExpression(r)) return me(r.left) || me(r.right);
+  if (libExports.isConditionalExpression(r)) return me(r.consequent) || me(r.alternate);
+  if (libExports.isSequenceExpression(r)) return keepsValue(r.expressions[r.expressions.length - 1], name);
+  if (libExports.isBinaryExpression(r) && r.operator === "+") return me(r.left) && emptyText(r.right) || emptyText(r.left) && libExports.isExpression(r.left) && me(r.right);
+  if (libExports.isTemplateLiteral(r)) return r.expressions.length === 1 && me(r.expressions[0]) && r.quasis.every((q2) => !q2.value.raw);
+  if (libExports.isCallExpression(r) && libExports.isIdentifier(r.callee, { name: "String" })) return r.arguments.length === 1 && me(r.arguments[0]);
+  if (libExports.isCallExpression(r) && libExports.isMemberExpression(r.callee) && !r.arguments.length) return me(r.callee.object) && ["toString", "valueOf"].includes(keyOf(r.callee) ?? "");
+  return false;
+};
 function propMade(f, m, call) {
   const key2 = keyOf(m), base = m.object;
   if (key2 === null || !(libExports.isIdentifier(base) || libExports.isThisExpression(base))) return false;
@@ -23388,12 +23457,22 @@ function propMade(f, m, call) {
       else inner2(c);
     }
   };
+  let last = -1;
   walkOwn(f, (n) => {
     if (!libExports.isAssignmentExpression(n) || !same2(n.left) || !runsBefore(n, n.right, call)) return;
-    if (n.operator !== "=" || !copyLike(n.right)) made++;
-    else copied++;
+    if (!LOGICAL_ASSIGN.has(n.operator) && (n.operator !== "=" || !copyLike(n.right)) && surelyRuns(f, n, call)) {
+      made++;
+      last = Math.max(last, n.end);
+    } else copied++;
   }, inner2);
-  return made > 0 && copied === 0;
+  if (!made || copied) return false;
+  let between = false;
+  walkOwn(f, (n) => {
+    if (between || n.start < last || n.end > call.start) return;
+    if (libExports.isCallExpression(n) || libExports.isNewExpression(n) || libExports.isOptionalCallExpression(n)) between = true;
+    else if (libExports.isIdentifier(base) && (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, base.name) || libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name: base.name }))) between = true;
+  }, () => void 0);
+  return !between;
 }
 const isArgumentsUse = (n, parent) => libExports.isIdentifier(n, { name: "arguments" }) && !(parent && libExports.isMemberExpression(parent) && parent.object === n && keyOf(parent) === "length");
 function paramSame(ast, items) {
@@ -23404,15 +23483,20 @@ function paramSame(ast, items) {
     const inLoop = (n) => loops.some((l) => within(n, l));
     let changed = false, unknown = false;
     const wrote = (n, rhs) => {
-      if (runsBefore(n, rhs, call)) changed = true;
-      else if (inLoop(n)) unknown = true;
+      if (runsBefore(n, rhs, call)) {
+        if (surelyRuns(f, n, call) && !keepsValue(rhs, name)) changed = true;
+        else unknown = true;
+      } else if (inLoop(n)) unknown = true;
     };
     walkOwn(f, (n, parent) => {
       if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" }) || isArgumentsUse(n, parent)) unknown = true;
-      else if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, name)) wrote(n, n.right);
-      else if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name })) wrote(n, null);
+      else if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, name)) {
+        if (LOGICAL_ASSIGN.has(n.operator)) {
+          if (runsBefore(n, n.right, call) || inLoop(n)) unknown = true;
+        } else wrote(n, n.right);
+      } else if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name })) wrote(n, null);
       else if ((libExports.isForInStatement(n) || libExports.isForOfStatement(n)) && binds(n.left, name)) {
-        if (n.start < call.start) changed = true;
+        if (n.start < call.start) unknown = true;
       } else if (libExports.isVariableDeclarator(n) && binds(n.id, name)) {
         if (parent && libExports.isVariableDeclaration(parent) && parent.kind !== "var") unknown = true;
         else if (n.init) wrote(n, n.init);
@@ -23420,8 +23504,21 @@ function paramSame(ast, items) {
     }, (g2) => {
       if (libExports.isFunctionDeclaration(g2) && g2.id?.name === name) changed = true;
       else if (assignsIn(g2, name)) {
-        if (libExports.isFunctionDeclaration(g2) || g2.start < call.start) changed = true;
-        else if (inLoop(g2)) unknown = true;
+        let sure = false;
+        let id = libExports.isFunctionDeclaration(g2) && g2.id ? g2.id.name : "";
+        if (!id) walkOwn(f, (n) => {
+          if (libExports.isVariableDeclarator(n) && n.init === g2 && libExports.isIdentifier(n.id)) id = n.id.name;
+        }, () => void 0);
+        if (id && !libExports.isFunctionDeclaration(g2)) walkOwn(f, (n) => {
+          if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, id) || libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name: id })) id = "";
+        }, () => void 0);
+        if (id && surelyWrites(g2, name)) {
+          walkOwn(f, (n) => {
+            if (!sure && libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: id }) && n.end <= call.start && surelyRuns(f, n, call)) sure = true;
+          }, () => void 0);
+        }
+        if (sure) changed = true;
+        else if (libExports.isFunctionDeclaration(g2) || g2.start < call.start || inLoop(g2)) unknown = true;
       }
     });
     return changed ? "changed" : unknown ? "unknown" : "same";
@@ -23446,7 +23543,7 @@ function madeOf(f, name, call, loops, depth) {
     }
     if (libExports.isMemberExpression(e) || libExports.isOptionalMemberExpression(e) || libExports.isThisExpression(e) || libExports.isAwaitExpression(e)) return "copied";
     if (libExports.isSequenceExpression(e)) return exprKind(e.expressions[e.expressions.length - 1]);
-    if (libExports.isAssignmentExpression(e)) return e.operator === "=" ? exprKind(e.right) : "made";
+    if (libExports.isAssignmentExpression(e)) return e.operator === "=" ? exprKind(e.right) : LOGICAL_ASSIGN.has(e.operator) ? "unknown" : "made";
     if (libExports.isLogicalExpression(e) || libExports.isConditionalExpression(e)) {
       const ks = libExports.isLogicalExpression(e) ? [exprKind(e.left), exprKind(e.right)] : [exprKind(e.consequent), exprKind(e.alternate)];
       return ks.every((k) => k === "made") ? "made" : ks.every((k) => k === "copied") ? "copied" : "unknown";
@@ -23457,18 +23554,18 @@ function madeOf(f, name, call, loops, depth) {
     if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) bad = true;
     else if (libExports.isVariableDeclarator(n) && binds(n.id, name)) {
       if (!libExports.isIdentifier(n.id)) bad = true;
-      else if (n.init && early(n, n.init)) kinds.push(exprKind(n.init));
+      else if (n.init && early(n, n.init)) kinds.push(surelyRuns(f, n, call) ? exprKind(n.init) : "unknown");
     } else if (libExports.isAssignmentExpression(n) && libExports.isLVal(n.left) && binds(n.left, name)) {
       if (!libExports.isIdentifier(n.left)) bad = true;
-      else if (early(n, n.right)) kinds.push(n.operator === "=" ? exprKind(n.right) : "made");
+      else if (early(n, n.right)) kinds.push(!surelyRuns(f, n, call) || LOGICAL_ASSIGN.has(n.operator) ? "unknown" : n.operator === "=" ? exprKind(n.right) : "made");
     } else if (libExports.isUpdateExpression(n) && libExports.isIdentifier(n.argument, { name })) {
-      if (early(n, null)) kinds.push("made");
+      if (early(n, null)) kinds.push(surelyRuns(f, n, call) ? "made" : "unknown");
     } else if ((libExports.isForInStatement(n) || libExports.isForOfStatement(n)) && binds(n.left, name) || libExports.isCatchClause(n) && binds(n.param, name)) bad = true;
   }, (g2) => {
     if (assignsIn(g2, name)) bad = true;
   });
   if (bad || !kinds.length) return "unknown";
-  return kinds.includes("made") ? "made" : kinds.every((k) => k === "copied") ? "copied" : "unknown";
+  return kinds.includes("unknown") ? "unknown" : kinds.includes("made") ? "made" : "copied";
 }
 const keyName = (n, computed) => {
   if (!n) return null;
@@ -26099,7 +26196,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CyTLxODa.js",
+        "/assets/decoder-analysis.worker-C3clqRsi.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -27540,7 +27637,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CyTLxODa.js",
+          "/assets/decoder-analysis.worker-C3clqRsi.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -32902,6 +32999,10 @@ function outermostHolder(c, a) {
   if (k + 1 >= read2 && k + 1 < c.frames.length) return null;
   return { frame: k, names: c.args.filter((x) => x.frame === k && same2(x)).map((x) => x.name.split(".")[0]) };
 }
+async function sameParam(at, name, owner, word) {
+  const r = await localTry({ job: "param-same", code: at.sc.source, items: [{ at: at.offset, name }] }, owner, word + "位置：看参数改过没有出错");
+  return r?.[0] === "same";
+}
 async function holderBeyond(c, a, owner, word, alive) {
   const same2 = (x) => a.s !== void 0 ? x.s === a.s : x.h !== void 0 && x.h === a.h;
   const read2 = c.read ?? 1;
@@ -32946,6 +33047,11 @@ async function holderBeyond(c, a, owner, word, alive) {
       if (!pk) return null;
       const ix = namesAt(k).map((n) => pk.indexOf(n)).find((i) => i >= 0);
       if (ix === void 0) break;
+      if (k >= 1) {
+        const ok = await sameParam(aK, pk[ix], owner, word);
+        if (!alive()) return void 0;
+        if (!ok) break;
+      }
       if (!aN || aN.sc.source.length > 3e6) return null;
       const ps2 = (await localTry({ job: "call-pass", code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + "位置：看调用的实参出错"))?.[0] ?? null;
       if (!alive()) return void 0;
@@ -32966,6 +33072,11 @@ async function holderBeyond(c, a, owner, word, alive) {
     if (!ps) return null;
     const index = namesAt(k).map((n) => ps.indexOf(n)).find((i) => i >= 0);
     if (index === void 0) break;
+    if (k >= 1) {
+      const ok = await sameParam(atK, ps[index], owner, word);
+      if (!alive()) return void 0;
+      if (!ok) break;
+    }
     const pass = (await localTry({ job: "call-pass", code: atN.sc.source, items: [{ at: atN.offset, index }] }, owner, word + "位置：看 " + shortUrl(atN.sc.url) + " 里调用的实参出错"))?.[0] ?? null;
     if (!alive()) return void 0;
     if (!pass || pass.kind === "outer") return null;
@@ -33026,7 +33137,12 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       const pk = aK && aK.sc.source.length <= 3e6 ? (await localTry({ job: "fn-params", code: aK.sc.source, offsets: [aK.offset] }, owner, word + "位置：看参数出错"))?.[0] ?? null : null;
       if (!alive()) return null;
       const ix = pk ? h.names.map((n) => pk.indexOf(n)).find((i) => i >= 0) : void 0;
-      if (ix !== void 0 && aN && aN.sc.source.length <= 3e6) {
+      let keep = ix !== void 0;
+      if (keep && h.frame >= 1 && aK && pk) {
+        keep = await sameParam(aK, pk[ix], owner, word);
+        if (!alive()) return null;
+      }
+      if (keep && ix !== void 0 && aN && aN.sc.source.length <= 3e6) {
         const ps2 = (await localTry({ job: "call-pass", code: aN.sc.source, items: [{ at: aN.offset, index: ix }] }, owner, word + "位置：看调用的实参出错"))?.[0] ?? null;
         if (!alive()) return null;
         if (ps2?.kind === "made") h = { frame: h.frame + 1, names: [] };
@@ -33051,7 +33167,7 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       if (inside2 && at2 && mine.length) {
         const made2 = await localTry({ job: "local-made", code: at2.sc.source, items: mine.map((name) => ({ at: at2.offset, name })) }, owner, word + "位置：看变量是不是在这里拼的出错");
         if (!alive()) return null;
-        if (made2 && made2.every((x) => x === "copied")) continue;
+        if (!made2 || !made2.includes("made") || made2.includes("unknown")) continue;
       }
       if (!inside2 && at2) {
         const own2 = [...new Set(h.names.filter((n) => names2.includes(n)))];
@@ -35412,7 +35528,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CyTLxODa.js",
+        "/assets/decoder-analysis.worker-C3clqRsi.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
