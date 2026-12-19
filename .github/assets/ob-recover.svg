@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 208" width="1040" height="208" role="img" aria-labelledby="title desc">
+  <title id="title">OB-Recover</title>
+  <desc id="desc">JavaScript 还原示例：node[_0x3a(2)] 还原为 node.title。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.45">
+      <stop stop-color="#101a38"/>
+      <stop offset="0.58" stop-color="#111e35"/>
+      <stop offset="1" stop-color="#0b353b"/>
+    </linearGradient>
+    <linearGradient id="accent" x2="1" y2="1">
+      <stop stop-color="#86afff"/>
+      <stop offset="1" stop-color="#53efc4"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.2" fill="#a7d8ff" opacity="0.14"/>
+    </pattern>
+  </defs>
+
+  <rect width="1040" height="208" rx="18" fill="url(#bg)"/>
+  <rect x="478" width="562" height="208" rx="18" fill="url(#dots)"/>
+
+  <g transform="translate(50 62)" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M18 18 0 42l18 24M70 18l18 24-18 24" stroke="url(#accent)" stroke-width="7"/>
+    <path d="M44 20v17L28 49v16M44 37l16 12v16" stroke="#a9ceff" stroke-width="4.5"/>
+    <circle cx="44" cy="17" r="8" fill="#86afff"/>
+    <circle cx="28" cy="66" r="7" fill="#79d4ee"/>
+    <circle cx="60" cy="66" r="7" fill="#53efc4"/>
+  </g>
+  <g font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="164" y="108" fill="#f4f8ff" font-size="56" font-weight="700" letter-spacing="-2">OB<tspan fill="#65e2cf">-</tspan>Recover</text>
+    <text x="167" y="145" fill="#b6cbe7" font-size="21" letter-spacing="1">DevTools <tspan fill="#65e2cf"> / </tspan> Node.js CLI</text>
+  </g>
+
+  <g transform="translate(570 32)">
+    <rect width="420" height="144" rx="14" fill="#091525" stroke="#405570"/>
+    <path d="M0 72h420" stroke="#263a51"/>
+    <g fill="none" stroke-width="3" stroke-linecap="round">
+      <path d="M30 36h16" stroke="#ff9b99"/>
+      <path d="M30 108h16m-8-8v16" stroke="#65e2bc"/>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="27" fill="#e2ecfc">
+      <text x="71" y="45">node[<tspan fill="#c3afff">_0x3a</tspan>(<tspan fill="#ffcb8b">2</tspan>)]</text>
+      <text x="71" y="117">node.<tspan fill="#68e7c4">title</tspan></text>
+    </g>
+    <circle cx="379" cy="108" r="15" fill="#0f3937"/>
+    <path d="m372 108 5 5 9-10" stroke="#68e7c4" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
