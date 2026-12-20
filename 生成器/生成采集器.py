@@ -18,14 +18,19 @@ if __name__ == '__main__':
     import multiprocessing
     multiprocessing.freeze_support()
 
+import codecs
 import html as html_lib
 import html.parser  # noqa: F401  静态导入：HTML_LIB 是在运行期 exec 的，打包时要靠这里把 html.parser 带进 exe
+import inspect
 import json
 import os
 import re
+import shutil
 import stat
 import string
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -63,12 +68,70 @@ def next_cookie_name(name: str) -> str:
     return name[:-1] + chr(ord(last) + 1)
 
 
-def _read_text_if_exists(path) -> str:
+_TEXT_CACHE: dict = {}
+_TEXT_CACHE_MAX = 80
+_JS_BLOB_CACHE: dict = {}
+
+
+def _round_js_blob(round_dir: Path, max_per_file: int | None = None) -> str:
+    """把导出目录里全部 *.js 拼成一个字符串（按 文件列表+mtime+size 缓存；analyze_round 多处扫描 JS 复用）。"""
     try:
-        p = Path(path)
-        return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+        entries = []
+        for jp in sorted(Path(round_dir).glob("*.js")):
+            try:
+                st = jp.stat()
+            except OSError:
+                continue
+            entries.append((jp.name, st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0),
+                            getattr(st, "st_ctime_ns", 0), jp))
+        key = (str(Path(round_dir).resolve()), max_per_file,
+               tuple((a, b, c, d, e) for a, b, c, d, e, _ in entries))
+        hit = _JS_BLOB_CACHE.get(key)
+        if hit is not None:
+            return hit
+        parts = []
+        for _, _, _, _, _, jp in entries:
+            text = _read_text_cached(jp)
+            if text is None:
+                # 任意文件读取失败时不缓存半成品，等权限/占用恢复后下次可重试
+                return ""
+            if max_per_file:
+                text = text[:int(max_per_file)]
+            if text:
+                parts.append(text)
+        blob = "\n".join(parts)
+        if len(_JS_BLOB_CACHE) >= 8:
+            _JS_BLOB_CACHE.clear()
+        _JS_BLOB_CACHE[key] = blob
+        return blob
     except Exception:
         return ""
+
+
+def _read_text_cached(path) -> str | None:
+    """读文本文件（按 路径+mtime+size 缓存）；读取失败返回 None 且不写缓存。"""
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return None
+        st = p.stat()
+        key = (str(p), st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0), getattr(st, "st_ctime_ns", 0))
+        hit = _TEXT_CACHE.get(key)
+        if hit is not None:
+            return hit
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if len(_TEXT_CACHE) >= _TEXT_CACHE_MAX:
+            _TEXT_CACHE.clear()
+        _TEXT_CACHE[key] = text
+        return text
+    except Exception:
+        return None
+
+
+def _read_text_if_exists(path) -> str:
+    """读文本文件（存在则返回内容，失败/不存在返回空串）。"""
+    value = _read_text_cached(path)
+    return value if value is not None else ""
 
 
 def detect_challenge_kinds(round_dir: Path, meta: dict, secret: dict) -> dict:
@@ -207,15 +270,19 @@ def file_overview(folder: Path, stop: threading.Event) -> list[str]:
     return lines
 
 
-def find_round_dir(folder: Path) -> Path | None:
+def find_round_dir(folder: Path, stop_event: threading.Event | None = None) -> Path | None:
     """给的是项目目录（导出的那一轮在它下面）时，找出下面最新的一轮；本身是一轮就直接返回。
 
     2026-12-15 用户：导出改成直接放所选目录下之后，选中的往往是项目目录（如「瑞数测试」），
     一轮在它子目录里（如 ec.chng.com.cn-20261215-175821）—— 生成时要自己往下找。
+    2026-12-20：增加 stop_event，供后台线程在用户取消/切换目录时尽快中止遍历。
     """
     folder = Path(folder)
     html_names = ("412.html", "412返回的HTML.html", "seed.html", "521.html")
     meta_names = ("round.json", "这一轮的说明.json")
+
+    def stopped() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
 
     def is_round(p: Path) -> bool:
         return any((p / n).is_file() for n in meta_names) and any((p / n).is_file() for n in html_names)
@@ -224,6 +291,8 @@ def find_round_dir(folder: Path) -> Path | None:
         return folder
     found: list[Path] = []
     for root, dirs, _files in os.walk(folder):
+        if stopped():
+            return None
         cur = Path(root)
         try:
             if is_round(cur):
@@ -233,6 +302,8 @@ def find_round_dir(folder: Path) -> Path | None:
         except OSError:
             continue
         dirs[:] = [d for d in dirs if not d.startswith('.')]
+    if stopped():
+        return None
     if not found:
         return None
     return max(found, key=lambda p: p.stat().st_mtime)
@@ -274,6 +345,7 @@ OFFSET_KEYS = {"start", "offset", "begin", "from"}
 AMBIG_PAGE_KEYS = {"index", "idx"}  # 模糊名字，只在没有任何明确页码/偏移字段时才当页码
 SIZE_KEYS = {"limit", "pagesize", "size", "rows", "perpage", "rowsperpage"}
 SEARCH_KEYS = {"search", "keyword", "keywords", "key", "q", "key_search", "keysearch", "query", "searchvalue"}
+CURSOR_KEYS = {"cursor", "nextcursor", "scrollid", "searchafter", "pagetoken", "nexttoken", "continuationtoken", "marker", "nextmark"}
 
 
 def _last_name(name) -> str:
@@ -281,401 +353,8 @@ def _last_name(name) -> str:
 
 
 # ───────────────────────── 通用 HTML 列表解析（服务端渲染页面） ─────────────────────────
-# 2026-12-19：有些站的数据请求就是页面本身（Document GET 返回整页 HTML，没有 JSON 接口）。
-# 这里用标准库 html.parser 建一棵轻量 DOM 树：从导出的第 1 页 HTML 里自动找出重复的记录容器
-# （如每条的 div/li/tr）和各字段（标题链接、日期、摘要、来源、栏目标签），生成选择器规格；
-# 采集时按同一规格解析每一页 HTML，把记录写成 result.json 的行。不含任何站点专用规则。
-HTML_LIB = r'''# ==================== 通用 HTML 列表解析（标准库，无第三方依赖） ====================
-import re as _html_re
-from html.parser import HTMLParser as _HtmlParser
-
-_HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-_HTML_SKIP_TEXT = {"script", "style", "noscript", "template"}
-_HTML_BLOCK = {"address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "fieldset", "figcaption",
-               "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav",
-               "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"}
-_HTML_RECORD_TAGS = {"div", "li", "tr", "article", "section", "dd", "dt", "p", "td", "figure", "dl"}
-_HTML_DATE_RE = _html_re.compile(r"(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?")
-_HTML_JUNK_HREF = _html_re.compile(r"^\s*(?:javascript:|#|mailto:|tel:)", _html_re.I)
-_HTML_HINT_BAD = _html_re.compile(
-    r"(?:^|[-_ ])(?:nav|menu|header|footer|breadcrumb|crumb|pagination|pager|paging|sidebar|banner|copyright|advert|ads?|hotword|hot-word|related|recommend|rank)(?:$|[-_ ])",
-    _html_re.I)
-
-
-class _HtmlNode:
-    __slots__ = ("tag", "attrs", "children", "parent")
-
-    def __init__(self, tag, attrs, parent=None):
-        self.tag = tag
-        self.attrs = attrs
-        self.children = []
-        self.parent = parent
-
-
-class _HtmlTreeBuilder(_HtmlParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.root = _HtmlNode("#root", {}, None)
-        self.cur = self.root
-
-    def handle_starttag(self, tag, attrs):
-        tag = str(tag).lower()
-        node = _HtmlNode(tag, {str(k).lower(): (v or "") for k, v in attrs}, self.cur)
-        self.cur.children.append(node)
-        if tag not in _HTML_VOID:
-            self.cur = node
-
-    def handle_startendtag(self, tag, attrs):
-        tag = str(tag).lower()
-        self.cur.children.append(_HtmlNode(tag, {str(k).lower(): (v or "") for k, v in attrs}, self.cur))
-
-    def handle_endtag(self, tag):
-        tag = str(tag).lower()
-        cur = self.cur
-        while cur is not None and cur.tag != tag:
-            cur = cur.parent
-        if cur is not None and cur.parent is not None:
-            self.cur = cur.parent
-
-    def handle_data(self, data):
-        if data:
-            self.cur.children.append(data)
-
-
-def parse_html_dom(text):
-    b = _HtmlTreeBuilder()
-    try:
-        b.feed(text or "")
-        b.close()
-    except Exception:
-        pass
-    return b.root
-
-
-def html_class_tokens(node):
-    return tuple(sorted(set((node.attrs.get("class") or "").split())))
-
-
-def html_iter_elements(node):
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, _HtmlNode):
-            if n.tag != "#root":
-                yield n
-            stack.extend(reversed(n.children))
-
-
-def html_text_of(node, max_nodes=8000):
-    """可见文字：块级元素之间加空格，行内元素（span/a 等）直接拼接（避免把高亮拆出的字加空格）。"""
-    out = []
-    count = 0
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        count += 1
-        if count > max_nodes:
-            break
-        if isinstance(n, str):
-            out.append(_html_re.sub(r"\s+", " ", n))
-            continue
-        if n.tag in _HTML_SKIP_TEXT:
-            continue
-        block = n.tag in _HTML_BLOCK
-        if block:
-            out.append(" ")
-        for c in reversed(n.children):
-            stack.append(c)
-        if block:
-            out.append(" ")
-    return _html_re.sub(r"\s+", " ", "".join(out)).strip()
-
-
-def html_best_anchor(node):
-    best = None
-    for n in html_iter_elements(node):
-        if n.tag != "a":
-            continue
-        href = (n.attrs.get("href") or "").strip()
-        if not href or _HTML_JUNK_HREF.match(href):
-            continue
-        t = html_text_of(n)
-        if len(t) < 2:
-            continue
-        if best is None or len(t) > len(best[1]):
-            best = (n, t, href)
-    return best
-
-
-def html_matches_sig(node, sig):
-    if not sig or node.tag != sig.get("tag"):
-        return False
-    need = set(sig.get("classes") or [])
-    return need.issubset(set(html_class_tokens(node))) if need else True
-
-
-def html_first_match(node, sig):
-    if not sig:
-        return None
-    for d in html_iter_elements(node):
-        if d is not node and html_matches_sig(d, sig):
-            return d
-    return None
-
-
-def extract_html_rows(html_text, spec, base_url=""):
-    """按 HTML_SPEC 从一页 HTML 里提取记录（title/url/date/source/category/summary）；认不出返回空列表。"""
-    import urllib.parse as _up
-    spec = spec or {}
-    cont = spec.get("container") or {}
-    want_cls = set(cont.get("classes") or [])
-    if not cont.get("tag") or not want_cls:
-        return []
-    root = parse_html_dom(html_text)
-    nodes = [n for n in html_iter_elements(root)
-             if n.tag == cont.get("tag") and want_cls.issubset(set(html_class_tokens(n)))]
-    node_ids = set(id(x) for x in nodes)
-    outer = []
-    for n in nodes:
-        p = n.parent
-        nested = False
-        while p is not None:
-            if id(p) in node_ids:
-                nested = True
-                break
-            p = p.parent
-        if not nested:
-            outer.append(n)
-    rows = []
-    seen = set()
-    for n in outer:
-        t_el = html_first_match(n, spec.get("title"))
-        href = (t_el.attrs.get("href") or "").strip() if t_el is not None else ""
-        if t_el is not None and href and not _HTML_JUNK_HREF.match(href) and len(html_text_of(t_el)) >= 2:
-            title, url = html_text_of(t_el), href
-        else:
-            ba = html_best_anchor(n)
-            title, url = (ba[1], ba[2]) if ba else ("", "")
-        if not title or not url or len(title) < 2:
-            continue
-        full = html_text_of(n)
-        date = ""
-        d_el = html_first_match(n, spec.get("date"))
-        if d_el is not None:
-            m = _HTML_DATE_RE.search(html_text_of(d_el))
-            if m:
-                date = m.group(0)
-        if not date:
-            m = _HTML_DATE_RE.search(full)
-            if m:
-                date = m.group(0)
-        sum_el = html_first_match(n, spec.get("summary"))
-        summary = html_text_of(sum_el) if sum_el is not None else ""
-        src_el = html_first_match(n, spec.get("source"))
-        source = html_text_of(src_el) if src_el is not None else ""
-        lab_el = html_first_match(n, spec.get("label"))
-        category = html_text_of(lab_el) if lab_el is not None else ""
-        url_abs = _up.urljoin(base_url, url) if base_url else url
-        key = (url_abs, title)
-        if key in seen:
-            continue
-        seen.add(key)
-        rows.append({"title": _html_re.sub(r"\s+", " ", title), "url": url_abs, "date": date,
-                     "source": source, "category": category, "summary": summary})
-    return rows
-
-
-def html_total_count(html_text):
-    """从 HTML 里找总条数：优先隐藏 input（id/name 带 total/count/record/result/num/sum 且值为正整数），
-    再找页面文字里的「相关结果 N 个 / 共 N 条 / 找到 N 条」等常见写法。找不到返回 None。"""
-    for m in _html_re.finditer(r"<input\b[^>]*>", html_text or "", _html_re.I):
-        tag = m.group(0)
-        attrs = {}
-        for am in _html_re.finditer(r'([\w:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))', tag):
-            attrs[am.group(1).lower()] = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else am.group(4))
-        ident = (attrs.get("id", "") + " " + attrs.get("name", "")).lower()
-        val = (attrs.get("value") or "").strip().replace(",", "")
-        if val.isdigit() and 0 < int(val) < 10**9 and _html_re.search(r"total|count|record|result|num|sum", ident):
-            return int(val)
-    txt = html_text_of(parse_html_dom(html_text))
-    m = _html_re.search(r"(?:相关结果|搜索结果|检索结果|共找到|找到|共|总计|约有?)\s*[:：]?\s*([\d,]+)\s*(?:个|条|项|篇|份|页)?", txt)
-    if m:
-        v = m.group(1).replace(",", "")
-        if v.isdigit() and int(v) > 0:
-            return int(v)
-    return None
-
-
-def infer_html_list_spec(html_text):
-    """从第 1 页 HTML 自动推断列表结构（不写死站点/类名）：
-    1) 按「标签+class 集合」把重复元素分组，挑像记录容器的（每条都有像样的链接文字，尽量带日期）；
-    2) 被更外层记录容器包住、且文字明显更少的内层候选降分（避免选中标题块/时间块）；
-    3) 在容器内部按类名/位置推断标题、摘要、日期、来源、栏目标签的子选择器；
-    4) 用推出来的规格试抽一遍，抽不出多条不同标题就不采用。"""
-    root = parse_html_dom(html_text)
-    groups = {}
-    for n in html_iter_elements(root):
-        cls = html_class_tokens(n)
-        if not cls or n.tag not in _HTML_RECORD_TAGS:
-            continue
-        groups.setdefault((n.tag, cls), []).append(n)
-    cands = []
-    for key, nodes in groups.items():
-        cnt = len(nodes)
-        if cnt < 3 or cnt > 300:
-            continue
-        tag, cls = key
-        if _HTML_HINT_BAD.search(" ".join(cls).lower()):
-            continue
-        ok = 0
-        date_hits = 0
-        title_lens = []
-        texts = []
-        valid_nodes = []
-        for n in nodes:
-            ba = html_best_anchor(n)
-            if not ba:
-                continue
-            txt = html_text_of(n)
-            if len(txt) < 8:
-                continue
-            ok += 1
-            valid_nodes.append(n)
-            title_lens.append(len(ba[1]))
-            texts.append(txt)
-            if _HTML_DATE_RE.search(txt):
-                date_hits += 1
-        if ok < 3 or ok < cnt * 0.5:
-            continue
-        avg_title = sum(title_lens) / len(title_lens)
-        avg_text = sum(len(t) for t in texts) / ok
-        if avg_title < 6:
-            continue
-        date_ratio = date_hits / ok
-        score = ok * 2.0 + min(avg_title, 40) * 1.2 + date_ratio * 45
-        if 20 <= avg_text <= 900:
-            score += 15
-        elif avg_text > 2500:
-            score -= 10
-        score -= len(cls) * 0.5
-        p = nodes[0].parent
-        depth = 0
-        while p is not None and depth < 6:
-            pcls = ((p.attrs.get("class") or "") + " " + (p.attrs.get("id") or "")).lower()
-            if p.tag in ("nav", "header", "footer", "aside") or _HTML_HINT_BAD.search(pcls):
-                score -= 60
-                break
-            p = p.parent
-            depth += 1
-        cands.append({"score": score, "key": key, "count": ok, "nodes": valid_nodes,
-                      "node_ids": set(id(x) for x in valid_nodes), "avg_title": round(avg_title, 1),
-                      "avg_text": round(avg_text, 1), "date_ratio": round(date_ratio, 2)})
-    for a in cands:
-        for b in cands:
-            if a is b or b["count"] < max(3, a["count"] * 0.8):
-                continue
-            inside = 0
-            for n in a["nodes"]:
-                p = n.parent
-                while p is not None:
-                    if id(p) in b["node_ids"]:
-                        inside += 1
-                        break
-                    p = p.parent
-            if inside >= max(1, len(a["nodes"]) * 0.8) and b["avg_text"] >= a["avg_text"] * 1.25:
-                a["score"] -= 45
-    cands.sort(key=lambda x: -x["score"])
-    best = cands[0] if cands and cands[0]["score"] > 0 else None
-    if not best:
-        return None
-    nodes = best["nodes"]
-    sub = {}
-    for n in nodes:
-        seen_in_item = set()
-        for d in html_iter_elements(n):
-            if d is n:
-                continue
-            k = (d.tag, html_class_tokens(d))
-            if not k[1] or k in seen_in_item:
-                continue
-            seen_in_item.add(k)
-            sub.setdefault(k, []).append(d)
-    need = max(2, len(nodes) * 0.4)
-    best_title = best_summary = best_date = best_label = best_source = None
-    for k, els in sub.items():
-        if len(els) < need:
-            continue
-        tag, cls = k
-        cls_l = " ".join(cls).lower()
-        texts = [html_text_of(e) for e in els]
-        nonempty = [t for t in texts if t]
-        cov = len(els) / len(nodes)
-        ne_cov = len(nonempty) / max(1, len(els))
-        avg = sum(len(t) for t in nonempty) / max(1, len(nonempty))
-        if tag == "a":
-            hrefs = [e.attrs.get("href") or "" for e in els]
-            real = [h for h in hrefs if h and not _HTML_JUNK_HREF.match(h)]
-            if len(real) >= need and avg >= 5:
-                sc = min(avg, 60) * cov + (40 if _html_re.search(r"title|tit", cls_l) else 0)
-                if best_title is None or sc > best_title[0]:
-                    best_title = (sc, k)
-            if ne_cov >= 0.4 and 1 <= avg <= 30 and _html_re.search(r"source|from|author|origin|publish", cls_l):
-                sc = (35 if _html_re.search(r"source|from|author|origin", cls_l) else 0) + cov * 10
-                if best_source is None or sc > best_source[0]:
-                    best_source = (sc, k)
-        else:
-            if cov >= 0.4 and _html_re.search(r"summary|abstract|desc|intro|digest|excerpt|content|text", cls_l):
-                if _html_re.search(r"summary|abstract|excerpt|digest", cls_l):
-                    kwd = 60
-                elif _html_re.search(r"desc", cls_l):
-                    kwd = 50
-                elif _html_re.search(r"intro|content", cls_l):
-                    kwd = 20
-                else:
-                    kwd = 10
-                sc = kwd + cov * 15 + ne_cov * 10 - min(avg, 800) * 0.01
-                if avg < 3:
-                    sc -= 20
-                if best_summary is None or sc > best_summary[0]:
-                    best_summary = (sc, k)
-            if cov >= 0.4 and avg <= 25 and _html_re.search(r"date|time", cls_l):
-                date_ok = sum(1 for t in nonempty if _HTML_DATE_RE.search(t)) / max(1, len(nonempty))
-                if date_ok >= 0.5:
-                    sc = cov * 10 + 40 * date_ok - min(avg, 20) * 0.2
-                    if best_date is None or sc > best_date[0]:
-                        best_date = (sc, k)
-            if cov >= 0.5 and avg <= 20 and _html_re.search(r"label|tag|cat|type|column|channel|kind|badge", cls_l):
-                sc = cov * 10 + 20
-                if best_label is None or sc > best_label[0]:
-                    best_label = (sc, k)
-    if best_date is None:
-        for k, els in sub.items():
-            cls_l = " ".join(k[1]).lower()
-            if _html_re.search(r"date|time", cls_l):
-                texts = [html_text_of(e) for e in els]
-                if any(_HTML_DATE_RE.search(t) for t in texts if t):
-                    best_date = (1, k)
-                    break
-    src_sig = None
-    if best_source is not None:
-        src_sig = {"tag": best_source[1][0], "classes": list(best_source[1][1])}
-    spec = {
-        "container": {"tag": best["key"][0], "classes": list(best["key"][1])},
-        "title": {"tag": best_title[1][0], "classes": list(best_title[1][1])} if best_title else None,
-        "summary": {"tag": best_summary[1][0], "classes": list(best_summary[1][1])} if best_summary else None,
-        "date": {"tag": best_date[1][0], "classes": list(best_date[1][1])} if best_date else None,
-        "source": src_sig,
-        "label": {"tag": best_label[1][0], "classes": list(best_label[1][1])} if best_label else None,
-    }
-    rows = extract_html_rows(html_text, spec)
-    good = [r for r in rows if r.get("title") and r.get("url") and len(r["title"]) >= 3]
-    if len(good) < 3 or len(good) < best["count"] * 0.5:
-        return None
-    if len({r["title"] for r in good}) < len(good) * 0.5:
-        return None
-    return spec
-'''
-
+# 2026-12-19：HTML 列表解析库在 html_list.py（HTML_LIB 源码字符串：生成器 exec 定义函数，同时嵌入生成的采集脚本）。
+from html_list import HTML_LIB
 
 exec(compile(HTML_LIB, "<html_list_lib>", "exec"), globals())
 
@@ -693,7 +372,7 @@ def html_forms(round_dir: Path, meta: dict) -> list:
         if not hp.is_file():
             continue
         try:
-            htext = hp.read_text(encoding="utf-8", errors="replace")
+            htext = _read_text_if_exists(hp)
         except Exception:
             continue
         for fm in re.finditer(r"<form[^>]*>(.*?)</form>", htext, re.S | re.I):
@@ -776,7 +455,7 @@ def _html_input_defaults(round_dir: Path, meta: dict) -> dict:
         hp = round_dir / hname
         if hp.is_file():
             try:
-                texts.append(hp.read_text(encoding="utf-8", errors="replace"))
+                texts.append(_read_text_if_exists(hp))
             except Exception:
                 pass
 
@@ -989,14 +668,14 @@ def body_template_from_js(round_dir: Path, meta: dict, api_path: str):
         p = round_dir / name
         if p.is_file():
             try:
-                sources.append((name, p.read_text(encoding="utf-8", errors="replace")))
+                sources.append((name, _read_text_if_exists(p)))
             except Exception:
                 pass
     try:
         for p in sorted(round_dir.iterdir()):
             if p.is_file() and p.suffix.lower() in (".js", ".mjs"):
                 try:
-                    sources.append((p.name, p.read_text(encoding="utf-8", errors="replace")))
+                    sources.append((p.name, _read_text_if_exists(p)))
                 except Exception:
                     pass
     except Exception:
@@ -1289,7 +968,7 @@ def analyze_round(round_dir: Path) -> dict:
             if not hp.is_file():
                 continue
             try:
-                htext = hp.read_text(encoding="utf-8", errors="replace")
+                htext = _read_text_if_exists(hp)
             except Exception:
                 continue
             names = [(str(b), str(b).lower()) for b in body_fields if b]
@@ -1363,9 +1042,13 @@ def analyze_round(round_dir: Path) -> dict:
     paging = {"page": None, "size": None, "search": None, "mode": None, "zeroBased": None}
     ambig_page = []  # [(路径, 样例值)]
     fuzzy_page = []  # [(路径, 样例值, 名字)]：名字里带 page 但不在 PAGE_KEYS 里（如 currPageX / pageCurrent）
+    cursor_page = []  # [(路径, 名字)]：请求模板里像游标/翻页 token 的字符串字段（nextCursor/scrollId/searchAfter 等）
 
     def _find_paging(obj, prefix):
         if isinstance(obj, dict):
+            _keys_lower = {str(k).lower() for k in obj.keys()}
+            _is_graphql = ("query" in _keys_lower and ("variables" in _keys_lower or "operationname" in _keys_lower))
+            _is_rpc = ("jsonrpc" in _keys_lower) or ({"method", "params", "id"}.issubset(_keys_lower))
             for k, v in obj.items():
                 kl = str(k).lower()
                 if isinstance(v, bool) or v is None:
@@ -1393,12 +1076,31 @@ def analyze_round(round_dir: Path) -> dict:
                 if paging["size"] is None and num and kl in SIZE_KEYS:
                     paging["size"] = prefix + [k]
                 if paging["search"] is None and kl in SEARCH_KEYS and not isinstance(v, (dict, list)):
-                    paging["search"] = prefix + [k]
+                    _skip_search = False
+                    if not prefix and _is_graphql and kl in ("query", "operationname", "variables"):
+                        _skip_search = True
+                    if not prefix and _is_rpc and kl in ("jsonrpc", "method", "params", "id"):
+                        _skip_search = True
+                    if kl == "query" and isinstance(v, str) and (
+                            "{" in v or v.lstrip().startswith(("query ", "mutation ", "subscription "))):
+                        _skip_search = True
+                    if not _skip_search:
+                        paging["search"] = prefix + [k]
+                if isinstance(v, str) and kl.replace("_", "") in CURSOR_KEYS:
+                    cursor_page.append((prefix + [k], kl.replace("_", "")))
                 if isinstance(v, dict):
                     _find_paging(v, prefix + [k])
+                elif isinstance(v, list):
+                    for _i, _item in enumerate(v):
+                        if isinstance(_item, dict):
+                            _find_paging(_item, prefix + [k, _i])
 
     if isinstance(body_template, dict):
         _find_paging(body_template, [])
+    elif isinstance(body_template, list):
+        for _i, _item in enumerate(body_template):
+            if isinstance(_item, dict):
+                _find_paging(_item, [_i])
 
     # 模板里没有分页字段（如华能电商抓到的请求只发了 type）→ 从响应回显补
     if isinstance(resp_obj, dict):
@@ -1451,8 +1153,7 @@ def analyze_round(round_dir: Path) -> dict:
         if paging["size"] is None and paging["page"]:
             js_blob = ""
             try:
-                for jp in round_dir.glob("*.js"):
-                    js_blob += jp.read_text(encoding="utf-8", errors="replace")[:400000]
+                js_blob = _round_js_blob(round_dir, 400000)
             except Exception:
                 js_blob = ""
             for cand in ("pageSize", "page_size", "rowsPerPage", "perPage", "limit", "size"):
@@ -1566,10 +1267,18 @@ def analyze_round(round_dir: Path) -> dict:
         paging["page"] = _path
         paging["mode"] = "index"
         paging["zeroBased"] = (_val == 0)
+    # 2026-12-20：没有页码字段、但请求模板里有 nextCursor/scrollId/pageToken/searchAfter 这类游标字段时，
+    # 走游标翻页：每页把响应里的下一页游标填回该字段（响应里没游标或 hasNext=false 时停）。
+    if paging["page"] is None and cursor_page:
+        _cur_order = {"nextcursor": 0, "scrollid": 1, "pagetoken": 2, "searchafter": 3,
+                      "nexttoken": 4, "continuationtoken": 5, "nextmark": 6, "marker": 7, "cursor": 8}
+        cursor_page.sort(key=lambda it: _cur_order.get(str(it[1]).replace("_", ""), 9))
+        paging["cursor"] = cursor_page[0][0]
+        paging["mode"] = "cursor"
     # 2026-12-19：请求体里没有明确页码字段、只有 index 这类模糊名字时（如 ecp.sgcc.com.cn 的
     # {"index":2,"size":20}，响应里 rownum 从 21 开始说明 index 是 1 起的页码），没有其它页码线索才用它；
     # 像 creditchina 同时有 index 和 page 时，明确的 page 优先，不会被 index 抢走。
-    if paging["page"] is None and ambig_page:
+    if paging["page"] is None and not paging.get("cursor") and ambig_page:
         _path, _val = ambig_page[0]
         paging["page"] = _path
         paging["mode"] = "index"
@@ -1589,7 +1298,7 @@ def analyze_round(round_dir: Path) -> dict:
         _hp = round_dir / _hname
         if _hp.is_file():
             try:
-                first_page_html = _hp.read_text(encoding="utf-8", errors="replace")
+                first_page_html = _read_text_if_exists(_hp)
             except Exception:
                 first_page_html = ""
             if first_page_html:
@@ -1660,9 +1369,7 @@ def analyze_round(round_dir: Path) -> dict:
     # 生成的项目碰到接口要求验证码时用 ddddocr 自动识别提交；其它站点认不出就留空，不影响原流程。
     captcha = {}
     try:
-        js_all = ""
-        for jp in round_dir.glob("*.js"):
-            js_all += "\n" + jp.read_text(encoding="utf-8", errors="replace")
+        js_all = _round_js_blob(round_dir)
 
         def _cap_path(raw, host_netloc):
             raw = html_lib.unescape(str(raw)).split("#")[0].strip()
@@ -1706,7 +1413,7 @@ def analyze_round(round_dir: Path) -> dict:
                 hp = round_dir / hn
                 if hp.is_file():
                     try:
-                        scan_blob += "\n" + hp.read_text(encoding="utf-8", errors="replace")[:400000]
+                        scan_blob += "\n" + _read_text_if_exists(hp)[:400000]
                     except Exception:
                         pass
             hm_m = re.search(r"hm\.baidu\.com/hm\.js\?([0-9A-Za-z_-]{8,})", scan_blob)
@@ -1767,1786 +1474,8 @@ def analyze_round(round_dir: Path) -> dict:
     }
 
 
-# ───────────────────────── 模板 ─────────────────────────
-
-COMMON_T = string.Template(r'''# -*- coding: utf-8 -*-
-"""挑战现场运行时（由「生成采集器」按导出件生成，可手改）。
-
-HAS_RUISHU=True：现场 GET 412 → iv8 跑挑战脚本拿 P cookie → 带 P 请求 200 → 载入 200 页面和第 2 段脚本
-→ 在 iv8 里发一次 XHR，捕获被页面 JS 改写后的请求（URL / 请求头 / Cookie），再交给 requests 发出。
-遇到加速乐 521 会先用 iv8 过加速乐 JS 挑战（最多 6 轮）。
-HAS_RUISHU=False：只有加速乐，过 521 后 ctx=None，采集器直接请求接口。
-"""
-import contextlib
-import html as html_lib
-import json
-import random
-import re
-import time
-import urllib.parse
-
-import requests
-import iv8
-
-# ==================== 站点常量（生成时填的，可改） ====================
-UA = $UA
-CHALLENGE_URL = $CHALLENGE_URL
-PAGE_URL = $PAGE_URL
-API_URL = $API_URL
-API_MATCH = $API_MATCH
-O_NAME = $O_NAME
-P_NAME = $P_NAME
-ENABLE_NAME = $ENABLE_NAME
-HTTP_METHOD = $HTTP_METHOD
-BODY_KIND = $BODY_KIND
-SIGN_MODE = $SIGN_MODE
-WRAPPED_XHR = $WRAPPED_XHR   # True：页面保护脚本会加密请求体/响应体，用 iv8 XHR 往返加解密
-HAS_RUISHU = $HAS_RUISHU   # True：瑞数挑战；False：纯加速乐站点，过 521 后直接请求接口
-EXTRA_HEADERS = $EXTRA_HEADERS   # 2026-12-20：导出的 clickedRequestHeaders（登录/鉴权头，采集时带上；可手改补登录态）
-EXTRA_COOKIES = $EXTRA_COOKIES   # 同上里的 Cookie（并进 session）
-
-HEADERS = {
-    "User-Agent": UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-}
-
-_TRANSIENT_NET_ERRORS = (requests.exceptions.SSLError, requests.exceptions.ConnectionError,
-                         requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError)
-
-
-def http_request(session, method, url, retries=4, **kwargs):
-    """2026-12-19：网络请求带瞬时错误重试（SSL EOF / 连接重置 / 超时；代理或网络抖动时常见）。
-    2026-12-20：响应是加速乐 521 JS 挑战时，先过挑战再重发原请求。"""
-    last_exc = None
-    attempts = max(1, int(retries))
-    jsl_done = False
-    for attempt in range(attempts):
-        try:
-            resp = session.request(method, url, **kwargs)
-        except _TRANSIENT_NET_ERRORS as exc:
-            last_exc = exc
-            if attempt + 1 >= attempts:
-                break
-            wait = 1.2 * (2 ** attempt) + random.uniform(0, 0.4)
-            print("网络瞬时错误 %s，%.1f 秒后重试（%d/%d）…" % (type(exc).__name__, wait, attempt + 1, attempts))
-            time.sleep(wait)
-            continue
-        if not _JSL_SOLVING and not jsl_done and _is_jiasule_challenge(resp):
-            solve_jiasule(session, first_resp=resp, url=str(url))
-            jsl_done = True
-            resp = session.request(method, url, **kwargs)
-        return resp
-    raise last_exc
-
-
-def http_get(session, url, retries=4, **kwargs):
-    return http_request(session, "GET", url, retries=retries, **kwargs)
-
-
-def http_post(session, url, retries=4, **kwargs):
-    return http_request(session, "POST", url, retries=retries, **kwargs)
-
-
-# iv8 加载这些大 UI 库会原生崩溃（实测 jQuery → 0xC0000005），加载第 2 段脚本时跳过
-SKIP_SCRIPT_RE = re.compile(r"(jquery|vue|element[-_.]?ui|polyfill|react|angular|lodash|moment|echarts|zepto|underscore|bootstrap)", re.I)
-
-
-def build_environment(page_url):
-    p = urllib.parse.urlparse(page_url)
-    return {
-        "location": {
-            "ancestorOrigins": {},
-            "href": page_url,
-            "origin": f"{p.scheme}://{p.netloc}",
-            "protocol": f"{p.scheme}:",
-            "host": p.netloc,
-            "hostname": p.hostname or "",
-            "port": str(p.port or ""),
-            "pathname": p.path or "/",
-            "search": f"?{p.query}" if p.query else "",
-            "hash": f"#{p.fragment}" if p.fragment else "",
-        },
-        "navigator": {
-            "userAgent": UA, "platform": "Win32", "language": "zh-CN",
-            "languages": ["zh-CN", "zh", "en"], "webdriver": False,
-        },
-        "screen": {"width": 1920, "height": 1080, "availWidth": 1920, "availHeight": 1040},
-    }
-
-
-def cookie_dict(cookie_text):
-    out = {}
-    for part in (cookie_text or "").split(";"):
-        if "=" in part:
-            k, v = part.strip().split("=", 1)
-            if k:
-                out[k] = v
-    return out
-
-
-def set_session_cookie(session, name, value, domain=None):
-    """更新 session 里同名 Cookie 的值（已有的改，没有才新增）——别直接 session.cookies.set 添加，
-    否则会和服务端 Set-Cookie 存下的同名 Cookie 重复成两条，Cookie 头里出现重复的 name=value。
-    2026-12-19：domain 给页面主机时只改这个主机的（及父域 .xxx 的）Cookie，不覆盖别的子域同名 Cookie（如 __jsluid_s）。"""
-    page_host = urllib.parse.urlparse(PAGE_URL).hostname or ""
-    hit = False
-    for ck in list(session.cookies):
-        if ck.name != name:
-            continue
-        cd = str(getattr(ck, "domain", "") or "")
-        if domain is None or not cd or cd == domain or (cd.startswith(".") and (domain or "").endswith(cd.lstrip("."))):
-            ck.value = value
-            hit = True
-    if not hit:
-        host = domain or page_host
-        session.cookies.set(name, value, domain=host, path="/")
-
-
-_JSL_SOLVING = False
-
-
-def _is_jiasule_challenge(resp):
-    """加速乐 521 的人机校验页：状态 521，响应头带 X-Via-JSL，或正文是写 cookie 的 JS。"""
-    if resp is None or getattr(resp, "status_code", 0) != 521:
-        return False
-    try:
-        text = resp.text or ""
-        return bool(resp.headers.get("X-Via-JSL") or resp.headers.get("X-Via-Jsl")
-                    or "document.cookie" in text or "__jsl" in text)
-    except Exception:
-        return False
-
-
-def _run_jiasule_page(html, base_url, headers):
-    """把一页加速乐 521 的 JS 在 iv8 里跑完，返回页面写出的 document.cookie。
-    第二层的 go(...) 会按 wt 延时写 __jsl_clearance_*（实测 1500ms），这里按 wt 多等一会儿。"""
-    wait_ms = 3000
-    m = re.search(r'"wt"\s*:\s*"?(\d+)', html or "")
-    if m:
-        try:
-            wait_ms = min(max(int(m.group(1)) + 800, 800), 6000)
-        except Exception:
-            pass
-    elif "go(" not in (html or ""):
-        wait_ms = 400
-    snapshot = {
-        "baseURL": base_url,
-        "html": html,
-        "headers": [[k, v] for k, v in (headers or {}).items()],
-        "resources": {},
-        "protocol": "h2",
-    }
-    with iv8.JSContext(environment=build_environment(base_url), config={"timezone": "Asia/Shanghai"}) as ctx:
-        ctx.expose(snapshot, "jslPage")
-        ctx.eval("window.__iv8__.page.load(window.__iv8__.data.jslPage)")
-        ctx.eval("window.__iv8__.eventLoop.drainMicrotasks()")
-        ctx.eval("window.__iv8__.eventLoop.sleep(%d)" % wait_ms)
-        ctx.eval("window.__iv8__.eventLoop.drain()")
-        return ctx.eval("document.cookie") or ""
-
-
-def sync_cookies_text(session, cookie_text, domain=None):
-    """把 iv8 里 document.cookie 的文本写回 requests 的 Cookie jar。"""
-    _host = domain or (urllib.parse.urlparse(PAGE_URL).hostname or "")
-    for part in (cookie_text or "").split(";"):
-        if "=" in part:
-            k, v = part.strip().split("=", 1)
-            if k:
-                set_session_cookie(session, k, v, domain=_host)
-
-
-def solve_jiasule(session, first_resp=None, url=None, max_rounds=6):
-    """现场过加速乐 521：每一轮把响应页的 JS 放进 iv8 跑，收下它写的 cookie 再请求。"""
-    global _JSL_SOLVING
-    old = _JSL_SOLVING
-    _JSL_SOLVING = True
-    try:
-        target = url or CHALLENGE_URL or PAGE_URL
-        resp = first_resp if first_resp is not None else http_get(session, target, timeout=30, allow_redirects=False)
-        rounds = max(int(max_rounds), 1)
-        for _ in range(rounds):
-            if not _is_jiasule_challenge(resp):
-                return resp
-            cookie_text = _run_jiasule_page(resp.text, target, resp.headers)
-            sync_cookies_text(session, cookie_text, domain=urllib.parse.urlparse(target).hostname)
-            resp = http_get(session, target, timeout=30, allow_redirects=False)
-        if _is_jiasule_challenge(resp):
-            raise RuntimeError("加速乐挑战未通过（试了 %d 轮）：%s" % (rounds, target))
-        return resp
-    finally:
-        _JSL_SOLVING = old
-
-
-def extract_rs_script(html, base_url):
-    patterns = [
-        r"<script[^>]+src=[\"']([^\"']+\.js[^\"']*)[\"'][^>]*\br=[\"']m[\"']",
-        r"<script[^>]+\br=[\"']m[\"'][^>]+src=[\"']([^\"']+\.js[^\"']*)[\"']",
-    ]
-    for pat in patterns:
-        m = re.search(pat, html, re.I)
-        if m:
-            return urllib.parse.urljoin(base_url, m.group(1))
-    raise RuntimeError("页面上没有找到 r='m' 的外链脚本")
-
-
-# ==================== 第一步：412 + 第一段 JS ====================
-def fetch_stage1():
-    session = requests.Session()
-    session.headers.update(HEADERS)
-    resp = http_get(session, CHALLENGE_URL, timeout=30, allow_redirects=False)
-    try:
-        js_url = extract_rs_script(resp.text, CHALLENGE_URL)
-    except RuntimeError:
-        # 2026-12-20：别只说找不到脚本；把 HTTP 状态和响应开头写出来（常见是 400 空页面：被限流/封禁，或 CHALLENGE_URL 不对）
-        raise RuntimeError("页面上没有找到 r='m' 的外链脚本（挑战页 %s 返回 HTTP %s，响应 %d 字节：%r；可能被限流/封禁或地址不是挑战页）"
-                           % (CHALLENGE_URL, resp.status_code, len(resp.text), resp.text[:80]))
-    js = http_get(session, js_url, headers={"Accept": "*/*", "Referer": CHALLENGE_URL}, timeout=30)
-    return {"session": session, "status": resp.status_code, "html": resp.text, "headers": resp.headers,
-            "js_url": js_url, "js_code": js.text, "js_status": js.status_code}
-
-
-def run_stage1(ctx, data):
-    snapshot = {
-        "baseURL": PAGE_URL,
-        "html": data["html"],
-        "headers": [[k, v] for k, v in data["headers"].items()],
-        "resources": {data["js_url"]: data["js_code"]},
-        "protocol": "h2",
-    }
-    ctx.expose(snapshot, "stage1")
-    ctx.eval("window.__iv8__.page.load(window.__iv8__.data.stage1)")
-    ctx.eval("window.__iv8__.eventLoop.sleep(600)")
-    res = ctx.eval("""
-        (function () {
-            var entries = window.__iv8__.netLog.entries || [];
-            return { cookie: document.cookie || '',
-                     href: location.href,
-                     entries: entries.map(function (e) { return { url: e.url, cookieHeader: e.cookieHeader || '' }; }) };
-        })()
-    """, to_py=True)
-    cookies = cookie_dict(res.get("cookie"))
-    p_value = cookies.get(P_NAME, "")
-    if not p_value:
-        for e in res.get("entries", []):
-            p_value = cookie_dict(e.get("cookieHeader")).get(P_NAME, "")
-            if p_value:
-                break
-    return p_value, cookies, res
-
-
-# ==================== 第二步：200 + 第 2 段脚本 ====================
-def all_script_urls(html, base_url):
-    """200 页面里所有外链脚本（按出现顺序，去重）。"""
-    out = []
-    for m in re.finditer(r"""<script[^>]+src=["']([^"']+)["']""", html, re.I):
-        u = urllib.parse.urljoin(base_url, m.group(1))
-        if u not in out:
-            out.append(u)
-    return out
-
-
-def fetch_stage2(session, p_value, cookies):
-    _page_host = urllib.parse.urlparse(PAGE_URL).hostname or ""
-    if P_NAME:
-        set_session_cookie(session, P_NAME, p_value, domain=_page_host)
-    for nm in (O_NAME, ENABLE_NAME):
-        if nm and nm in cookies:
-            set_session_cookie(session, nm, cookies[nm], domain=_page_host)
-    resp2 = http_get(session, PAGE_URL, timeout=30, allow_redirects=False)
-    urls = all_script_urls(resp2.text, PAGE_URL)
-    # r='m' 那个排最前（瑞数保护脚本），其他脚本也带上 —— 签名逻辑不一定只在 r='m' 里
-    try:
-        rm = extract_rs_script(resp2.text, PAGE_URL)
-        if rm in urls:
-            urls.remove(rm)
-        urls.insert(0, rm)
-    except RuntimeError:
-        pass
-    resources, total = {}, 0
-    for u in urls[:30]:
-        # iv8 加载某些大 UI 库会原生崩溃（实测 jQuery 触发 0xC0000005），这里先跳过；签名/瑞数参数不靠它们
-        if SKIP_SCRIPT_RE.search(u):
-            continue
-        try:
-            js = http_get(session, u, headers={"Accept": "*/*", "Referer": PAGE_URL}, timeout=30, retries=3)
-        except Exception:
-            continue
-        if js.status_code != 200:
-            continue
-        if total + len(js.text) > 30 * 1024 * 1024:
-            break
-        resources[u] = js.text
-        total += len(js.text)
-    first = urls[0] if urls else ""
-    return {"session": session, "status": resp2.status_code, "html": resp2.text, "headers": resp2.headers,
-            "scripts": resources, "js_url": first, "js_code": resources.get(first, ""),
-            "js_status": 200 if resources else 0}
-
-
-def load_stage2(ctx, data2):
-    """先载入 200 的 HTML（resources 不带脚本），再把脚本逐个 eval：
-    单个脚本抛错（比如依赖被跳过的库）就跳过，不影响后面的；也避开一次性塞一大堆脚本。"""
-    snapshot = {
-        "baseURL": PAGE_URL,
-        "html": data2["html"],
-        "headers": [[k, v] for k, v in data2["headers"].items()],
-        "resources": {},
-        "protocol": "h2",
-    }
-    ctx.expose(snapshot, "stage2")
-    ctx.eval("window.__iv8__.page.load(window.__iv8__.data.stage2)")
-    for url, code in (data2.get("scripts") or {}).items():
-        if SKIP_SCRIPT_RE.search(url):
-            continue
-        try:
-            ctx.eval(code)
-        except Exception:
-            pass
-    ctx.eval("window.__iv8__.eventLoop.sleep(600)")
-
-
-def html_form_list(html_text):
-    """把 HTML 里的 <form> 解析出来：[{action, method, enctype, fields}]（input/select/textarea 的 name→value）。"""
-    out = []
-    for fm in re.finditer(r"<form[^>]*>(.*?)</form>", html_text or "", re.S | re.I):
-        tag, inner = fm.group(0), fm.group(1)
-        act_m = re.search(r'action\s*=\s*["\']([^"\']*)', tag, re.I)
-        met_m = re.search(r'method\s*=\s*["\']?([a-zA-Z]+)', tag, re.I)
-        enc_m = re.search(r'enctype\s*=\s*["\']([^"\']*)', tag, re.I)
-        fields = {}
-        for im in re.finditer(r"<input[^>]*>", inner, re.I):
-            itag = im.group(0)
-            nm = re.search(r'\bname\s*=\s*["\']([^"\']+)', itag, re.I)
-            if not nm:
-                continue
-            typ = (re.search(r'\btype\s*=\s*["\']([^"\']+)', itag, re.I) or [None, "text"])[1].lower()
-            if typ in ("submit", "button", "image", "reset", "file"):
-                continue
-            if typ in ("checkbox", "radio") and "checked" not in itag.lower():
-                continue
-            vm = re.search(r'\bvalue\s*=\s*["\']([^"\']*)', itag, re.I)
-            val = html_lib.unescape(vm.group(1)) if vm else ("true" if typ == "checkbox" else "")
-            if nm.group(1) not in fields:
-                fields[html_lib.unescape(nm.group(1))] = html_lib.unescape(val)
-        for sm in re.finditer(r"<select[^>]*name\s*=\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</select>", inner, re.S | re.I):
-            name = html_lib.unescape(sm.group(1))
-            sel = re.search(r'<option[^>]*selected[^>]*value\s*=\s*["\']([^"\']*)', sm.group(2), re.I) or \
-                re.search(r'<option[^>]*value\s*=\s*["\']([^"\']*)', sm.group(2), re.I)
-            if name not in fields:
-                fields[name] = html_lib.unescape(sel.group(1)) if sel else ""
-        for tm in re.finditer(r"<textarea[^>]*name\s*=\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</textarea>", inner, re.S | re.I):
-            name = html_lib.unescape(tm.group(1))
-            if name not in fields:
-                fields[name] = html_lib.unescape(tm.group(2)).strip()
-        out.append({"action": html_lib.unescape(act_m.group(1)) if act_m else "",
-                    "method": (met_m.group(1) if met_m else "get").lower(),
-                    "enctype": (enc_m.group(1) if enc_m else "").lower(), "fields": fields})
-    return out
-
-
-def is_full_html(text):
-    """完整的 HTML 页面（不是 AJAX 返回的片段）。"""
-    return bool(re.search(r"<html[\s>]|<!doctype\s+html", text or "", re.I))
-
-
-def sync_ctx_cookies(ctx, session):
-    """把 iv8 页面当前的 document.cookie 写回 requests 的 Cookie jar（页面脚本改写的 Cookie，如瑞数的 T）。"""
-    if ctx is None:
-        return
-    try:
-        dc = ctx.eval("document.cookie") or ""
-    except Exception:
-        return
-    sync_cookies_text(session, dc, domain=urllib.parse.urlparse(PAGE_URL).hostname or "")
-
-
-def open_html_context(session, html, page_url):
-    """把一份 HTML 文档载入新的 iv8 上下文（外链脚本 r='m' 优先，其余逐个 eval），返回 ctx。
-    2026-12-19：接口返回完整 HTML 页面（如搜索提交后的结果页）时，后续翻页 XHR 要从这一页的脚本环境里发。"""
-    urls = all_script_urls(html, page_url)
-    try:
-        rm = extract_rs_script(html, page_url)
-        if rm in urls:
-            urls.remove(rm)
-        urls.insert(0, rm)
-    except RuntimeError:
-        pass
-    resources, total = {}, 0
-    for u in urls[:30]:
-        if SKIP_SCRIPT_RE.search(u):
-            continue
-        try:
-            js = http_get(session, u, headers={"Accept": "*/*", "Referer": page_url}, timeout=30, retries=2)
-        except Exception:
-            continue
-        if js.status_code != 200:
-            continue
-        if total + len(js.text) > 30 * 1024 * 1024:
-            break
-        resources[u] = js.text
-        total += len(js.text)
-    hdrs = [["Content-Type", "text/html; charset=utf-8"]]
-    for k, v in session.cookies.get_dict().items():
-        hdrs.append(["Set-Cookie", "%s=%s; path=/" % (k, v)])
-    ctx = iv8.JSContext(environment=build_environment(page_url), config={"timezone": "Asia/Shanghai"})
-    snapshot = {"baseURL": page_url, "html": html, "headers": hdrs, "resources": {}, "protocol": "h2"}
-    ctx.expose(snapshot, "stage2")
-    ctx.eval("window.__iv8__.page.load(window.__iv8__.data.stage2)")
-    for url, code in resources.items():
-        if SKIP_SCRIPT_RE.search(url):
-            continue
-        try:
-            ctx.eval(code)
-        except Exception:
-            pass
-    ctx.eval("window.__iv8__.eventLoop.sleep(600)")
-    return ctx
-
-
-def document_headers(referer=PAGE_URL):
-    """表单按「页面跳转」提交时的请求头（浏览器提交 <form> 的样子：要 HTML，不带 X-Requested-With）。"""
-    p = urllib.parse.urlparse(referer)
-    return {
-        "User-Agent": UA,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Origin": "%s://%s" % (p.scheme, p.netloc), "Referer": referer,
-        "Upgrade-Insecure-Requests": "1",
-        "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "same-origin", "Sec-Fetch-User": "?1",
-    }
-
-
-def learn_defaults(ctx):
-    """页面自己发的接口请求里的参数值（type 之类）当模板；抓不到就空。"""
-    entries = ctx.eval("""
-        (function () {
-            var out = [], es = window.__iv8__.netLog.entries || [];
-            for (var i = 0; i < es.length; i++) {
-                var e = es[i];
-                if (String(e.url).indexOf(%s) !== -1) {
-                    out.push({ url: e.url, method: e.method || '', body: e.body || '' });
-                }
-            }
-            return out;
-        })()
-    """ % json.dumps(API_MATCH), to_py=True)
-    for e in reversed(entries or []):
-        raw = e.get("body") or ""
-        if raw and isinstance(raw, str):
-            try:
-                obj = json.loads(raw)
-                if isinstance(obj, dict) and obj:
-                    return {"body": obj, "method": (e.get("method") or HTTP_METHOD).upper()}
-            except Exception:
-                pass
-        qs = urllib.parse.urlparse(e.get("url") or "").query
-        if qs:
-            obj = {k: v[0] for k, v in urllib.parse.parse_qs(qs).items()}
-            if obj:
-                return {"body": obj, "method": "GET"}
-    return {"body": {}, "method": HTTP_METHOD}
-
-
-def apply_extra_cookies(session):
-    """把 EXTRA_COOKIES（导出的点击请求 Cookie）并进 session。"""
-    try:
-        _page_host = urllib.parse.urlparse(PAGE_URL).hostname or ""
-        for _ck, _cv in (EXTRA_COOKIES or {}).items():
-            # 加速乐 Cookie 由现场 521 挑战生成，导出里的旧值不能覆盖新值
-            if str(_ck).lower().startswith("__jsl"):
-                continue
-            set_session_cookie(session, _ck, _cv, domain=_page_host)
-    except Exception:
-        pass
-
-
-@contextlib.contextmanager
-def prepare_round():
-    """现场准备一个可用会话。
-    HAS_RUISHU=True：412 → P → 200 → 第 2 段脚本，产出一个活着的 iv8 context（中途遇到加速乐 521 会先过加速乐）。
-    HAS_RUISHU=False：纯加速乐站点，过完 521 拿到 200 页后直接请求接口（ctx=None）。"""
-    if not HAS_RUISHU:
-        session = requests.Session()
-        session.headers.update(HEADERS)
-        apply_extra_cookies(session)
-        resp = http_get(session, PAGE_URL, timeout=30, allow_redirects=True)
-        if resp.status_code != 200:
-            raise RuntimeError("纯加速乐模式：打开页面返回 %s（%s）" % (resp.status_code, PAGE_URL))
-        apply_extra_cookies(session)
-        page = {"status": resp.status_code, "html": resp.text, "headers": resp.headers, "scripts": {}}
-        yield {"ctx": None, "session": session, "data1": page, "data2": page,
-               "p_value": "", "href": resp.url or PAGE_URL,
-               "defaults": {"body": {}, "method": HTTP_METHOD}}
-        return
-    data1 = fetch_stage1()
-    session = data1["session"]
-    with iv8.JSContext(environment=build_environment(PAGE_URL), config={"timezone": "Asia/Shanghai"}) as ctx:
-        p_value, cookies, res = run_stage1(ctx, data1)
-        if not p_value:
-            raise RuntimeError("iv8 没有生成配对 cookie（%s）" % P_NAME)
-        data2 = fetch_stage2(session, p_value, cookies)
-        if data2["status"] != 200:
-            raise RuntimeError("带 P 请求仍返回 %s（这一轮没过或网站变了）" % data2["status"])
-        load_stage2(ctx, data2)
-        ctx.eval("window.__iv8__.eventLoop.sleep(1000)")
-        apply_extra_cookies(session)
-        defaults = learn_defaults(ctx)
-        yield {"ctx": ctx, "session": session, "data1": data1, "data2": data2,
-               "p_value": p_value, "href": res.get("href") or PAGE_URL, "defaults": defaults}
-
-
-# ==================== 第三步：在 iv8 里发 XHR，拿被改写后的请求 ====================
-def capture_xhr_entry(ctx, start_index=0, api_match=None):
-    return ctx.eval("""
-        (function () {
-            var entries = window.__iv8__.netLog.entries || [];
-            for (var i = entries.length - 1; i >= %d; i--) {
-                if (String(entries[i].url).indexOf(%s) !== -1) return entries[i];
-            }
-            return null;
-        })()
-    """ % (int(start_index), json.dumps(api_match or API_MATCH)), to_py=True)
-
-
-def page_sign(ctx, params):
-    """有些站（药监这类）的接口要页面自己算的签名头 sign + timestamp：用页面 ajax.js 的 getSign/jsonMD5ToStr 算。"""
-    if not SIGN_MODE or ctx is None or not isinstance(params, dict):
-        return {}
-    try:
-        ctx.expose({"p": params}, "signInput")
-        out = ctx.eval("""
-            (function () {
-                var p = window.__iv8__.data.signInput.p;
-                if (typeof getSign !== 'function' || typeof jsonMD5ToStr !== 'function') return null;
-                return { sign: jsonMD5ToStr(getSign(p)), timestamp: p.timestamp };
-            })()
-        """, to_py=True)
-    except Exception:
-        return {}
-    if not out or not out.get("sign"):
-        return {}
-    res = {"sign": str(out["sign"])}
-    if out.get("timestamp") is not None:
-        try:
-            res["timestamp"] = str(int(float(out["timestamp"])))
-        except Exception:
-            res["timestamp"] = str(out["timestamp"])
-    return res
-
-
-def get_token(ctx, body, referer=PAGE_URL, api_url=None, api_match=None, form=False, method=None):
-    """在 iv8 里发一次接口请求；页面 JS 改写后，netLog 里就是带签名的请求。body 可以是 dict 或 str。
-    2026-12-19：api_url/api_match 可换（翻页接口和搜索提交不是同一个地址时用；相对地址按当前页面解析）；form=True 强制按表单编码发；method 可换 GET/POST。"""
-    api_url = api_url or API_URL
-    api_match = api_match or API_MATCH
-    method = (method or HTTP_METHOD).upper()
-    if isinstance(body, dict):
-        body_obj = body
-        body_text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
-    else:
-        body_text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
-        try:
-            body_obj = json.loads(body_text)
-        except Exception:
-            body_obj = {}
-    extra = page_sign(ctx, body_obj)
-    qs = urllib.parse.urlencode(body_obj, doseq=True) if (method == "GET" and isinstance(body_obj, dict)) else ""
-    url = api_url + ((("&" if "?" in api_url else "?") + qs) if qs else "")
-    before = ctx.eval("window.__iv8__.netLog.entries.length")
-    extra_pairs = [[k, v] for k, v in extra.items()]
-    if method == "GET":
-        ctx.expose({"url": url, "method": "GET", "body": "", "extra": extra_pairs}, "xhrInput")
-        ctx.eval("""
-            (function () {
-                var inp = window.__iv8__.data.xhrInput;
-                var xhr = new XMLHttpRequest();
-                xhr.open('GET', inp.url, true);
-                xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
-                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-                for (var i = 0; i < inp.extra.length; i++) xhr.setRequestHeader(inp.extra[i][0], inp.extra[i][1]);
-                xhr.send();
-                window.__iv8__.eventLoop.sleep(900);
-            })()
-        """)
-    else:
-        if BODY_KIND == "form" or form:
-            body_text = urllib.parse.urlencode(body_obj or {}, doseq=True)
-            content_type = "application/x-www-form-urlencoded"
-        else:
-            content_type = "application/json"
-        ctx.expose({"url": api_url, "method": "POST", "body": body_text, "ct": content_type, "extra": extra_pairs}, "xhrInput")
-        ctx.eval("""
-            (function () {
-                var inp = window.__iv8__.data.xhrInput;
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', inp.url, true);
-                xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
-                xhr.setRequestHeader('Content-Type', inp.ct);
-                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-                for (var i = 0; i < inp.extra.length; i++) xhr.setRequestHeader(inp.extra[i][0], inp.extra[i][1]);
-                xhr.send(inp.body);
-                window.__iv8__.eventLoop.sleep(900);
-            })()
-        """)
-    entry = capture_xhr_entry(ctx, before, api_match)
-    if not entry:
-        raise RuntimeError("iv8 没有捕获到接口 XHR（页面没改写它？看 API_MATCH 对不对）")
-    return {"url": entry.get("url") or url, "method": (entry.get("method") or method).upper(),
-            "headers": entry.get("headers") or {}, "cookieHeader": entry.get("cookieHeader") or "",
-            "body": body_text, "body_obj": body_obj, "referer": referer, "extraHeaders": extra}
-
-
-_XHR_SEQ = [0]
-
-
-class XhrResponse:
-    """把 iv8 里页面脚本解密后的响应包装成和 requests.Response 一样用（status_code/text/headers/json）。"""
-    def __init__(self, status_code, text, headers=None, encoding="utf-8"):
-        self.status_code = int(status_code or 0)
-        self.text = text if isinstance(text, str) else str(text or "")
-        self.headers = headers or {}
-        self.encoding = encoding or "utf-8"
-
-    def json(self):
-        return json.loads(self.text)
-
-
-def get_token_async(ctx, body, referer=PAGE_URL, api_url=None, api_match=None, form=False, method=None):
-    """和 get_token 一样在 iv8 里发起 XHR，但不推进事件循环：返回 (req, xhr_id)。
-    加密站用：netLog 里的 body 是页面脚本加密后的正文；先把真实请求发出去，再把响应 add_resource
-    注回同一个 XHR，让页面脚本把 responseText 解密成明文。"""
-    api_url = api_url or API_URL
-    api_match = api_match or API_MATCH
-    method = (method or HTTP_METHOD).upper()
-    if isinstance(body, dict):
-        body_obj = body
-        body_text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
-    else:
-        body_text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
-        try:
-            body_obj = json.loads(body_text)
-        except Exception:
-            body_obj = {}
-    extra = page_sign(ctx, body_obj)
-    qs = urllib.parse.urlencode(body_obj, doseq=True) if (method == "GET" and isinstance(body_obj, dict)) else ""
-    url = api_url + ((("&" if "?" in api_url else "?") + qs) if qs else "")
-    before = ctx.eval("window.__iv8__.netLog.entries.length")
-    extra_pairs = [[k, v] for k, v in extra.items()]
-    _XHR_SEQ[0] += 1
-    xid = _XHR_SEQ[0]
-    if method == "GET":
-        ctx.expose({"url": url, "method": "GET", "body": "", "extra": extra_pairs, "id": xid}, "xhrInput")
-        ctx.eval("""
-            (function () {
-                var inp = window.__iv8__.data.xhrInput;
-                var xhr = new XMLHttpRequest();
-                window.__iv8_xhrs = window.__iv8_xhrs || {};
-                window.__iv8_xhrs[inp.id] = {xhr: xhr, done: false, status: 0, text: ""};
-                xhr.onreadystatechange = function () {
-                    if (xhr.readyState === 4) {
-                        var rec = window.__iv8_xhrs[inp.id];
-                        rec.done = true;
-                        rec.status = xhr.status;
-                        try { rec.text = xhr.responseText; } catch (e) { rec.error = String(e); }
-                    }
-                };
-                xhr.open('GET', inp.url, true);
-                xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
-                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-                for (var i = 0; i < inp.extra.length; i++) xhr.setRequestHeader(inp.extra[i][0], inp.extra[i][1]);
-                xhr.send();
-            })()
-        """)
-    else:
-        if BODY_KIND == "form" or form:
-            body_text = urllib.parse.urlencode(body_obj or {}, doseq=True)
-            content_type = "application/x-www-form-urlencoded"
-        else:
-            content_type = "application/json"
-        ctx.expose({"url": api_url, "method": "POST", "body": body_text, "ct": content_type, "extra": extra_pairs, "id": xid}, "xhrInput")
-        ctx.eval("""
-            (function () {
-                var inp = window.__iv8__.data.xhrInput;
-                var xhr = new XMLHttpRequest();
-                window.__iv8_xhrs = window.__iv8_xhrs || {};
-                window.__iv8_xhrs[inp.id] = {xhr: xhr, done: false, status: 0, text: ""};
-                xhr.onreadystatechange = function () {
-                    if (xhr.readyState === 4) {
-                        var rec = window.__iv8_xhrs[inp.id];
-                        rec.done = true;
-                        rec.status = xhr.status;
-                        try { rec.text = xhr.responseText; } catch (e) { rec.error = String(e); }
-                    }
-                };
-                xhr.open('POST', inp.url, true);
-                xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
-                xhr.setRequestHeader('Content-Type', inp.ct);
-                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-                for (var i = 0; i < inp.extra.length; i++) xhr.setRequestHeader(inp.extra[i][0], inp.extra[i][1]);
-                xhr.send(inp.body);
-            })()
-        """)
-    entry = capture_xhr_entry(ctx, before, api_match)
-    if not entry:
-        raise RuntimeError("iv8 没有捕获到接口 XHR（页面没改写它？看 API_MATCH 对不对）")
-    entry_body = entry.get("body")
-    sent_body = entry_body if isinstance(entry_body, str) and entry_body else body_text
-    return ({"url": entry.get("url") or url, "method": (entry.get("method") or method).upper(),
-             "headers": entry.get("headers") or {}, "cookieHeader": entry.get("cookieHeader") or "",
-             "body": sent_body, "body_obj": body_obj, "referer": referer, "extraHeaders": extra}, xid)
-
-
-def finish_xhr_in_iv8(ctx, xid, req, resp):
-    """把真实响应注入 iv8 的同一个 XHR，推进事件循环让页面脚本解密 responseText；拿不到明文就原样返回 resp。"""
-    try:
-        ctx.add_resource(url=req["url"], body=resp.text, status=resp.status_code, headers=dict(resp.headers))
-        ctx.eval("window.__iv8__.eventLoop.drain()")
-        ctx.eval("window.__iv8__.eventLoop.sleep(100)")
-        rec = ctx.eval("""
-            (function () {
-                var r = (window.__iv8_xhrs || {})[%d];
-                return r ? {done: r.done, status: r.status, text: r.text, error: r.error} : null;
-            })()
-        """ % int(xid), to_py=True)
-    except Exception:
-        rec = None
-    try:
-        ctx.eval("(function () { try { delete window.__iv8_xhrs[%d]; } catch (e) {} })()" % int(xid))
-    except Exception:
-        pass
-    if isinstance(rec, dict) and rec.get("done") and isinstance(rec.get("text"), str) and rec.get("text") != "":
-        status = int(rec.get("status") or resp.status_code or 0) or resp.status_code
-        return XhrResponse(status, rec["text"], resp.headers, getattr(resp, "encoding", None))
-    return resp
-
-
-def api_headers(referer=PAGE_URL):
-    p = urllib.parse.urlparse(PAGE_URL)
-    return {
-        "User-Agent": UA, "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Cache-Control": "no-cache", "Pragma": "no-cache",
-        "Content-Type": "application/json", "Origin": f"{p.scheme}://{p.netloc}", "Referer": referer,
-        "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin",
-        "X-Requested-With": "XMLHttpRequest",
-    }
-
-
-def direct_fetch(session, body, referer=PAGE_URL, api_url=None, method=None):
-    """没有 iv8 上下文（纯加速乐站点）时的直连请求：按模板发 GET/POST。
-    瑞数站页面脚本给 XHR 加的参数/签名不在这个函数里做。"""
-    method = (method or HTTP_METHOD).upper()
-    target = api_url or API_URL
-    if "://" not in target:
-        target = urllib.parse.urljoin(PAGE_URL, target)
-    headers = api_headers(referer)
-    for ek, ev in (EXTRA_HEADERS or {}).items():
-        headers[ek] = ev
-    apply_extra_cookies(session)
-    if isinstance(body, dict):
-        body_obj = body
-    else:
-        try:
-            body_obj = json.loads(body) if isinstance(body, str) and body.strip() else {}
-        except Exception:
-            body_obj = {}
-    if method == "GET":
-        qs = urllib.parse.urlencode(body_obj, doseq=True) if isinstance(body_obj, dict) else ""
-        url = target + ((("&" if "?" in target else "?") + qs) if qs else "")
-        return http_get(session, url, headers=headers, timeout=30)
-    if BODY_KIND == "form":
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-        data = urllib.parse.urlencode(body_obj or {}, doseq=True).encode("utf-8")
-        return http_post(session, target, data=data, headers=headers, timeout=30)
-    if BODY_KIND == "multipart":
-        for hk in list(headers):
-            if hk.lower() == "content-type":
-                del headers[hk]
-        files = {k: (None, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
-                 for k, v in (body_obj.items() if isinstance(body_obj, dict) else [])}
-        return http_post(session, target, files=files, headers=headers, timeout=30)
-    headers["Content-Type"] = "application/json"
-    if isinstance(body, str):
-        data = body.encode("utf-8")
-    else:
-        data = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return http_post(session, target, data=data, headers=headers, timeout=30)
-''')
-
-COLLECT_T = string.Template(r'''# -*- coding: utf-8 -*-
-"""翻页获取接口数据：JSON 响应存 ../响应数据/result.json（每抓到一页就原子更新一次，
-中途停止也保留已完成页）；响应是 HTML 时同时保存 page-N.html，如果导出的第 1 页 HTML
-认出了列表结构（HTML_SPEC），会按同一结构解析每条记录写入 result.json；认不出列表结构
-或响应是纯文本时只按 page-N.html（或 page-N.txt）原样保存。由「生成采集器」生成。"""
-import json
-import random
-import re
-import sys
-import time
-import urllib.parse
-from pathlib import Path
-
-from common import (API_URL, EXTRA_HEADERS, PAGE_URL, WRAPPED_XHR, api_headers, apply_extra_cookies, direct_fetch, document_headers, finish_xhr_in_iv8,
-                    get_token, get_token_async, html_form_list, http_get, http_post, is_full_html,
-                    open_html_context, prepare_round, set_session_cookie, sync_ctx_cookies)
-
-OUTPUT_DIR = Path(__file__).resolve().parent.parent / "响应数据"
-
-# ==================== 配置区 ====================
-START_PAGE = 1
-END_PAGE = 0                      # 0 = 自动抓完全部页（到最大页数/空页自动停）；手改数字可限制最大页
-MAX_PAGES = 200                   # 自动模式安全上限（防止接口异常时无限翻页）
-PAGE_SIZE = $PAGE_SIZE
-PAGE_DELAY = 0.5                  # 每页间隔秒数（另有 0~0.5s 随机抖动）；被 WAF 限流时自动上调
-PAGE_DELAY_MAX = 5.0              # 自适应测试时翻页间隔的上限（秒）
-PAGE_DELAY_STEPS = (0.5, 1.0, 2.0, 4.0, 5.0)  # 限流后自动测试的间隔阶梯
-WAF_RETRY_WAITS = (8, 16, 30)     # 收到 WAF 403/429 拦截后的等待重试秒数
-SEARCH = ""
-DEFAULTS = $DEFAULTS
-$CONFIG_NOTE
-
-OUTPUT_FILE = OUTPUT_DIR / "result.json"
-BODY_FIELDS = $BODY_FIELDS
-BODY_KIND = $BODY_KIND
-BODY_TEMPLATE = $BODY_TEMPLATE
-JSON_FIELDS = $JSON_FIELDS
-PAGING = $PAGING
-CAPTCHA = $CAPTCHA
-HTML_SPEC = $HTML_SPEC
-
-$HTML_LIB
-
-
-def _dig(obj, path):
-    cur = obj
-    for k in path:
-        cur = cur[k]
-    return cur
-
-
-def _set_path(obj, path, value):
-    cur = obj
-    for k in path[:-1]:
-        cur = cur[k]
-    cur[path[-1]] = value
-
-
-def build_body(page, page_size):
-    """按导出样例的请求体模板改分页/搜索字段（page 从 START_PAGE 起）。
-
-    分页字段路径在 PAGING 里（如 ["criteriaJson","pageIndex"]）；JSON_FIELDS 里的字段
-    是嵌了 JSON 字符串的（如 criteriaJson），改完再转回字符串。
-    """
-    body = json.loads(json.dumps(BODY_TEMPLATE or {}))
-    if isinstance(body, dict):
-        for k, v in (DEFAULTS or {}).items():
-            body.setdefault(k, v)
-    size = int(page_size)
-    pg = PAGING or {}
-    if pg.get("page"):
-        if pg.get("mode") == "offset":
-            value = (page - 1) * size
-        else:
-            value = (page - 1) if pg.get("zeroBased") else page
-        _set_path(body, pg["page"], value)
-    if pg.get("size"):
-        _set_path(body, pg["size"], size)
-    if SEARCH and pg.get("search"):
-        _set_path(body, pg["search"], SEARCH)
-    if isinstance(body, dict) and "timestamp" in body:
-        try:
-            body["timestamp"] = int(time.time() * 1000)
-        except Exception:
-            pass
-    for path in JSON_FIELDS or []:
-        try:
-            _set_path(body, path, json.dumps(_dig(body, path), ensure_ascii=False))
-        except Exception:
-            pass
-    return body
-
-
-def build_paging_body(fields, page, page_size):
-    """表单翻页：用结果页里翻页表单的字段（含最新 __RequestVerificationToken 等），改页码/每页条数。"""
-    body = dict(fields or {})
-    pg = PAGING or {}
-    size = int(page_size)
-    if pg.get("page"):
-        if pg.get("mode") == "offset":
-            value = (page - 1) * size
-        else:
-            value = (page - 1) if pg.get("zeroBased") else page
-        _set_path(body, pg["page"], value)
-    if pg.get("size"):
-        _set_path(body, pg["size"], size)
-    return body
-
-
-def merge_doc_form(fresh_fields, template):
-    """页面跳转提交的表单：以当前页面里的表单字段为底（字段名、最新 token 都对），
-    空的值从导出模板里按字段末段名（searchStr / indexSearchModel.searchStr）带过来。"""
-    out = dict(fresh_fields or {})
-    base = {str(k).split(".")[-1].lower(): k for k in out}
-    for k, v in (template or {}).items():
-        if v in (None, ""):
-            continue
-        if k in out:
-            if out[k] in (None, ""):
-                out[k] = v
-            continue
-        bk = str(k).split(".")[-1].lower()
-        if bk in base and out.get(base[bk]) in (None, ""):
-            out[base[bk]] = v
-    return out
-
-
-def find_paging_fields(html_text, action, page_name):
-    """从返回的完整 HTML 里取翻页表单的字段（先找 action 对得上的，再找带分页字段名的）；没有就用导出时的模板。"""
-    forms = html_form_list(html_text)
-    want = str(action or "").rstrip("/")
-    for fm in forms:
-        f = fm.get("fields") or {}
-        act = fm.get("action") or ""
-        ap = (urllib.parse.urlparse(act).path if "://" in act else act.split("?")[0]).rstrip("/")
-        if want and ap == want and f:
-            return dict(f)
-    for fm in forms:
-        f = fm.get("fields") or {}
-        if page_name and page_name in f:
-            return dict(f)
-    return dict((PAGING or {}).get("formFields") or {})
-
-
-def _captured_parts(session, req, url=None):
-    """从 iv8 捕获到的请求构造 requests 的 URL 和请求头（Cookie 并回 session，不用 Cookie 头整体覆盖）。"""
-    url = url or req["url"]
-    headers = api_headers(req.get("referer") or PAGE_URL)
-
-    def _put(name, value):
-        for hk in list(headers):
-            if hk.lower() == str(name).lower():
-                del headers[hk]
-        headers[name] = value
-
-    eh = req["headers"]
-    if isinstance(eh, dict):
-        for k, v in eh.items():
-            _put(k, v)
-    elif isinstance(eh, list):
-        for k, v in eh:
-            _put(k, v)
-    if req["cookieHeader"]:
-        # 页面 XHR 带的 Cookie 只含 document.cookie 能看到的（拿不到服务端 HttpOnly 的种子），
-        # 所以并进 session 的 cookie jar，别用 Cookie 头整体覆盖；只更新页面主机的，别覆盖别的子域同名 Cookie
-        _page_host = urllib.parse.urlparse(PAGE_URL).hostname or ""
-        for part in req["cookieHeader"].split(";"):
-            if "=" in part:
-                ck, cv = part.strip().split("=", 1)
-                if ck:
-                    set_session_cookie(session, ck, cv, domain=_page_host)
-        for hk in list(headers):
-            if hk.lower() == "cookie":
-                del headers[hk]
-    for ek, ev in (req.get("extraHeaders") or {}).items():
-        _put(ek, ev)
-    # 2026-12-20：插件导出的点击请求头值（Authorization/EncryptAesKey/language 等），最后合并（优先于页面默认头）
-    for ek, ev in (EXTRA_HEADERS or {}).items():
-        _put(ek, ev)
-    apply_extra_cookies(session)
-    return url, headers
-
-
-def _send_captured_http(session, req, url, headers):
-    if req.get("method") == "GET":
-        return http_get(session, url, headers=headers, timeout=30)
-    if BODY_KIND == "multipart":
-        for hk in list(headers):
-            if hk.lower() == "content-type":
-                del headers[hk]
-        body_obj = req.get("body_obj") or {}
-        files = {k: (None, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
-                 for k, v in (body_obj.items() if isinstance(body_obj, dict) else [])}
-        return http_post(session, url, files=files, headers=headers, timeout=30)
-    if BODY_KIND == "form":
-        for hk in list(headers):
-            if hk.lower() == "content-type":
-                del headers[hk]
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-        return http_post(session, url, data=req["body"].encode("utf-8"), headers=headers, timeout=30)
-    return http_post(session, url, data=(req["body"] if isinstance(req["body"], str) else json.dumps(req["body"])).encode("utf-8"),
-                     headers=headers, timeout=30)
-
-
-def send_captured(session, req, url=None):
-    """把 iv8 里捕获到的请求用 requests 发出。"""
-    url, headers = _captured_parts(session, req, url)
-    return _send_captured_http(session, req, url, headers)
-
-
-def send_captured_wrapped(session, ctx, req, url=None, xid=None):
-    """加密响应站：请求发出后把真实响应注回 iv8 的同一个 XHR，让页面保护脚本解密 responseText。"""
-    url, headers = _captured_parts(session, req, url)
-    resp = _send_captured_http(session, req, url, headers)
-    if WRAPPED_XHR and xid is not None:
-        resp = finish_xhr_in_iv8(ctx, xid, req, resp)
-    return resp
-
-
-def _sec_ch_ua():
-    ua = api_headers(PAGE_URL).get("User-Agent", "")
-    m = re.search(r"(?:Edg|Chrome)/(\d+)", ua)
-    v = m.group(1) if m else "120"
-    brand = "Microsoft Edge" if "Edg/" in ua else "Google Chrome"
-    return '"%s";v="%s", "Not/A)Brand";v="8", "Chromium";v="%s"' % (brand, v, v)
-
-
-def _captcha_headers(kind, referer=None):
-    h = {"User-Agent": api_headers(PAGE_URL).get("User-Agent", ""),
-         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-         "sec-ch-ua": _sec_ch_ua(), "sec-ch-ua-mobile": "?0", "sec-ch-ua-platform": '"Windows"'}
-    if kind == "nav":
-        # 直接打开验证码图片地址的样子（创宇盾的精准访问控制只放行这种导航请求 + 页面 JS 写的 Cookie）
-        h.update({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none", "Sec-Fetch-User": "?1",
-        })
-    elif kind == "prime":
-        h.update({"Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-                  "Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-site"})
-        if referer:
-            h["Referer"] = referer
-    else:
-        p = urllib.parse.urlparse(PAGE_URL)
-        origin = "%s://%s" % (p.scheme, p.netloc)
-        h.update({
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Origin": origin, "Referer": origin + "/",
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest",
-            "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors",
-        })
-        p2 = urllib.parse.urlparse(CAPTCHA.get("checkUrl") or CAPTCHA.get("getUrl") or API_URL)
-        same_site = bool(p.hostname and p2.hostname and p.hostname.split(".", 1)[-1] == p2.hostname.split(".", 1)[-1])
-        h["Sec-Fetch-Site"] = "same-origin" if (p.scheme, p.netloc) == (p2.scheme, p2.netloc) else ("same-site" if same_site else "cross-site")
-    return h
-
-
-def _captcha_referer():
-    p1 = urllib.parse.urlparse(PAGE_URL)
-    p2 = urllib.parse.urlparse(CAPTCHA.get("getUrl") or "")
-    if p2.netloc and p2.netloc != p1.netloc:
-        return "%s://%s/" % (p1.scheme, p1.netloc)
-    return PAGE_URL
-
-
-def _root_domain(host):
-    parts = [x for x in (host or "").split(".") if x]
-    if len(parts) >= 3 and parts[-2] in ("com", "net", "org", "gov", "edu", "co", "ac") and len(parts[-1]) == 2:
-        return ".".join(parts[-3:])
-    return ".".join(parts[-2:]) if len(parts) >= 2 else (host or "")
-
-
-def _needs_captcha(resp):
-    """接口要求先过图形验证码（业务码 10001/40001 或提示验证码/请刷新后重试）。"""
-    if resp is None:
-        return False
-    text = resp.text or ""
-    try:
-        j = resp.json()
-    except Exception:
-        j = None
-    if isinstance(j, dict):
-        if str(j.get("status")) in ("10001", "40001") or str(j.get("code")) in ("10001", "40001"):
-            return True
-        msg = str(j.get("message") or j.get("msg") or "")
-        if any(k in msg for k in ("验证码", "请刷新后重试")):
-            return True
-    if resp.status_code in (400, 401, 403, 429, 500) and any(k in text for k in ("验证码", "请刷新后重试")):
-        return True
-    return False
-
-
-def _prep_captcha_variant(img_bytes, kind="gray"):
-    """2026-12-19：验证码图像预处理算法变体（灰度放大 / 最大对比通道 / Otsu 二值）。"""
-    try:
-        import io as _io
-        from PIL import Image, ImageOps
-        im = Image.open(_io.BytesIO(img_bytes))
-        if kind == "channel":
-            import numpy as np
-            arr = np.array(im.convert("RGB"))
-            cand = [arr[:, :, i] for i in range(3)] + [arr.max(axis=2), arr.min(axis=2)]
-            best = max(cand, key=lambda c: float(c.std()))
-            im = Image.fromarray(best)
-        else:
-            im = im.convert("L")
-        w, h = im.size
-        if w < 200:
-            im = im.resize((w * 2, h * 2), Image.LANCZOS)
-        im = ImageOps.autocontrast(im)
-        try:
-            import numpy as np
-            if float(np.array(im).mean()) < 128:
-                im = ImageOps.invert(im)
-        except Exception:
-            pass
-        if kind == "otsu":
-            try:
-                import cv2
-                import numpy as np
-                arr = np.array(im)
-                _, bw = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-                bw = cv2.medianBlur(bw, 3)
-                im = Image.fromarray(bw)
-            except Exception:
-                pass
-        buf = _io.BytesIO()
-        im.save(buf, format="PNG")
-        return buf.getvalue()
-    except Exception:
-        return img_bytes
-
-
-def _prep_captcha_img(img_bytes):
-    return _prep_captcha_variant(img_bytes, "gray")
-
-
-def _ocr_vote(candidates):
-    """2026-12-19：多引擎/多模型/多预处理结果投票。candidates: [(text, conf, source, weight)]。"""
-    groups = {}
-    for text, conf, source, weight in candidates:
-        text = str(text or "").strip()
-        if not text:
-            continue
-        norm = "".join(ch for ch in text if ch.isalnum()).casefold() or text.casefold()
-        g = groups.setdefault(norm, {"score": 0.0, "hits": 0, "best": None})
-        cf = max(0.0, min(1.0, float(conf)))
-        g["score"] += float(weight) * (0.25 + cf)
-        g["hits"] += 1
-        rank = (float(weight), cf)
-        if g["best"] is None or rank > g["best"][2]:
-            g["best"] = (text, cf, rank)
-    if not groups:
-        return ""
-    winner = max(groups.values(), key=lambda g: (round(g["score"], 4), g["hits"]))
-    return winner["best"][0]
-
-
-def solve_captcha(session, tries=4, ctx=None, referer=None):
-    """2026-12-19：自动识别图形验证码：补页面 JS Cookie → 取图 → 多算法投票识别 → POST 校验 → 写通过后的 Cookie。
-    ctx 给 iv8 页面上下文时，POST 校验走 get_token（让页面保护脚本给校验请求加签名参数）。
-    识别算法：ddddocr 默认/old/beta 三个模型 + 灰度放大/最大对比通道/Otsu 二值预处理 + RapidOCR 第二引擎；
-    多个结果按置信度加权投票，失败换新图重试（默认 4 次，可在 CAPTCHA["tries"] 调整）。"""
-    if not CAPTCHA or not CAPTCHA.get("getUrl") or not CAPTCHA.get("checkUrl"):
-        return False
-    tries = int(CAPTCHA.get("tries") or tries)
-    try:
-        import ddddocr
-    except Exception as exc:
-        print("验证码自动识别需要 ddddocr：", exc)
-        return False
-    models = {}
-    rapid_state = [None, False]  # [RapidOCR 实例, 是否初始化失败]
-
-    def _docr(data, model_key):
-        kw = {}
-        if model_key == "beta":
-            kw["beta"] = True
-        elif model_key == "old":
-            kw["old"] = True
-        if model_key not in models:
-            models[model_key] = ddddocr.DdddOcr(show_ad=False, **kw)
-        try:
-            res = models[model_key].classification(data, png_fix=True, probability=True)
-        except TypeError:
-            res = models[model_key].classification(data, png_fix=True)
-        if isinstance(res, dict):
-            return str(res.get("text") or ""), float(res.get("confidence") or 0.0)
-        return str(res or ""), 0.6
-
-    def _rapid(arr):
-        if rapid_state[1]:
-            return []
-        try:
-            if rapid_state[0] is None:
-                from rapidocr_onnxruntime import RapidOCR
-                rapid_state[0] = RapidOCR()
-            res = rapid_state[0].text_recognizer([arr])
-            items = res[0] if isinstance(res, tuple) else res
-            out = []
-            for item in items or []:
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    out.append((str(item[0] or ""), float(item[1])))
-            return out
-        except Exception:
-            rapid_state[1] = True
-            return []
-
-    def _recognize_all(img_bytes):
-        import io as _io
-        from PIL import Image, ImageOps
-        import numpy as np
-        cands = []
-        preps = [("灰阶预处理", _prep_captcha_variant(img_bytes, "gray")),
-                 ("通道预处理", _prep_captcha_variant(img_bytes, "channel")),
-                 ("Otsu二值", _prep_captcha_variant(img_bytes, "otsu"))]
-        runs = [("默认", "default", 1.0, img_bytes), ("old模型", "old", 0.9, img_bytes),
-                ("beta模型", "beta", 0.75, img_bytes)]
-        runs += [("默认+" + name, "default", 0.8, data) for name, data in preps]
-        for label, mkey, weight, data in runs:
-            try:
-                text, conf = _docr(data, mkey)
-                if text:
-                    cands.append((text, conf, label, weight))
-            except Exception as exc:
-                if label in ("默认", "old模型", "beta模型"):
-                    print("验证码识别出错（%s）：%s" % (label, exc))
-        try:
-            im0 = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
-            arrs = [("RapidOCR", np.array(im0)[:, :, ::-1].copy())]
-            gray_big = ImageOps.autocontrast(im0.convert("L").resize((im0.width * 2, im0.height * 2), Image.LANCZOS))
-            arrs.append(("RapidOCR灰阶", np.array(gray_big.convert("RGB"))[:, :, ::-1].copy()))
-            for label, arr in arrs:
-                for text, conf in _rapid(arr):
-                    text = "".join(ch for ch in str(text or "").strip() if ch.isalnum())
-                    if text:
-                        cands.append((text, conf, label, 0.8))
-        except Exception:
-            pass
-        return cands
-
-    ref = _captcha_referer()
-    get_url0 = CAPTCHA["getUrl"]
-    cp = CAPTCHA.get("cacheParam") or "_v"
-    api_host = urllib.parse.urlparse(get_url0).hostname or ""
-    # 1) 先确认已经有 public 子域 WAF 发的 Cookie（没有就空手请求一次，让响应把 Cookie 种下）
-    has_public = any((ck.name == "__jsluid_s" and str(getattr(ck, "domain", "")) == api_host) for ck in session.cookies)
-    if not has_public:
-        try:
-            http_get(session, get_url0 + ("&" if "?" in get_url0 else "?") + cp + "=" + str(random.random()),
-                     headers=_captcha_headers("prime", ref), timeout=20)
-        except Exception:
-            pass
-    # 2) 补页面 JS 会写的统计/会话 Cookie（创宇盾等 WAF 会按这套 Cookie 判断是不是真浏览器）
-    p_host = urllib.parse.urlparse(PAGE_URL).hostname or ""
-    root = _root_domain(p_host)
-    if root:
-        rdom = "." + root
-        now_ms = str(int(time.time() * 1000))
-        ts10 = str(int(time.time()))
-        if CAPTCHA.get("yfxId"):
-            yfx = {"_yfx_firsttime": now_ms, "_yfx_lasttime": now_ms, "_yfx_visittime": now_ms, "_yfx_lastvisittime": now_ms,
-                   "_yfx_domidgroup": now_ms, "_yfx_domallsize": "100",
-                   "_yfx_cookie": "2026" + str(random.randint(10 ** 15, 10 ** 16 - 1))}
-            set_session_cookie(session, "_yfx_session_" + str(CAPTCHA["yfxId"]), json.dumps(yfx, separators=(",", ":")), domain=rdom)
-            set_session_cookie(session, "cookienum", str(random.random()), domain=rdom)
-        if CAPTCHA.get("hmId"):
-            hm = str(CAPTCHA["hmId"])
-            set_session_cookie(session, "Hm_lvt_" + hm, ts10, domain=rdom)
-            set_session_cookie(session, "Hm_lpvt_" + hm, ts10, domain=rdom)
-            set_session_cookie(session, "HMACCOUNT", "%016X" % random.getrandbits(64), domain=rdom)
-    # 3) 取图（导航式请求头）+ 多算法投票识别 + POST 校验
-    for attempt in range(max(1, int(tries))):
-        seed = ("&" if "?" in get_url0 else "?") + cp + "=" + str(random.random())
-        try:
-            rg = http_get(session, get_url0 + seed, headers=_captcha_headers("nav"), timeout=20)
-        except Exception as exc:
-            print("取验证码图片失败：", exc)
-            continue
-        ct = (rg.headers.get("content-type") or "").lower()
-        magic = rg.content[:4]
-        is_img = ct.startswith("image/") or magic in (b"\x89PNG", b"GIF8") or magic[:3] == b"\xff\xd8\xff"
-        if rg.status_code != 200 or not is_img:
-            print("取验证码图片失败：HTTP %s %s" % (rg.status_code, (rg.text or "")[:120].replace("\n", " ")))
-            continue
-        try:
-            cands = _recognize_all(rg.content)
-        except Exception as exc:
-            print("验证码识别出错：", exc)
-            continue
-        if cands:
-            print("验证码候选：" + "，".join("%s=%s(%.2f)" % (src, txt, cf) for txt, cf, src, wt in cands)[:300])
-        code = _ocr_vote(cands)
-        if not code:
-            print("验证码识别结果为空，重试")
-            continue
-        field = CAPTCHA.get("field") or "verifyInput"
-        try:
-            if ctx is not None:
-                req = get_token(ctx, {field: code}, referer or PAGE_URL, api_url=CAPTCHA["checkUrl"],
-                                api_match=CAPTCHA.get("checkMatch") or "/checkVerify", form=True, method="POST")
-                rc = send_captured(session, req, urllib.parse.urljoin(referer or PAGE_URL, req["url"]))
-            else:
-                rc = http_post(session, CAPTCHA["checkUrl"], data=urllib.parse.urlencode({field: code}),
-                               headers=_captcha_headers("json", ref), timeout=20)
-        except Exception as exc:
-            print("提交验证码失败：", exc)
-            continue
-        try:
-            cj = rc.json()
-        except Exception:
-            cj = {}
-        ok = False
-        if isinstance(cj, dict):
-            of = CAPTCHA.get("okField") or "code"
-            if of in cj:
-                ok = str(cj.get(of)) == str(CAPTCHA.get("okValue", 0))
-            elif "status" in cj:
-                ok = str(cj.get("status")) in ("0", "1", "200")
-        print("验证码识别结果“%s”（多算法投票），提交校验：HTTP %s %s" % (code, rc.status_code, str(cj)[:120]))
-        if rc.status_code == 200 and ok:
-            ck_name = CAPTCHA.get("cookieName") or "vcode"
-            ck_value = CAPTCHA.get("cookieValue") or "1"
-            try:
-                set_session_cookie(session, ck_name, ck_value, domain=p_host)
-            except Exception:
-                pass
-            return True
-        time.sleep(0.5)
-    return False
-
-ROW_KEYS = ("rows", "list", "items", "records", "content", "result", "resultlist", "datas", "data", "root")
-
-
-def pick_rows(payload):
-    """递归找“行列表”：先看常见键名（可嵌套、可为 JSON 字符串），没有就取最大的带对象元素的 list。"""
-    if isinstance(payload, list):
-        return payload
-    candidates = []
-
-    def walk(obj, depth=0):
-        if depth > 5 or not isinstance(obj, dict):
-            return
-        for k, v in obj.items():
-            kl = str(k).lower()
-            if isinstance(v, str) and v.lstrip()[:1] in "[{":
-                try:
-                    v = json.loads(v)
-                except Exception:
-                    continue
-            if isinstance(v, list):
-                if v and any(isinstance(x, dict) for x in v):
-                    candidates.append((2 if kl in ROW_KEYS else 0, len(v), v))
-                elif v and kl in ROW_KEYS:
-                    candidates.append((1, len(v), v))
-            elif isinstance(v, dict):
-                walk(v, depth + 1)
-
-    walk(payload)
-    if not candidates:
-        return []
-    named = [c for c in candidates if c[0] >= 2]
-    pool = named or candidates
-    return max(pool, key=lambda c: c[1])[2]
-
-
-TOTAL_KEYS = ("totalcount", "total", "totalelements", "totalsize", "recordstotal",
-              "totalrows", "totalrecord", "totalrecords", "sumcount", "count")
-
-
-def pick_total_found(payload):
-    """递归找总数（只走 dict，不进数组，免得把行里的 count 当总数）；找不到返回 None。"""
-    found = []
-
-    def walk(obj, depth=0):
-        if depth > 5 or not isinstance(obj, dict):
-            return
-        for k, v in obj.items():
-            kl = str(k).lower()
-            if kl in TOTAL_KEYS:
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    found.append(int(v))
-                elif isinstance(v, str) and v.strip().isdigit():
-                    found.append(int(v))
-            if isinstance(v, dict):
-                walk(v, depth + 1)
-
-    walk(payload)
-    return found[0] if found else None
-
-
-def pick_total(payload, rows_len):
-    """递归找总数；没找到时退回本页条数（保持旧接口）。"""
-    val = pick_total_found(payload)
-    return val if val is not None else rows_len
-
-
-def is_waf_block(resp):
-    """2026-12-19：判断是不是被 WAF（如创宇盾）频率限制/拦截，而不是接口业务错误。"""
-    if resp is None:
-        return False
-    if resp.status_code == 429:
-        return True
-    if resp.status_code != 403:
-        return False
-    text = resp.text or ""
-    marks = ("创宇盾", "云防御", "精准访问控制", "访问被拦截", "error_403", "加速乐",
-             "Request blocked", "Too Many Requests")
-    return any(m.lower() in text.lower() for m in marks) or bool(resp.headers.get("X-Via-JSL"))
-
-
-_ACTIVE_PAGE_DELAY = None
-
-
-def get_page_delay():
-    global _ACTIVE_PAGE_DELAY
-    if _ACTIVE_PAGE_DELAY is None:
-        try:
-            _ACTIVE_PAGE_DELAY = max(0.0, float(PAGE_DELAY))
-        except Exception:
-            _ACTIVE_PAGE_DELAY = 0.5
-    return _ACTIVE_PAGE_DELAY
-
-
-def bump_page_delay():
-    """被 WAF 拦截时自动测试更大的翻页间隔：按阶梯上调（默认 0.5→1→2→4→5 秒）。"""
-    global _ACTIVE_PAGE_DELAY
-    cur = get_page_delay()
-    try:
-        cap = max(float(PAGE_DELAY_MAX), cur)
-    except Exception:
-        cap = max(5.0, cur)
-    nxt = cap
-    for step in PAGE_DELAY_STEPS:
-        if float(step) > cur + 1e-6:
-            nxt = min(float(step), cap)
-            break
-    else:
-        if cur < cap:
-            nxt = min(cap, cur * 2.0)
-    if nxt <= cur + 1e-6:
-        return cur, cur
-    _ACTIVE_PAGE_DELAY = nxt
-    return cur, nxt
-
-
-def page_sleep():
-    base = get_page_delay()
-    if base > 0:
-        time.sleep(base + random.uniform(0, 0.5))
-
-
-def fetch_page_resp(session, ctx, body, referer, page_doc_url=None, paging_action=None):
-    if ctx is None:
-        # 纯加速乐站点：没有瑞数页面脚本改写 XHR，按模板直接发请求
-        return direct_fetch(session, body, referer=(page_doc_url or referer),
-                            api_url=(paging_action or API_URL))
-    if paging_action:
-        if WRAPPED_XHR:
-            req, xid = get_token_async(ctx, body, page_doc_url, api_url=paging_action, api_match=paging_action)
-            return send_captured_wrapped(session, ctx, req, urllib.parse.urljoin(page_doc_url, req["url"]), xid)
-        req = get_token(ctx, body, page_doc_url, api_url=paging_action, api_match=paging_action)
-        return send_captured(session, req, urllib.parse.urljoin(page_doc_url, req["url"]))
-    if WRAPPED_XHR:
-        req, xid = get_token_async(ctx, body, referer)
-        return send_captured_wrapped(session, ctx, req, None, xid)
-    req = get_token(ctx, body, referer)
-    return send_captured(session, req)
-
-
-def fetch_page_with_retry(session, ctx, body, referer, page_doc_url=None, paging_action=None):
-    resp = fetch_page_resp(session, ctx, body, referer, page_doc_url, paging_action)
-    if is_waf_block(resp):
-        for wait_s in WAF_RETRY_WAITS:
-            old_d, new_d = bump_page_delay()
-            if new_d > old_d + 1e-6:
-                print(f"检测到 WAF 限流/拦截（HTTP {resp.status_code}），自动测试更大翻页间隔：{old_d:g} 秒 → {new_d:g} 秒")
-            else:
-                print(f"检测到 WAF 限流/拦截（HTTP {resp.status_code}），翻页间隔已是上限 {old_d:g} 秒")
-            print(f"等待 {wait_s} 秒后重试…")
-            time.sleep(wait_s)
-            try:
-                resp = fetch_page_resp(session, ctx, body, referer, page_doc_url, paging_action)
-            except Exception as exc:
-                print("WAF 重试请求失败：", exc)
-                break
-            if not is_waf_block(resp):
-                print(f"重试成功，后续翻页间隔使用 {get_page_delay():g} 秒")
-                break
-        if is_waf_block(resp):
-            print("重试多次后仍被 WAF 拦截，建议稍后再跑或把 PAGE_DELAY_MAX 调大")
-    return resp
-
-
-def write_result(all_rows, total_count, last_page):
-    """把当前已抓到的数据原子写入 result.json（先写 .tmp 再替换，停止时不会留下半个文件）。"""
-    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    actual_end = last_page if last_page >= START_PAGE else END_PAGE
-    result = {"totalCount": total_count, "startPage": START_PAGE, "endPage": actual_end,
-              "pageSize": PAGE_SIZE, "search": SEARCH, "rows": all_rows}
-    tmp = OUTPUT_FILE.with_name(OUTPUT_FILE.name + ".tmp")
-    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(OUTPUT_FILE)
-
-
-def main():
-    all_rows = []
-    seen_row_keys = set()
-    total_count = None
-    html_files = []
-    with prepare_round() as r:
-        ctx = r["ctx"]
-        page_ctx = None
-        session = r["session"]
-        referer = r["href"]
-        paging_fields = None
-        page_doc_url = API_URL
-        result_page_url = API_URL
-        try:
-            page = START_PAGE
-            last_page = START_PAGE - 1
-            while True:
-                if END_PAGE and page > END_PAGE:
-                    break
-                if MAX_PAGES and page - START_PAGE >= MAX_PAGES:
-                    print(f"达到安全上限 {MAX_PAGES} 页，停止翻页")
-                    break
-                start = (page - 1) * PAGE_SIZE
-                pg = PAGING or {}
-                via_form = bool(pg.get("viaForm") and pg.get("action"))
-                resp = None
-                if via_form and page == START_PAGE:
-                    # 2026-12-19：表单翻页（搜索提交出结果页、翻页走另一个 AJAX 接口）。
-                    # 第 1 页按浏览器提交 <form> 的样子做页面跳转 POST（要 HTML、不带 X-Requested-With），
-                    # 拿回带保护脚本的完整结果页；后面翻页 XHR 要从结果页的脚本环境里发。
-                    # 2026-12-20：点开的是翻页接口时，第 1 页提交的是 PAGING.pageAction（如 /Dxb/IndexQuery），
-                    # 字段用首页搜索表单的新鲜字段 + 导出结果页里推断出的搜索词（searchHint）。
-                    fresh = None
-                    pg = PAGING or {}
-                    target_url = API_URL
-                    page_action = pg.get("pageAction") or ""
-                    if page_action:
-                        target_url = page_action if str(page_action).startswith("http") else urllib.parse.urljoin(referer, page_action)
-                    api_path_name = urllib.parse.urlparse(target_url).path.rstrip("/")
-                    for fm in html_form_list((r.get("data2") or {}).get("html") or ""):
-                        f = fm.get("fields") or {}
-                        act = fm.get("action") or ""
-                        ap = (urllib.parse.urlparse(act).path if "://" in act else act.split("?")[0]).rstrip("/")
-                        if f and ap == api_path_name:
-                            fresh = f
-                            break
-                    base_tpl = dict(BODY_TEMPLATE or {})
-                    if page_action and (pg.get("pageFields") or []):
-                        base_tpl = {k: "" for k in (pg.get("pageFields") or [])}
-                    fields = merge_doc_form(fresh, base_tpl) if fresh is not None else base_tpl
-                    hint = str(pg.get("searchHint") or "")
-                    if hint:
-                        for fk in list(fields.keys()):
-                            low = str(fk).lower()
-                            if not str(fields.get(fk) or "").strip() and (
-                                    "search" in low or "keyword" in low or low in ("q", "key", "kw", "query", "searchstr")):
-                                fields[fk] = hint
-                    sync_ctx_cookies(ctx, session)
-                    print(f"\n=== 第 {page} 页，表单提交 {target_url} ===")
-                    _doc_hdrs = document_headers(referer)
-                    for _ek, _ev in (EXTRA_HEADERS or {}).items():
-                        _doc_hdrs[_ek] = _ev
-                    resp = http_post(session, target_url, data=urllib.parse.urlencode(fields).encode("utf-8"),
-                                     headers=_doc_hdrs, timeout=30)
-                    if not (resp.status_code == 200 and is_full_html(resp.text)
-                            and (ctx is None or "r='m'" in resp.text or 'r="m"' in resp.text)):
-                        print("返回的不是带保护脚本的完整页面，改用 iv8 XHR 提交")
-                        resp = None
-                    else:
-                        result_page_url = target_url
-                if resp is None:
-                    if via_form and paging_fields is not None and page > START_PAGE:
-                        body = build_paging_body(paging_fields, page, PAGE_SIZE)
-                        print(f"\n=== 第 {page} 页，翻页接口 {pg.get('action')} ===")
-                        try:
-                            resp = fetch_page_with_retry(session, ctx, body, page_doc_url, paging_action=pg.get("action"))
-                        except Exception as exc:
-                            print("拿签名后的请求失败：", exc)
-                            return 4
-                    else:
-                        body = build_body(page, PAGE_SIZE)
-                        print(f"\n=== 第 {page} 页，start={start} ===")
-                        try:
-                            resp = fetch_page_with_retry(session, ctx, body, referer)
-                        except Exception as exc:
-                            print("拿签名后的请求失败：", exc)
-                            return 4
-                if resp is not None and _needs_captcha(resp) and CAPTCHA:
-                    print("接口要求验证码，尝试自动识别…")
-                    if solve_captcha(session, ctx=ctx, referer=referer):
-                        try:
-                            if via_form and paging_fields is not None and page > START_PAGE:
-                                resp = fetch_page_with_retry(session, ctx, body, page_doc_url, paging_action=pg.get("action"))
-                            elif not via_form or page > START_PAGE:
-                                resp = fetch_page_with_retry(session, ctx, body, referer)
-                        except Exception as exc:
-                            print("验证码通过后重发失败：", exc)
-                print("接口状态码：", resp.status_code)
-                if resp.status_code != 200:
-                    print(resp.text[:300])
-                    return 4
-                ctype = (resp.headers.get("content-type") or "").lower()
-                text_body = resp.text
-                looks_json = ("json" in ctype) or (text_body.lstrip()[:1] in ("{", "["))
-                if not looks_json:
-                    # 响应是 HTML / 文本：原样存成 .html / .txt，不冒充 .json
-                    head = text_body.lstrip()[:200].lower()
-                    if "html" in ctype or head.startswith("<!doctype") or head.startswith("<html"):
-                        ext = "html"
-                    elif "text/plain" in ctype or ctype.startswith("text/"):
-                        ext = "txt"
-                    else:
-                        ext = "html" if head.startswith("<") else "txt"
-                    out_page = OUTPUT_DIR / f"page-{page}.{ext}"
-                    out_page.parent.mkdir(parents=True, exist_ok=True)
-                    out_page.write_text(text_body, encoding=resp.encoding or "utf-8", errors="replace")
-                    print(f"响应不是 JSON（Content-Type: {ctype or '无'}）→ 存成 {out_page.name}")
-                    if "$_ts" in text_body or "r='m'" in text_body or 'r="m"' in text_body:
-                        print("注意：这页里有瑞数挑战标记（$_ts / r='m'），可能是挑战页，不是业务数据")
-                    html_files.append(out_page)
-                    if via_form and page == START_PAGE and ext == "html" and is_full_html(text_body) and (ctx is None or "r='m'" in text_body or 'r="m"' in text_body):
-                        # 完整结果页：载入新的 iv8 上下文（页面里的保护脚本给后面的翻页 XHR 签名），翻页表单字段也从这页取
-                        paging_fields = find_paging_fields(text_body, pg.get("action"), (pg.get("page") or [None])[0])
-                        page_doc_url = result_page_url if str(result_page_url).startswith("http") else urllib.parse.urljoin(referer, result_page_url)
-                        if ctx is not None:
-                            try:
-                                page_ctx = open_html_context(session, text_body, page_doc_url)
-                                ctx = page_ctx
-                                print("已把结果页载入新的 iv8 上下文，后续翻页从这里发")
-                            except Exception as exc:
-                                print("载入结果页脚本上下文失败：", exc)
-                    # 服务端渲染的 HTML 列表页：按导出第 1 页识别出的 HTML_SPEC 解析记录，写入 result.json
-                    html_rows = []
-                    if HTML_SPEC and ext == "html":
-                        try:
-                            html_rows = extract_html_rows(text_body, HTML_SPEC, API_URL or referer)
-                        except Exception as exc:
-                            print("HTML 列表解析失败：", exc)
-                    if html_rows:
-                        total_raw = None
-                        try:
-                            total_raw = html_total_count(text_body)
-                        except Exception:
-                            total_raw = None
-                        total_pages = 0
-                        if total_raw is not None:
-                            total_count = total_raw
-                            if PAGE_SIZE:
-                                try:
-                                    total_pages = (int(total_raw) + int(PAGE_SIZE) - 1) // int(PAGE_SIZE)
-                                except Exception:
-                                    total_pages = 0
-                        if page == START_PAGE:
-                            print("totalCount：", total_count if total_count is not None else "未知")
-                            if total_pages:
-                                print("最大页数：", total_pages)
-                                if END_PAGE and int(END_PAGE) > total_pages:
-                                    print(f"提醒：结束页 {END_PAGE} 超过最大页数 {total_pages}，实际最多抓到第 {total_pages} 页")
-                        new_rows = []
-                        for _row in html_rows:
-                            _key = (str(_row.get("url") or ""), str(_row.get("title") or ""))
-                            if _key in seen_row_keys:
-                                continue
-                            seen_row_keys.add(_key)
-                            new_rows.append(_row)
-                        if len(new_rows) != len(html_rows):
-                            print(f"本页条数：{len(new_rows)}（解析到 {len(html_rows)} 条，去掉与前面页重复的 {len(html_rows) - len(new_rows)} 条）")
-                        else:
-                            print("本页条数：", len(new_rows))
-                        if not new_rows:
-                            print("本页没有新数据，停止翻页")
-                            break
-                        all_rows.extend(new_rows)
-                        last_page = page
-                        write_result(all_rows, total_count, last_page)
-                        print(f"已保存第 {last_page} 页进度：累计 {len(all_rows)} 条 -> {OUTPUT_FILE}")
-                        if total_pages > 0 and page >= total_pages:
-                            print(f"已到最大页数 {total_pages}（totalCount={total_raw}，每页 {PAGE_SIZE} 条），停止翻页")
-                            break
-                        if END_PAGE and page >= END_PAGE:
-                            break
-                        page += 1
-                        page_sleep()
-                        continue
-                    last_page = page
-                    if END_PAGE and page >= END_PAGE:
-                        break
-                    page += 1
-                    page_sleep()
-                    continue
-                try:
-                    payload = resp.json()
-                except Exception:
-                    print("返回不是 JSON：", resp.text[:200])
-                    return 4
-                rows = pick_rows(payload)
-                total_raw = pick_total_found(payload)
-                total_count = total_raw if total_raw is not None else len(rows)
-                total_pages = 0
-                if total_raw and PAGE_SIZE:
-                    try:
-                        total_pages = (int(total_raw) + int(PAGE_SIZE) - 1) // int(PAGE_SIZE)
-                    except Exception:
-                        total_pages = 0
-                print("totalCount：", total_count)
-                if total_pages and page == START_PAGE:
-                    print("最大页数：", total_pages)
-                    if END_PAGE and int(END_PAGE) > total_pages:
-                        print(f"提醒：结束页 {END_PAGE} 超过最大页数 {total_pages}，实际最多抓到第 {total_pages} 页")
-                print("本页条数：", len(rows))
-                all_rows.extend(rows)
-                if not rows:
-                    print("本页没有数据，停止翻页")
-                    break
-                last_page = page
-                # 每抓到一页就保存当前进度：中途点「停止采集」（任务被直接结束）时，已完成页仍在 result.json 里
-                write_result(all_rows, total_count, last_page)
-                print(f"已保存第 {last_page} 页进度：累计 {len(all_rows)} 条 -> {OUTPUT_FILE}")
-                if total_pages > 0 and page >= total_pages:
-                    print(f"已到最大页数 {total_pages}（totalCount={total_raw}，每页 {PAGE_SIZE} 条），停止翻页")
-                    break
-                if END_PAGE and page >= END_PAGE:
-                    break
-                page += 1
-                page_sleep()
-        finally:
-            # iv8 的 JSContext 只能按创建逆序 close：先关结果页的上下文，再让 prepare_round 关掉站点根页面的上下文
-            if page_ctx is not None:
-                try:
-                    page_ctx.close()
-                except Exception:
-                    pass
-    if html_files and not all_rows:
-        print("\n=== 汇总 ===")
-        print("响应不是 JSON，没有写 result.json")
-        print("保存的 HTML/文本页：")
-        for p in html_files:
-            print("   ", p)
-        return 0
-    if html_files:
-        print("\n原始 HTML/文本页已单独保存：")
-        for p in html_files:
-            print("   ", p)
-    write_result(all_rows, total_count, last_page)
-    print("\n=== 汇总 ===")
-    print("totalCount：", total_count)
-    print("已抓取条数：", len(all_rows))
-    print("保存到：", OUTPUT_FILE)
-    return 0 if all_rows else 5
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-''')
-
-RUN_CMD_T = r'''@echo off
-chcp 65001 >nul
-cd /d "%~dp0"
-"C:\Users\Administrator\.conda\envs\py313\python.exe" -X utf8 翻页获取数据.py
-echo.
-pause
-'''
-
-
+# ───────────────────────── 模板（在 templates.py） ─────────────────────────
+from templates import COMMON_T, COLLECT_T, RUN_CMD_T
 def q(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
@@ -3615,6 +1544,10 @@ def preflight_lines(info: dict) -> list[str]:
         elif paging.get("zeroBased"):
             desc += "（页码从 0 开始）"
         out.append(desc + "。")
+    elif paging.get("cursor"):
+        def _path_txt2(p):
+            return ".".join(str(x) for x in p) if isinstance(p, (list, tuple)) else str(p)
+        out.append(f"预判：识别到游标翻页（请求字段 {_path_txt2(paging.get('cursor'))}），采集时把响应里的下一页游标填回该字段。")
     else:
         out.append("预判：没识别出分页字段（PAGING.page 为空），可能只能抓到第 1 页，需要手改 BODY_TEMPLATE/PAGING。")
     if info.get("apiFrom") == "observed_get":
@@ -3661,9 +1594,14 @@ def _template_page_size(info: dict) -> int:
     def dig(obj, keys):
         cur = obj
         for k in keys or []:
-            if not isinstance(cur, dict) or k not in cur:
+            if isinstance(cur, dict):
+                if k not in cur:
+                    return None
+                cur = cur[k]
+            elif isinstance(cur, list) and isinstance(k, int) and 0 <= k < len(cur):
+                cur = cur[k]
+            else:
                 return None
-            cur = cur[k]
         return cur
 
     def _num(x):
@@ -3690,17 +1628,83 @@ def _template_page_size(info: dict) -> int:
     return 0
 
 
-def set_project_end_page(project_dir: Path, end_page: int) -> None:
-    """改写生成项目里的 END_PAGE（GUI 自检出最大页数后把结束页默认填成最大页数）。"""
-    p = Path(project_dir) / "运行代码" / "翻页获取数据.py"
-    if not p.is_file():
-        return
-    t = p.read_text(encoding="utf-8")
-    t2 = re.sub(r"(?m)^END_PAGE = .*$",
-                f"END_PAGE = {int(end_page)}  # 0 = 自动抓完全部页；默认填最大页数，可手改",
-                t, count=1)
-    if t2 != t:
-        p.write_text(t2, encoding="utf-8")
+def _write_text_atomic(path: Path, text: str) -> None:
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    _write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+
+
+def _update_project_config(project_dir: Path, updates: dict) -> bool:
+    cfg_path = Path(project_dir) / "运行代码" / "config.json"
+    if not cfg_path.is_file():
+        return True
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            return False
+        cfg.update(updates)
+        _write_json_atomic(cfg_path, cfg)
+        return True
+    except Exception:
+        try:
+            tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def set_project_end_page(project_dir: Path, end_page: int) -> bool:
+    """同步结束页到脚本默认值和 config.json；写失败返回 False（不吞异常、不假装成功）。"""
+    return set_project_pages(project_dir, None, end_page)
+
+
+def set_project_pages(project_dir: Path, start_page: int | None, end_page: int) -> bool:
+    """同步起始页/结束页到 翻页获取数据.py 与 config.json；任一写入失败返回 False。"""
+    code_dir = Path(project_dir) / "运行代码"
+    p = code_dir / "翻页获取数据.py"
+    old_script_text = None
+    try:
+        if p.is_file():
+            old_script_text = t = p.read_text(encoding="utf-8")
+            t2 = t
+            if start_page is not None:
+                t2 = re.sub(r"(?m)^START_PAGE = .*$", f"START_PAGE = {int(start_page)}", t2, count=1)
+            t2 = re.sub(r"(?m)^END_PAGE = .*$",
+                        f"END_PAGE = {int(end_page)}  # 0 = 自动抓完全部页；默认填最大页数，可手改",
+                        t2, count=1)
+            if t2 != t:
+                _write_text_atomic(p, t2)
+    except Exception:
+        try:
+            tmp = p.with_name(p.name + ".tmp")
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        if old_script_text is not None:
+            try:
+                p.write_text(old_script_text, encoding="utf-8")
+            except Exception:
+                pass
+        return False
+    updates = {"endPage": int(end_page)}
+    if start_page is not None:
+        updates["startPage"] = int(start_page)
+    ok_cfg = _update_project_config(project_dir, updates)
+    if not ok_cfg and old_script_text is not None:
+        # config 写入失败时回滚脚本，避免脚本与 config.json 各说各话
+        try:
+            p.write_text(old_script_text, encoding="utf-8")
+        except Exception:
+            pass
+    return ok_cfg
 
 
 def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_size=None, info=None) -> dict:
@@ -3745,6 +1749,56 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
     ).replace("START_PAGE = 1", f"START_PAGE = {start_page}").replace("END_PAGE = 0", f"END_PAGE = {end_page}"),
         encoding="utf-8")
     (code_dir / "一键运行.cmd").write_text(RUN_CMD_T, encoding="utf-8")
+
+    # 2026-12-20：结构化配置 config.json（运行代码/common.py 与 翻页获取数据.py 启动时读取覆盖代码默认值）
+    sign_cfg = {
+        "algo": "", "js": "", "secret": "", "header": "sign",
+        "timeHeader": "timestamp", "pathHeader": "", "extraHeaders": {},
+    }
+    config = {
+        "startPage": int(start_page), "endPage": int(end_page), "pageSize": int(page_size),
+        "maxPages": 200, "resume": True,
+        "pageDelay": 0.5, "pageDelayMax": 5.0,
+        "wafRetryWaits": [8, 16, 30], "pageDelaySteps": [0.5, 1.0, 2.0, 4.0, 5.0],
+        "search": "", "defaults": defaults,
+        "bodyKind": info.get("bodyKind") or "json",
+        "bodyTemplate": info.get("bodyTemplate") or {},
+        "jsonFields": info.get("jsonFields") or [],
+        "paging": info.get("paging") or {},
+        "captcha": info.get("captcha") or {},
+        "htmlSpec": info.get("htmlSpec") or {},
+        "totalPath": "", "totalPagesPath": "", "pageField": "", "pageZeroBased": None,
+        "outputFormats": ["json", "jsonl", "csv", "sqlite"],
+        "dedupeKey": "", "cleanHtml": True,
+        "requestTimeout": 30, "proxy": "",
+        "extraHeaders": dict(info.get("extraHeaders") or {}),
+        "extraCookies": dict(info.get("extraCookies") or {}),
+        "sign": sign_cfg,
+    }
+    cfg_path = code_dir / "config.json"
+    existing_cfg = {}
+    if cfg_path.is_file():
+        try:
+            existing_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(existing_cfg, dict):
+                raise ValueError("根不是对象")
+        except Exception as exc:
+            raise RuntimeError(f"已有 config.json 无法解析，请先修复或删除后再生成：{exc}") from exc
+        # 重新生成：结构模板/分页按新导出更新；用户运行参数尽量保留（界面可通过结束页同步再改）
+        for _pk in ("startPage", "endPage", "maxPages", "resume", "pageDelay", "pageDelayMax",
+                    "wafRetryWaits", "pageDelaySteps", "search", "totalPath", "totalPagesPath",
+                    "pageField", "pageZeroBased", "outputFormats", "dedupeKey", "cleanHtml",
+                    "requestTimeout", "proxy", "extraHeaders", "extraCookies", "sign", "bodyKind"):
+            if _pk in existing_cfg:
+                config[_pk] = existing_cfg[_pk]
+        if info.get("extraHeaders"):
+            config["extraHeaders"] = dict(info.get("extraHeaders") or {})
+        if info.get("extraCookies"):
+            config["extraCookies"] = dict(info.get("extraCookies") or {})
+    try:
+        _write_text_atomic(cfg_path, json.dumps(config, ensure_ascii=False, indent=2, default=str))
+    except Exception as exc:
+        raise RuntimeError(f"写 config.json 失败：{exc}") from exc
 
     # 源码文件：把导出件里两段 HTML 和脚本复制过去（给人看）
     for name in info["files"]:
@@ -3793,12 +1847,14 @@ def _selftest_failure_is_final(st: dict) -> bool:
     return False
 
 
+
 def selftest(project_dir: Path, on_output=None) -> dict:
-    """生成后自检：把生成的采集器只跑第 1 页（不依赖界面）。返回 {ok, how, detail, log}
-    on_output：可选回调，自检运行时把输出实时传出去（界面日志用）。"""
+    """生成后自检：把生成的采集器在独立临时输出目录里跑第 1 页（viaForm 跑 2 页）。
+    绝不在正式「响应数据」目录里读写/删除任何文件；成功、失败、取消、重试都不污染正式结果。"""
     import contextlib
     import importlib.util
     import io
+    import tempfile
     code_dir = Path(project_dir) / "运行代码"
     script = code_dir / "翻页获取数据.py"
     if not script.is_file():
@@ -3806,115 +1862,138 @@ def selftest(project_dir: Path, on_output=None) -> dict:
     buf = io.StringIO()
     writer = _TeeWriter(buf, on_output)
     old_path = list(sys.path)
-    sys.path.insert(0, str(code_dir))
-    sys.modules.pop("common", None)
+    tmp_root = Path(tempfile.mkdtemp(prefix="collector-selftest-out-"))
+    selftest_out = tmp_root / "响应数据"
+    selftest_out.mkdir(parents=True, exist_ok=True)
     mod = None
     try:
-        spec = importlib.util.spec_from_file_location("_selftest_collector", str(script))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        # 2026-12-19：表单翻页（viaForm）自检跑两页（第 1 页搜索 + 第 2 页翻页），其余仍只跑第 1 页
-        pg = getattr(mod, "PAGING", None) or {}
-        two_pages = bool(pg.get("viaForm") and pg.get("action"))
-        mod.END_PAGE = mod.START_PAGE + (1 if two_pages else 0)
-        # 清掉上一次自检留下的 page-* / result.json，免得旧文件让这次自检误判通过
+        sys.path.insert(0, str(code_dir))
+        sys.modules.pop("common", None)
         try:
-            _out0 = Path(getattr(mod, "OUTPUT_DIR", code_dir.parent / "响应数据"))
-            if _out0.is_dir():
-                for _old in list(_out0.glob("page-*")) + [_out0 / "result.json"]:
-                    if _old.is_file():
-                        _old.unlink()
+            spec = importlib.util.spec_from_file_location("_selftest_collector", str(script))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            pg = getattr(mod, "PAGING", None) or {}
+            two_pages = bool(pg.get("viaForm") and pg.get("action"))
+            mod.OUTPUT_DIR = selftest_out
+            mod.OUTPUT_FILE = selftest_out / "result.json"
+            mod.OUTPUT_JSONL = selftest_out / "result.jsonl"
+            if hasattr(mod, "CSV_FILE"):
+                mod.CSV_FILE = selftest_out / "result.csv"
+            if hasattr(mod, "SQLITE_FILE"):
+                mod.SQLITE_FILE = selftest_out / "result.db"
+            mod.RESUME = False
+            mod.END_PAGE = mod.START_PAGE + (1 if two_pages else 0)
+            with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
+                rc = mod.main()
         except Exception:
-            pass
-        with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
-            rc = mod.main()
-    except Exception:
-        return {"ok": False, "how": "fail", "detail": traceback.format_exc(limit=3), "log": buf.getvalue()}
+            return {"ok": False, "how": "fail", "detail": traceback.format_exc(limit=3), "log": buf.getvalue()}
+        log = buf.getvalue()
+        out_dir = selftest_out
+        if rc == 0:
+            jf = getattr(mod, "OUTPUT_FILE", out_dir / "result.json")
+            try:
+                if jf.exists():
+                    data = json.loads(jf.read_text(encoding="utf-8"))
+                    rows = data.get("rows") or []
+                    if rows:
+                        if two_pages:
+                            actual_end = int(data.get("endPage") or 0)
+                            expected_end = int(mod.START_PAGE) + 1
+                            if actual_end < expected_end:
+                                tail = [ln for ln in log.strip().splitlines() if ln.strip()][-4:]
+                                return {"ok": False, "how": "fail",
+                                        "detail": f"表单翻页自检没跑完两页（endPage={actual_end}，期望至少 {expected_end}）：" + "；".join(tail),
+                                        "log": log}
+                            p1 = out_dir / f"page-{mod.START_PAGE}.html"
+                            p2 = out_dir / f"page-{mod.START_PAGE + 1}.html"
+                            if p1.exists() and p2.exists():
+                                try:
+                                    same = p1.read_text(encoding="utf-8", errors="replace").strip() == p2.read_text(encoding="utf-8", errors="replace").strip()
+                                except Exception:
+                                    same = False
+                                if same:
+                                    return {"ok": False, "how": "fail", "detail": "第 2 页和第 1 页内容一样（翻页没生效）", "log": log}
+                        res = {"ok": True, "how": "json", "detail": f"{len(rows)} 条", "log": log}
+                        mpg = re.search(r"最大页数：\s*(\d+)", log)
+                        if mpg:
+                            res["maxPages"] = int(mpg.group(1))
+                        return res
+            except Exception:
+                pass
+            good = []
+            probes = []
+            try:
+                def _collect(v, depth=0):
+                    if depth > 4:
+                        return
+                    if isinstance(v, dict):
+                        for x in v.values():
+                            _collect(x, depth + 1)
+                    elif isinstance(v, list):
+                        for x in v[:10]:
+                            _collect(x, depth + 1)
+                    elif isinstance(v, str):
+                        sv = v.strip()
+                        if 1 < len(sv) <= 120 and sv[:1] not in "{[\"":
+                            probes.append(sv)
+
+                _collect(getattr(mod, "BODY_TEMPLATE", None))
+            except Exception:
+                probes = []
+            for p in sorted(out_dir.glob("page-*")):
+                if p.suffix.lower() not in (".html", ".txt"):
+                    continue
+                try:
+                    t = p.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    continue
+                if "$_ts" in t or "r='m'" in t or 'r="m"' in t:
+                    continue
+                if len(t) <= 200:
+                    continue
+                if probes and not any(x in t for x in probes) and len(t) < 50000:
+                    if not (two_pages and p.name == f"page-{mod.START_PAGE + 1}.html"):
+                        continue
+                good.append(p.name)
+            if good:
+                if two_pages:
+                    p1 = out_dir / f"page-{mod.START_PAGE}.html"
+                    p2 = out_dir / f"page-{mod.START_PAGE + 1}.html"
+                    if p1.name not in good or p2.name not in good:
+                        tail = [ln for ln in log.strip().splitlines() if ln.strip()][-4:]
+                        return {"ok": False, "how": "fail", "detail": "表单翻页自检没拿到两页：" + "；".join(tail), "log": log}
+                    try:
+                        same = p1.read_text(encoding="utf-8", errors="replace").strip() == p2.read_text(encoding="utf-8", errors="replace").strip()
+                    except Exception:
+                        same = False
+                    if same:
+                        return {"ok": False, "how": "fail", "detail": "第 2 页和第 1 页内容一样（翻页没生效）", "log": log}
+                return {"ok": True, "how": "html", "detail": "、".join(good), "log": log}
+        tail = [ln for ln in log.strip().splitlines() if ln.strip()][-3:]
+        detail = "；".join(tail) or f"退出码 {rc}"
+        if any(k in log for k in ("验证码", "请刷新后重试", '"status":40001', '"status":10001', "验证码已失效")):
+            detail += "（接口返回业务校验错误，可能需要图形验证码或有效会话，不是生成器参数问题）"
+        return {"ok": False, "how": "fail", "detail": detail, "log": log}
     finally:
         sys.path[:] = old_path
-    log = buf.getvalue()
-    out_dir = Path(getattr(mod, "OUTPUT_DIR", code_dir.parent / "响应数据"))
-    if rc == 0:
-        jf = getattr(mod, "OUTPUT_FILE", out_dir / "result.json")
         try:
-            if jf.exists():
-                data = json.loads(jf.read_text(encoding="utf-8"))
-                rows = data.get("rows") or []
-                if rows:
-                    res = {"ok": True, "how": "json", "detail": f"{len(rows)} 条", "log": log}
-                    mpg = re.search(r"最大页数：\s*(\d+)", log)
-                    if mpg:
-                        res["maxPages"] = int(mpg.group(1))
-                    return res
+            sys.modules.pop("common", None)
         except Exception:
             pass
-        good = []
-        probes = []
         try:
-            def _collect(v, depth=0):
-                if depth > 4:
-                    return
-                if isinstance(v, dict):
-                    for x in v.values():
-                        _collect(x, depth + 1)
-                elif isinstance(v, list):
-                    for x in v[:10]:
-                        _collect(x, depth + 1)
-                elif isinstance(v, str):
-                    sv = v.strip()
-                    if 1 < len(sv) <= 120 and sv[:1] not in "{[\"":
-                        probes.append(sv)
-
-            _collect(getattr(mod, "BODY_TEMPLATE", None))
+            shutil.rmtree(tmp_root, ignore_errors=True)
         except Exception:
-            probes = []
-        for p in sorted(out_dir.glob("page-*")):
-            try:
-                t = p.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                continue
-            if "$_ts" in t or "r='m'" in t or 'r="m"' in t:
-                continue
-            if len(t) <= 200:
-                continue
-            # 正文里有模板里的关键词（搜索词等），或页面够大 → 认为拿到了真内容；
-            # 表单翻页的第 2 页是 AJAX 返回的结果片段（常常比较小），不按关键词过滤
-            if probes and not any(x in t for x in probes) and len(t) < 50000:
-                if not (two_pages and p.name == f"page-{mod.START_PAGE + 1}.html"):
-                    continue
-            good.append(p.name)
-        if good:
-            if two_pages:
-                p1 = out_dir / f"page-{mod.START_PAGE}.html"
-                p2 = out_dir / f"page-{mod.START_PAGE + 1}.html"
-                if p1.name not in good or p2.name not in good:
-                    tail = [ln for ln in log.strip().splitlines() if ln.strip()][-4:]
-                    return {"ok": False, "how": "fail", "detail": "表单翻页自检没拿到两页：" + "；".join(tail), "log": log}
-                try:
-                    same = p1.read_text(encoding="utf-8", errors="replace").strip() == p2.read_text(encoding="utf-8", errors="replace").strip()
-                except Exception:
-                    same = False
-                if same:
-                    return {"ok": False, "how": "fail", "detail": "第 2 页和第 1 页内容一样（翻页没生效）", "log": log}
-            return {"ok": True, "how": "html", "detail": "、".join(good), "log": log}
-    tail = [ln for ln in log.strip().splitlines() if ln.strip()][-3:]
-    detail = "；".join(tail) or f"退出码 {rc}"
-    # 2026-12-19：接口返回业务校验错误（验证码失效/需要刷新等）时写明，免得误以为是生成器参数问题
-    if any(k in log for k in ("验证码", "请刷新后重试", '"status":40001', '"status":10001', "验证码已失效")):
-        detail += "（接口返回业务校验错误，可能需要图形验证码或有效会话，不是生成器参数问题）"
-    return {"ok": False, "how": "fail", "detail": detail, "log": log}
+            pass
 
 
 def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None) -> dict:
-    """自检；第 1 页失败时按情况处理：
-    - 确定性失败（HTTP 400/404 等业务错误、页面找不到 r='m' 挑战脚本）或表单翻页（viaForm，BODY_KIND
-      换 json/form/multipart 没意义）→ 直接返回，不白白重试；
-    - 其它失败先原样重试一次；GET 接口不切换 BODY_KIND；
-    - 其余再把 BODY_KIND 在 json / form / multipart 之间换着试一遍，成功就保留改动。
-    on_output：实时输出回调；cancel_event：取消事件（界面点「取消自检」）。"""
+    """自检；第 1 页失败时按情况尝试 BODY_KIND 变体。
+    变体试验先快照 collect/common/config 三个文件；失败、取消、异常都恢复原样，只有确认成功才保留改动。"""
     code_dir = Path(project_dir) / "运行代码"
     collect = code_dir / "翻页获取数据.py"
     common = code_dir / "common.py"
+    cfg_path = code_dir / "config.json"
 
     def is_cancelled() -> bool:
         return bool(cancel_event is not None and cancel_event.is_set())
@@ -3925,11 +2004,30 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None)
         return res
 
     def run_once() -> dict:
+        fn = selftest
         try:
-            return selftest(project_dir, on_output=on_output)
-        except TypeError:
-            # 兼容只接收 project_dir 的测试替身
-            return selftest(project_dir)
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            accepts = ("on_output" in params) or any(p.kind == p.VAR_KEYWORD for p in params.values())
+        except Exception:
+            accepts = True
+        return fn(project_dir, on_output=on_output) if accepts else fn(project_dir)
+
+    snapshots = {}
+    for fp in (collect, common, cfg_path):
+        if fp.is_file():
+            try:
+                snapshots[fp] = fp.read_bytes()
+            except Exception:
+                pass
+
+    def restore_snapshots() -> None:
+        for fp, data in snapshots.items():
+            try:
+                if fp.read_bytes() != data:
+                    fp.write_bytes(data)
+            except Exception:
+                pass
 
     if is_cancelled():
         return cancelled_result()
@@ -3945,7 +2043,16 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None)
         collect_text = collect.read_text(encoding="utf-8")
     except Exception:
         collect_text = ""
-    if re.search(r"""['"]viaForm['"]\s*:\s*True""", collect_text):
+    via_form = bool(re.search(r"""['"]viaForm['"]\s*:\s*True""", collect_text))
+    if not via_form and cfg_path.is_file():
+        try:
+            _cfg0 = json.loads(cfg_path.read_text(encoding="utf-8"))
+            _pg0 = _cfg0.get("paging") if isinstance(_cfg0, dict) else None
+            if isinstance(_pg0, dict) and _pg0.get("viaForm") and _pg0.get("action"):
+                via_form = True
+        except Exception:
+            pass
+    if via_form:
         first["tried"] = []
         return first
     # 偶发失败（挑战轮抖动/限速）先原样再试一次
@@ -3960,12 +2067,21 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None)
     if _selftest_failure_is_final(first):
         first["tried"] = []
         return first
+    current = ""
     try:
-        m = re.search(r'(?m)^BODY_KIND = "([^"]+)"', collect.read_text(encoding="utf-8"))
-        current = m.group(1) if m else "json"
+        if cfg_path.is_file():
+            _cfg_cur = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(_cfg_cur, dict) and _cfg_cur.get("bodyKind") in ("json", "form", "multipart"):
+                current = str(_cfg_cur["bodyKind"])
     except Exception:
-        return first
-    # 2026-12-19：GET 接口的参数在地址里，BODY_KIND 换 json/form/multipart 没意义（接口业务报错时别白试三个来回）
+        current = ""
+    if not current:
+        try:
+            m = re.search(r'(?m)^BODY_KIND = "([^"]+)"', collect.read_text(encoding="utf-8"))
+            current = m.group(1) if m else "json"
+        except Exception:
+            return first
+    # GET 接口的参数在地址里，换 BODY_KIND 没意义
     try:
         mm = re.search(r'(?m)^HTTP_METHOD = "([^"]+)"', common.read_text(encoding="utf-8"))
         if mm and mm.group(1).upper() == "GET":
@@ -3980,22 +2096,26 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None)
                 continue
             t = fp.read_text(encoding="utf-8")
             fp.write_text(re.sub(r'(?m)^BODY_KIND = .*$', f'BODY_KIND = "{kind}"', t, count=1), encoding="utf-8")
+        if cfg_path.is_file():
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(cfg, dict):
+                raise ValueError("config.json 根不是对象")
+            cfg["bodyKind"] = kind
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     tried = []
     for kind in ("json", "form", "multipart"):
         if kind == current:
             continue
         if is_cancelled():
-            try:
-                set_kind(current)
-            except Exception:
-                pass
+            restore_snapshots()
             return cancelled_result(first)
         try:
             set_kind(kind)
             res = run_once()
             tried.append({"kind": kind, "ok": bool(res.get("ok")), "detail": res.get("detail", "")})
             if res.get("ok"):
+                # 确认 config.json 和脚本都已是 kind；成功则保留
                 res["changed"] = kind
                 res["tried"] = tried
                 return res
@@ -4003,12 +2123,234 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None)
                 break
         except Exception:
             continue
-    try:
-        set_kind(current)
-    except Exception:
-        pass
+    restore_snapshots()
     first["tried"] = tried
     return first
+
+def selftest_failure_tip(st: dict) -> str:
+    """自检失败后给可操作的下一步提示（界面最后一行）。"""
+    text = "\n".join(str(st.get(k) or "") for k in ("detail", "log"))
+    low = text.lower()
+    if any(k in text for k in ("401", "sso.", "登录状态", "未登录", "Unauthorized")) or "authorization" in low:
+        return ("自检失败：接口需要登录态（401/跳登录）。请确认导出时已登录并让插件导出请求头值（round.secret.json 的 "
+                "clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS（如 \"Authorization\": \"Bearer ...\"）后重试。")
+    if "验证码" in text:
+        return "自检失败：接口要求图形验证码或业务校验。看日志里的验证码提示，可稍后重试或手改 CAPTCHA 配置。"
+    if any(k in text for k in ("403", "429", "创宇盾", "WAF", "限流", "Too Many Requests", "访问被拦截")):
+        return "自检失败：被 WAF/限流拦截（403/429）。稍等一会儿再生成，或把翻页获取数据.py 里的 PAGE_DELAY / PAGE_DELAY_MAX 调大后重试。"
+    if "页面上没有找到" in text and ("r='m'" in text or 'r="m"' in text or "外链脚本" in text):
+        return ("自检失败：挑战页/页面没找到 r='m' 保护脚本。看日志里的 HTTP 状态：400/空页面常见于被限流、CHALLENGE_URL/PAGE_URL 不对；"
+                "稍后重试或检查 common.py 的 CHALLENGE_URL / PAGE_URL。")
+    if "带 P 请求仍返回" in text or "返回的不是带保护脚本的完整页面" in text:
+        return "自检失败：挑战/加载页面没返回 200 完整页面。检查 common.py 的 CHALLENGE_URL / PAGE_URL，或稍后重试。"
+    if "接口状态码： 400" in text or "接口状态码：400" in text:
+        return "自检失败：接口返回 HTTP 400（参数/表单字段或 token 可能过期，也可能站点限流）。看日志里的接口返回；可重新导出最新一轮再生成。"
+    if "拿签名后的请求失败" in text or "没有捕获到接口 XHR" in text:
+        return "自检失败：页面脚本没改写/没捕获到目标 XHR。确认 common.py 的 API_URL/API_MATCH 与页面请求一致，或重新导出并点开要采集的接口。"
+    if "超时" in text or "Timeout" in text or "SSLError" in text or "ConnectionError" in text:
+        return "自检失败：网络连接超时/SSLError。检查网络或代理后重试。"
+    return "自检失败：看操作日志最后几行；按提示检查 common.py 的 CHALLENGE_URL / API_URL / EXTRA_HEADERS，或重新导出后再生成。"
+
+
+_REAL_ANALYZE_ROUND = analyze_round
+_REAL_GENERATE = generate
+_REAL_SELFTEST_WITH_VARIANTS = selftest_with_variants
+
+
+
+def _kill_proc(proc) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+        else:
+            try:
+                proc.wait(timeout=0)
+            except Exception:
+                pass
+    except Exception:
+        try:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
+class _LogTailReader:
+    """按位置增量读取子进程日志文件；增量 UTF-8 解码，跨分块的中文字符不会变乱码。"""
+
+    def __init__(self, path: Path, on_output=None):
+        self.path = Path(path)
+        self.on_output = on_output
+        self.pos = 0
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.finalized = False
+
+    def _emit(self, text: str) -> None:
+        if text and self.on_output:
+            try:
+                self.on_output(text)
+            except Exception:
+                pass
+
+    def drain(self, final: bool = False) -> None:
+        try:
+            if self.path.is_file():
+                with open(self.path, "rb") as fh:
+                    fh.seek(self.pos)
+                    data = fh.read()
+                if data:
+                    self.pos += len(data)
+                    self._emit(self.decoder.decode(data, final=False))
+            if final and not self.finalized:
+                self.finalized = True
+                self._emit(self.decoder.decode(b"", final=True))
+        except Exception:
+            pass
+
+
+def _run_prepare_subprocess(round_dir: Path, out_dir: Path, start_page: int, end_page: int,
+                            on_output=None, cancel_event=None, timeout=120, on_proc=None) -> dict:
+    """分析导出目录 + 生成采集项目放到子进程（--prepare）里跑；日志增量流转给界面。
+    on_proc(proc)：启动后通知调用方活动进程句柄（窗口关闭/取消时可同步终止）；结束时回调 None。"""
+    td = Path(tempfile.mkdtemp(prefix="collector-prepare-"))
+    result_f = td / "result.json"
+    log_f = td / "prepare.log"
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable]
+    else:
+        cmd = [sys.executable, "-X", "utf8", str(Path(__file__).resolve())]
+    cmd += ["--prepare", str(round_dir), str(out_dir), str(int(start_page)), str(int(end_page)),
+            str(result_f), str(log_f)]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = None
+
+    def _report(p):
+        if on_proc is not None:
+            try:
+                on_proc(p)
+            except Exception:
+                pass
+
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+        _report(proc)
+        reader = _LogTailReader(log_f, on_output)
+        t0 = time.monotonic()
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _kill_proc(proc)
+                reader.drain(final=True)
+                return {"ok": False, "error": "已取消生成", "tb": "", "cancelled": True}
+            if timeout and time.monotonic() - t0 > timeout:
+                _kill_proc(proc)
+                reader.drain(final=True)
+                return {"ok": False, "error": f"分析/生成超过 {int(timeout)} 秒，已终止", "tb": ""}
+            reader.drain()
+            rc = proc.poll()
+            if rc is not None:
+                reader.drain(final=True)
+                break
+            time.sleep(0.06)
+        payload = None
+        if result_f.is_file():
+            try:
+                payload = json.loads(result_f.read_text(encoding="utf-8"))
+            except Exception:
+                payload = None
+        if isinstance(payload, dict):
+            if rc != 0 and payload.get("ok"):
+                return {"ok": False, "error": f"分析/生成子进程退出码 {rc} 但结果标记成功，按失败处理", "tb": ""}
+            return payload
+        return {"ok": False, "error": f"分析/生成子进程异常退出（退出码 {rc}）", "tb": ""}
+    except Exception as exc:  # noqa: BLE001
+        if proc is not None:
+            _kill_proc(proc)
+        return {"ok": False, "error": f"启动分析/生成子进程失败：{exc}", "tb": ""}
+    finally:
+        _report(None)
+        try:
+            shutil.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def _run_selftest_subprocess(project_dir: Path, on_output=None, cancel_event=None, timeout=None, on_proc=None) -> dict:
+    """自检放到子进程（--selftest）里跑：日志增量读取实时转给界面，取消/超时可终止子进程。"""
+    td = Path(tempfile.mkdtemp(prefix="collector-selftest-"))
+    result_f = td / "result.json"
+    log_f = td / "selftest.log"
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable]
+    else:
+        cmd = [sys.executable, "-X", "utf8", str(Path(__file__).resolve())]
+    cmd += ["--selftest", str(project_dir), str(result_f), str(log_f)]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = None
+
+    def _report(p):
+        if on_proc is not None:
+            try:
+                on_proc(p)
+            except Exception:
+                pass
+
+    def _fail(detail):
+        return {"ok": False, "how": "fail", "detail": detail, "log": "", "tried": []}
+
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+        _report(proc)
+        reader = _LogTailReader(log_f, on_output)
+        t0 = time.monotonic()
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _kill_proc(proc)
+                reader.drain(final=True)
+                return _fail("已取消自检")
+            if timeout and time.monotonic() - t0 > timeout:
+                _kill_proc(proc)
+                reader.drain(final=True)
+                return _fail(f"自检超过 {int(timeout)} 秒，已终止")
+            reader.drain()
+            rc = proc.poll()
+            if rc is not None:
+                reader.drain(final=True)
+                break
+            time.sleep(0.08)
+        payload = None
+        if result_f.is_file():
+            try:
+                payload = json.loads(result_f.read_text(encoding="utf-8"))
+            except Exception:
+                payload = None
+        if isinstance(payload, dict):
+            if rc != 0 and payload.get("ok"):
+                return _fail(f"自检子进程退出码 {rc} 但结果标记成功，按失败处理")
+            return payload
+        return _fail(f"自检子进程异常退出（退出码 {rc}）")
+    except Exception as exc:  # noqa: BLE001
+        if proc is not None:
+            _kill_proc(proc)
+        return _fail(f"启动自检子进程失败：{exc}")
+    finally:
+        _report(None)
+        try:
+            shutil.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
 
 
 # ───────────────────────── 界面 ─────────────────────────
@@ -4022,7 +2364,7 @@ def _saved_outputs(folder: Path) -> dict[Path, tuple[int, int, int]]:
     files = {}
     try:
         for path in folder.iterdir():
-            if path.name != 'result.json' and not re.fullmatch(r'page-\d+\.(html|txt)', path.name):
+            if path.name != 'result.json' and not re.fullmatch(r'page-\d+\.(html|txt|bin)', path.name):
                 continue
             try:
                 info = path.stat(follow_symlinks=False)
@@ -4053,14 +2395,45 @@ class App:
         self._gen_poll: str | None = None
         self._gen_started = 0.0
         self._gen_cancel: threading.Event | None = None
+        self._gen_token = 0
+        self._gen_cancelling = False
+        self._gen_cancel_started = 0.0
+        self._gen_timeout_noted = False
+        self._gen_snapshot: dict | None = None
+        self._generated_start = 1
+        self._generated_end = 0
+        self._active_proc = None
+        self._proc_lock = threading.Lock()
+        self._closing = False
         self.view = Window(self)
         self.text = self.view.text
         self.round_var.trace_add('write', self._export_dir_changed)
         self.root.bind('<Destroy>', self._on_destroy, add='+')
 
+    def _set_active_proc(self, proc) -> None:
+        """记录当前生成/自检子进程；窗口已关闭时新发现的子进程立刻终止。"""
+        if self._closing and proc is not None:
+            _kill_proc(proc)
+            return
+        with self._proc_lock:
+            self._active_proc = proc
+        if self._closing and proc is not None:
+            with self._proc_lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
+            _kill_proc(proc)
+
+    def _kill_active_proc(self) -> None:
+        with self._proc_lock:
+            proc = self._active_proc
+            self._active_proc = None
+        if proc is not None:
+            _kill_proc(proc)
+
     def _on_destroy(self, event) -> None:
         if event.widget is not self.root:
             return
+        self._closing = True
         self._cancel_scan()
         if self._task_poll is not None:
             self.root.after_cancel(self._task_poll)
@@ -4071,6 +2444,7 @@ class App:
         if self._gen_cancel is not None:
             self._gen_cancel.set()
             self._gen_cancel = None
+        self._kill_active_proc()
         self._gen_queue = None
         self._gen_busy = False
         if self._task is not None:
@@ -4078,7 +2452,7 @@ class App:
             self._task = None
 
     def log(self, s: str) -> None:
-        self.text.insert("end", s + "\n"); self.text.see("end")
+        self.view.append_log(s + '\n')
 
     def _export_dir_changed(self, *_) -> None:
         if self._showing_scan_path:
@@ -4094,6 +2468,8 @@ class App:
             self.end_var.set("")
             self.generated = None
             self.view.set_runnable(False)
+            if self._gen_busy and not self._gen_cancelling and not self._closing:
+                self._cancel_generate("导出目录已变更，正在取消旧任务…")
         self._selected_export_dir = folder
 
     def _show_scan_path(self, match: Path | None) -> None:
@@ -4134,7 +2510,7 @@ class App:
         def collect():
             try:
                 lines = file_overview(folder, stop)
-                match = None if stop.is_set() else find_round_dir(folder)
+                match = None if stop.is_set() else find_round_dir(folder, stop_event=stop)
                 pf = []
                 if match is not None and not stop.is_set():
                     try:
@@ -4192,18 +2568,18 @@ class App:
             self.log(f"在所选目录下找到导出的这一轮：{rd.name}")
         return rd
 
+
     def on_generate(self) -> None:
-        if self._task is not None or self._gen_busy:
+        if self._task is not None or self._gen_busy or self._closing:
             return
         self.generated = None
         self.view.set_runnable(False)
-        rd = self._round()
-        if not rd:
+        raw_dir = self._selected_export_dir
+        if not raw_dir or not Path(raw_dir).is_dir():
+            self.log("还没有选择导出目录：先选一个导出目录（点「扫描」或「选择目录」）。")
             return
-        out = self.out_var.get().strip().strip('"')
-        if not out:
-            out = str(rd)
-            self.out_var.set(out)
+        raw_path = Path(raw_dir)
+        out_raw = self.out_var.get().strip().strip('"')
         end_raw = self.end_var.get().strip()
         requested_end = 0
         if end_raw and end_raw not in ("0", "自动"):
@@ -4218,54 +2594,134 @@ class App:
             start_page = int(self.start_var.get())
         except ValueError:
             start_page = 1
-        out_path = Path(out)
+        if start_page < 1:
+            self.log("起始页格式不对：起始页请填大于等于 1 的整数。")
+            return
 
-        # 2026-12-19：生成 + 现场自检放到后台线程，界面用 after 轮询队列，自检等网络/iv8 时窗口不再「未响应」。
+        self._gen_token += 1
+        token = self._gen_token
+        snapshot = {"token": token, "round": str(raw_path), "out": out_raw,
+                    "ui_round": self.round_var.get().strip().strip('"') or str(raw_path),
+                    "start": start_page, "end": requested_end}
         msg_q: Queue = Queue()
         cancel = threading.Event()
         self._gen_queue = msg_q
         self._gen_cancel = cancel
         self._gen_busy = True
+        self._gen_cancelling = False
+        self._gen_cancel_started = 0.0
+        self._gen_timeout_noted = False
+        self._gen_snapshot = snapshot
         self._gen_started = time.monotonic()
         self.view.set_generating(True)
 
         def stream_selftest(text: str) -> None:
             msg_q.put(("selftest_log", text))
 
+        def stream_prepare(text: str) -> None:
+            msg_q.put(("prepare_log", text))
+
+        def cancelled():
+            return cancel.is_set() or self._closing
+
+        def post_cancelled():
+            msg_q.put(("cancelled", {"token": token}))
+
         def worker() -> None:
             try:
-                if cancel.is_set():
+                if cancelled():
+                    post_cancelled()
                     return
-                info = analyze_round(rd)
-                if cancel.is_set():
+                # 2026-12-20：目录定位也放到后台线程（大目录遍历不占 UI 主线程），并可随取消中止。
+                rd = find_round_dir(raw_path, stop_event=cancel)
+                if cancelled():
+                    post_cancelled()
                     return
-                msg_q.put(("log", ""))
-                for line in preflight_lines(info):
-                    msg_q.put(("log", line))
-                if cancel.is_set():
+                if rd is None:
+                    msg_q.put(("fail", {"token": token,
+                                        "msg": "没找到导出的一轮：这个目录下面没有「导出这一轮」的文件"
+                                               "（round.json，和 412.html 或 seed.html）；确认导出已经完成，或者直接选到那一轮的目录。",
+                                        "tb": ""}))
                     return
-                r = generate(rd, out_path, start_page=start_page, end_page=requested_end, info=info)
-                if cancel.is_set():
+                out_path = Path(out_raw) if out_raw else rd
+                msg_q.put(("resolved", {"token": token, "round": str(rd), "out": str(out_path),
+                                        "need_show": rd != raw_path, "need_set_out": not out_raw}))
+                if cancelled():
+                    post_cancelled()
                     return
-                msg_q.put(("generated", {
-                    "outDir": r["outDir"], "method": r["info"]["httpMethod"], "apiUrl": r["info"]["apiUrl"],
-                    "collectName": Path(r["collect"]).name, "commonName": Path(r["common"]).name,
-                    "missing": r["missing"],
-                }))
-                if cancel.is_set():
+                # 真实运行时：分析+生成走子进程；测试替身替换 analyze_round/generate 时仍走进程内。
+                if analyze_round is _REAL_ANALYZE_ROUND and generate is _REAL_GENERATE:
+                    prep = _run_prepare_subprocess(rd, out_path, start_page, requested_end,
+                                                   on_output=stream_prepare, cancel_event=cancel, timeout=120,
+                                                   on_proc=self._set_active_proc)
+                    if cancelled():
+                        post_cancelled()
+                        return
+                    if not prep.get("ok"):
+                        msg_q.put(("fail", {"token": token, "msg": prep.get("error") or "生成失败",
+                                            "tb": prep.get("tb") or prep.get("error") or ""}))
+                        return
+                    payload = dict(prep.get("generated") or {})
+                else:
+                    info = analyze_round(rd)
+                    if cancelled():
+                        post_cancelled()
+                        return
+                    msg_q.put(("log", ""))
+                    for line in preflight_lines(info):
+                        msg_q.put(("log", line))
+                    if cancelled():
+                        post_cancelled()
+                        return
+                    r = generate(rd, out_path, start_page=start_page, end_page=requested_end, info=info)
+                    if cancelled():
+                        post_cancelled()
+                        return
+                    payload = {
+                        "outDir": r["outDir"], "method": r["info"]["httpMethod"], "apiUrl": r["info"]["apiUrl"],
+                        "collectName": Path(r["collect"]).name, "commonName": Path(r["common"]).name,
+                        "missing": r["missing"],
+                    }
+                payload["token"] = token
+                payload["startPage"] = start_page
+                payload["requestedEnd"] = requested_end
+                payload["outDir"] = payload.get("outDir") or str(out_path)
+                msg_q.put(("generated", payload))
+                if cancelled():
+                    post_cancelled()
                     return
                 try:
-                    st = selftest_with_variants(out_path, on_output=stream_selftest, cancel_event=cancel)
-                except TypeError:
-                    st = selftest_with_variants(out_path)
+                    if selftest_with_variants is not _REAL_SELFTEST_WITH_VARIANTS:
+                        # 测试里替换了 selftest_with_variants：按函数签名传参，进程内跑替身
+                        fn = selftest_with_variants
+                        try:
+                            sig = inspect.signature(fn)
+                            params = sig.parameters
+                            var_kw = any(p.kind == p.VAR_KEYWORD for p in params.values())
+                            kwargs = {}
+                            if "on_output" in params or var_kw:
+                                kwargs["on_output"] = stream_selftest
+                            if "cancel_event" in params or var_kw:
+                                kwargs["cancel_event"] = cancel
+                        except Exception:
+                            kwargs = {"on_output": stream_selftest, "cancel_event": cancel}
+                        st = fn(out_path, **kwargs)
+                    else:
+                        st = _run_selftest_subprocess(out_path, on_output=stream_selftest, cancel_event=cancel,
+                                                      on_proc=self._set_active_proc)
                 except Exception:
                     st = {"ok": False, "detail": traceback.format_exc(limit=2)}
-                if cancel.is_set():
+                if cancelled():
+                    post_cancelled()
                     return
-                msg_q.put(("done", {"st": st, "out": str(out_path), "requested_end": requested_end}))
+                msg_q.put(("done", {"token": token, "st": st, "out": str(out_path),
+                                    "requested_end": requested_end, "start_page": start_page}))
             except Exception as exc:  # noqa: BLE001
-                if not cancel.is_set():
-                    msg_q.put(("fail", {"msg": str(exc), "tb": traceback.format_exc(limit=3).rstrip()}))
+                if cancelled():
+                    post_cancelled()
+                else:
+                    msg_q.put(("fail", {"token": token, "msg": str(exc),
+                                        "tb": traceback.format_exc(limit=3).rstrip()}))
 
         threading.Thread(target=worker, daemon=True).start()
         self._gen_poll = self.root.after(60, self._poll_generate)
@@ -4280,71 +2736,117 @@ class App:
                 kind, payload = q.get_nowait()
                 if kind == "log":
                     self.log(payload)
-                elif kind == "selftest_log":
-                    self.text.insert("end", payload)
-                    self.text.see("end")
+                elif kind in ("prepare_log", "selftest_log"):
+                    self.view.append_log(payload)
+                elif kind == "resolved":
+                    if payload.get("token") != self._gen_token:
+                        continue
+                    if self._gen_snapshot is not None:
+                        self._gen_snapshot["round"] = payload["round"]
+                        self._gen_snapshot["out"] = payload["out"]
+                    if payload.get("need_show"):
+                        self._show_scan_path(Path(payload["round"]))
+                        self.log(f"在所选目录下找到导出的这一轮：{Path(payload['round']).name}")
+                        if self._gen_snapshot is not None:
+                            self._gen_snapshot["ui_round"] = self.round_var.get().strip().strip('"')
+                    if payload.get("need_set_out") and not self.out_var.get().strip():
+                        self.out_var.set(payload["out"])
                 elif kind == "generated":
+                    if payload.get("token") != self._gen_token:
+                        continue
                     self.log(f"已生成：{payload['outDir']}")
                     self.log(f"  采集的接口：{payload['method']} {payload['apiUrl']}")
-                    self.log(f"  运行代码/{payload['collectName']}  ← 翻页配置在这（起始页/结束页/字段）")
+                    self.log(f"  运行代码/{payload['collectName']}  ← 翻页配置在这（起始页/结束页/字段；也可改 config.json）")
                     self.log(f"  运行代码/{payload['commonName']}  ← 站点常量（UA / Cookie 名 / 接口）")
                     if payload["missing"]:
                         self.log("缺：" + "、".join(payload["missing"]) + " —— 生成后要手填（common.py 顶部）")
                     self.log("自检（第 1 页）：运行中…")
                 elif kind == "done":
+                    if payload.get("token") != self._gen_token:
+                        continue
                     self._finish_generate(payload)
                     return
+                elif kind == "cancelled":
+                    if payload.get("token") != self._gen_token:
+                        continue
+                    self._finish_generate(None, cancelled=True)
+                    return
                 elif kind == "fail":
+                    if payload.get("token") != self._gen_token:
+                        continue
                     self.log(f"生成失败：{payload['msg']}")
-                    self.log(payload["tb"])
+                    if payload.get("tb"):
+                        self.log(payload["tb"])
                     self._finish_generate(None)
                     return
         except Empty:
             pass
-        if time.monotonic() - self._gen_started > 180.0:
-            if self._gen_cancel is not None:
-                self._gen_cancel.set()
-                self._gen_cancel = None
-            self._gen_queue = None
-            self._gen_busy = False
-            self.view.set_generating(False)
-            self.view.set_runnable(False)
-            self.log("自检运行超过 180 秒仍未结束，已停止等待（后台请求可能仍在进行）。"
-                     "请检查网站/网络后重新点「生成采集代码」。")
+        now = time.monotonic()
+        if not self._gen_cancelling and now - self._gen_started > 180.0:
+            self._gen_timeout_noted = True
+            self._cancel_generate("自检运行超过 180 秒仍未结束，正在请求停止…")
+        elif self._gen_cancelling and now - self._gen_cancel_started > 5.0:
+            self._kill_active_proc()
+            self.log("取消后后台任务未在 5 秒内退出，已强制解除界面等待（子进程已终止）。")
+            self._finish_generate(None, cancelled=True, already_logged=True)
             return
         self._gen_poll = self.root.after(60, self._poll_generate)
 
-    def _cancel_generate(self) -> None:
-        """界面点「取消自检」：立即结束等待并恢复操作；后台线程在下次检查取消标记时退出。"""
-        if not self._gen_busy:
+    def _cancel_generate(self, reason: str | None = None) -> None:
+        """请求取消：保持生成中状态并禁用按钮，等后台线程/子进程真正退出后再解锁，避免新旧任务重叠。"""
+        if not self._gen_busy or self._gen_cancelling:
             return
+        self._gen_cancelling = True
+        self._gen_cancel_started = time.monotonic()
         if self._gen_cancel is not None:
             self._gen_cancel.set()
-            self._gen_cancel = None
-        if self._gen_poll is not None:
-            try:
-                self.root.after_cancel(self._gen_poll)
-            except Exception:
-                pass
-            self._gen_poll = None
-        self._gen_queue = None
-        self._gen_busy = False
-        self.view.set_generating(False)
-        self.view.set_runnable(False)
-        self.log("已取消生成/自检。")
+        self.view.set_generating_cancelling(True)
+        if self._gen_poll is None:
+            self._gen_poll = self.root.after(60, self._poll_generate)
+        self.log(reason or "正在取消生成/自检…")
 
-    def _finish_generate(self, payload: dict | None) -> None:
+    def _finish_generate(self, payload: dict | None, cancelled: bool = False, already_logged: bool = False) -> None:
         self._gen_queue = None
         self._gen_cancel = None
         self._gen_busy = False
+        self._gen_cancelling = False
+        self._gen_cancel_started = 0.0
+        snap = self._gen_snapshot
+        self._gen_snapshot = None
         self.view.set_generating(False)
+        if cancelled:
+            self.generated = None
+            self.view.set_runnable(False)
+            if not already_logged:
+                self.log("已取消生成/自检。")
+            return
         if not payload:
             self.view.set_runnable(False)
             return
+        if snap:
+            if payload.get("token") != snap.get("token"):
+                self.log("任务结果已过期（任务编号不一致），已忽略。")
+                self.generated = None
+                self.view.set_runnable(False)
+                return
+            cur_round = self.round_var.get().strip().strip('"')
+            cur_out = self.out_var.get().strip().strip('"')
+            if cur_round and snap.get("ui_round") and Path(cur_round) != Path(snap["ui_round"]):
+                self.log("导出目录已变更，忽略旧任务结果。")
+                self.generated = None
+                self.view.set_runnable(False)
+                return
+            if cur_out and Path(cur_out) != Path(snap["out"]):
+                self.log("输出目录已变更，忽略旧任务结果。")
+                self.generated = None
+                self.view.set_runnable(False)
+                return
         st = payload.get("st") or {}
         out = payload["out"]
         requested_end = int(payload.get("requested_end") or 0)
+        start_page = int(payload.get("start_page") or (snap or {}).get("start") or 1)
         warn_box = None
+        sync_failed = False
         if st.get("ok"):
             self.log(f"自检通过（{st.get('how')}）：{st.get('detail')}")
             if st.get("changed"):
@@ -4353,9 +2855,12 @@ class App:
             if max_pages > 0:
                 self.log(f"  该搜索条件最大页数：{max_pages} 页")
                 if requested_end == 0:
-                    set_project_end_page(Path(out), max_pages)
-                    self.end_var.set(str(max_pages))
-                    self.log(f"  结束页默认填入最大页数：{max_pages}（可修改）")
+                    if set_project_end_page(Path(out), max_pages):
+                        self.end_var.set(str(max_pages))
+                        self.log(f"  结束页默认填入最大页数：{max_pages}（可修改）")
+                    else:
+                        sync_failed = True
+                        self.log("  结束页同步失败：config.json 或脚本不可写，未把结束页写入最大页数；「运行采集」已禁用。")
                 elif requested_end > max_pages:
                     warn_box = (f"你填的结束页 {requested_end} 超过当前搜索条件最大页数 {max_pages}，"
                                 f"实际最多只会抓到第 {max_pages} 页，到第 {max_pages} 页会自动停止。")
@@ -4368,16 +2873,23 @@ class App:
                 else:
                     self.log(f"  结束页：{requested_end}（接口未返回总数，实际到空页自动停止）")
             tip = "自检通过：第 1 页能拿到数据。"
+            self._generated_start = start_page
+            self._generated_end = (max_pages if (requested_end == 0 and max_pages > 0 and not sync_failed)
+                                   else (requested_end if requested_end else 0))
         else:
             self.log(f"自检失败：{st.get('detail')}")
             if st.get("tried"):
                 self.log("  试过：" + "、".join(f"{t['kind']}(\u2713)" if t["ok"] else f"{t['kind']}(\u2717)" for t in st["tried"]))
-            tip = "自检失败：第 1 页没拿到数据，看操作日志的最后几行。"
-        if st.get("ok"):
+            tip = selftest_failure_tip(st)
+        if st.get("ok") and not sync_failed:
             self.generated = Path(out)
             self.view.set_runnable(True)
             self.log(f"  {tip}")
             self.log("生成完成，可以点击「运行采集」。" + ("（注意上面的结束页提醒）" if warn_box else ""))
+        elif st.get("ok") and sync_failed:
+            self.generated = None
+            self.view.set_runnable(False)
+            self.log("生成完成，但结束页配置写入失败：「运行采集」按钮已禁用；请修复文件权限或手动修改 config.json/脚本后重新生成。")
         else:
             self.view.set_runnable(False)
             self.log(f"  {tip}")
@@ -4396,6 +2908,32 @@ class App:
             self.view.set_runnable(False)
             self.log(f"没有脚本：找不到 {script}，请重新生成。")
             return
+        # 运行前按界面输入统一校验并同步起始页/结束页（生成后改过输入框也生效）
+        try:
+            start_page = int(self.start_var.get() or 1)
+        except ValueError:
+            self.log("起始页格式不对：起始页请填大于等于 1 的整数，未启动采集。")
+            return
+        end_raw = self.end_var.get().strip()
+        end_page = 0
+        if end_raw and end_raw not in ("0", "自动"):
+            try:
+                end_page = int(end_raw)
+            except ValueError:
+                self.log("结束页格式不对：结束页请填正整数，留空或 0 表示自动，未启动采集。")
+                return
+            if end_page < 0:
+                end_page = 0
+        if start_page < 1 or (end_page and end_page < start_page):
+            self.log(f"页码范围不对：起始页 {start_page}，结束页 {end_page}（结束页需为 0 或不小于起始页），未启动采集。")
+            return
+        if start_page != self._generated_start or end_page != self._generated_end:
+            if not set_project_pages(self.generated, start_page, end_page):
+                self.log("同步起始页/结束页失败：config.json 或脚本不可写，未启动采集。")
+                return
+            self._generated_start = start_page
+            self._generated_end = end_page
+            self.log(f"已按界面输入同步页码：起始页 {start_page}，结束页 {end_page if end_page else '自动'}")
         self._cancel_scan()
         self._result_dir = script.resolve().parent.parent / '响应数据'
         self._previous_outputs = _saved_outputs(self._result_dir)
@@ -4429,8 +2967,7 @@ class App:
             return
         text, code = task.poll()
         if text:
-            self.text.insert('end', text)
-            self.text.see('end')
+            self.view.append_log(text)
         if code is None:
             self._task_poll = self.root.after(80, self._poll_task)
             return
@@ -4440,7 +2977,7 @@ class App:
             self._task = None
             self.view.set_running(False)
         if self.text.get('end-2c', 'end-1c') != '\n':
-            self.text.insert('end', '\n')
+            self.view.append_log('\n')
         self.log("采集已停止。已完成页的数据已保存，未完成的当前页不会保存。" if task.stopping else f"采集结束（退出码 {code}）")
         outputs = _saved_outputs(self._result_dir)
         changed = [p for p, version in outputs.items() if self._previous_outputs.get(p) != version]
@@ -4473,6 +3010,66 @@ def _cli(argv: list[str]) -> int | None:
     """命令行（给自测用；不带参数就是开界面）：--gen <导出目录> <输出目录>；--run <生成的项目目录>"""
     if not argv:
         return None
+    if argv[0] == "--prepare" and len(argv) >= 7:
+        # 子进程分析+生成入口：--prepare <导出目录> <输出目录> <起始页> <结束页> <结果JSON> <日志文件>
+        rd, out_dir = Path(argv[1]), Path(argv[2])
+        try:
+            start_page = int(argv[3] or 1)
+        except ValueError:
+            start_page = 1
+        try:
+            end_page = int(argv[4] or 0)
+        except ValueError:
+            end_page = 0
+        result_path, log_path = Path(argv[5]), Path(argv[6])
+        log_fp = None
+        try:
+            log_fp = open(log_path, "w", encoding="utf-8")
+        except Exception:
+            log_fp = None
+
+        def _emit(line):
+            if log_fp is not None:
+                try:
+                    log_fp.write(line + "\n")
+                    log_fp.flush()
+                except Exception:
+                    pass
+
+        try:
+            _emit("")
+            info = analyze_round(rd)
+            for line in preflight_lines(info):
+                _emit(line)
+            r = generate(rd, out_dir, start_page=start_page, end_page=end_page, info=info)
+            payload = {
+                "ok": True,
+                "generated": {
+                    "outDir": r["outDir"], "method": r["info"]["httpMethod"], "apiUrl": r["info"]["apiUrl"],
+                    "collectName": Path(r["collect"]).name, "commonName": Path(r["common"]).name,
+                    "missing": r["missing"],
+                },
+            }
+        except Exception as exc:  # noqa: BLE001
+            payload = {"ok": False, "error": str(exc), "tb": traceback.format_exc(limit=3).rstrip()}
+        write_ok = True
+        try:
+            result_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            write_ok = False
+            if log_fp is not None:
+                try:
+                    log_fp.write(f"\n写结果文件失败：{exc}\n")
+                    log_fp.flush()
+                except Exception:
+                    pass
+        finally:
+            if log_fp is not None:
+                try:
+                    log_fp.close()
+                except Exception:
+                    pass
+        return 0 if (payload.get("ok") and write_ok) else 1
     if argv[0] == "--gen" and len(argv) >= 3:
         r = generate(Path(argv[1]), Path(argv[2]), start_page=1, end_page=0)
         print("gen ok ->", r["outDir"])
@@ -4484,7 +3081,50 @@ def _cli(argv: list[str]) -> int | None:
         print("selftest:", "ok" if st.get("ok") else "fail", "|", st.get("detail"))
         if st.get("changed"):
             print("  switched BODY_KIND ->", st["changed"])
-        return 0
+        return 0 if st.get("ok") else 1
+    if argv[0] == "--selftest" and len(argv) >= 3:
+        # 子进程自检入口：--selftest <项目目录> <结果JSON> [日志文件]
+        project_dir = Path(argv[1])
+        result_path = Path(argv[2])
+        log_fp = None
+        if len(argv) >= 4:
+            try:
+                log_fp = open(argv[3], "w", encoding="utf-8")
+            except Exception:
+                log_fp = None
+
+        def _emit(text):
+            if log_fp is not None:
+                try:
+                    log_fp.write(text)
+                    log_fp.flush()
+                except Exception:
+                    pass
+
+        try:
+            st = selftest_with_variants(project_dir, on_output=_emit)
+        except Exception:
+            st = {"ok": False, "how": "fail", "detail": traceback.format_exc(limit=3), "log": ""}
+        write_ok = True
+        try:
+            result_path.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            write_ok = False
+            if log_fp is not None:
+                try:
+                    log_fp.write(f"\n写结果文件失败：{exc}\n")
+                    log_fp.flush()
+                except Exception:
+                    pass
+        finally:
+            if log_fp is not None:
+                try:
+                    log_fp.close()
+                except Exception:
+                    pass
+        if not write_ok:
+            return 2
+        return 0 if st.get("ok") else 1
     if argv[0] == "--run" and len(argv) >= 2:
         code_dir = Path(argv[1]) / "运行代码"
         old = list(sys.path)
@@ -4495,7 +3135,7 @@ def _cli(argv: list[str]) -> int | None:
         finally:
             sys.path[:] = old
         return 0
-    print("用法: --gen <导出目录> <输出目录> | --run <生成的项目目录>")
+    print("用法: --gen <导出目录> <输出目录> | --prepare <导出目录> <输出目录> <起始页> <结束页> <结果JSON> <日志文件> | --selftest <项目目录> <结果JSON> [日志文件] | --run <生成的项目目录>")
     return 2
 
 

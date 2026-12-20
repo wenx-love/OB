@@ -17,6 +17,9 @@ def create_root():
 
 
 class Window:
+    MAX_LOG_LINES = 3000
+    TRIM_SLACK = 200
+
     def __init__(self, app):
         self.root = root = app.root
         self.theme = Theme(root)
@@ -24,20 +27,14 @@ class Window:
         self.icons = {}
         root.iconphoto(True, self.theme.icons[False]['logo'])
         width = min(p(980), root.winfo_screenwidth() - p(48))
-        height = min(p(700), root.winfo_screenheight() - p(104))
+        height = min(p(750), root.winfo_screenheight() - p(104))
         x = (root.winfo_screenwidth() - width) // 2
         y = (root.winfo_screenheight() - height) // 2 - p(16)
         root.geometry(f'{width}x{height}+{x}+{y}')
         root.minsize(min(width, p(790)), min(height, p(550)))
 
         page = ttk.Frame(root, style='Page.TFrame')
-        page.pack(fill='both', expand=True, padx=p(24), pady=p(21))
-        header = ttk.Frame(page, style='Page.TFrame')
-        header.pack(fill='x', pady=(0, p(18)))
-        self._icon(ttk.Label(header, style='Caption.TLabel'), 'logo').pack(side='left', padx=(0, p(14)))
-        self.mode = self._button(header, '深色模式', 'mode', self._toggle_theme, 'Mode')
-        self.mode.pack(side='right')
-        ttk.Label(header, text='生成采集器', style='Title.TLabel').pack(side='left')
+        page.pack(fill='both', expand=True, padx=p(24), pady=p(12))
 
         self._settings(page, app)
         self._actions(page, app)
@@ -82,20 +79,27 @@ class Window:
         card = ttk.Frame(parent, style='Card.TFrame', padding=(p(21), p(16), p(21), p(20)))
         card.pack(fill='x', pady=(0, p(16)))
         card.columnconfigure(1, weight=1)
+        heading_gap = (0, p(16))
         self._heading(card, '项目设置', 'settings').grid(
-            row=0, column=0, columnspan=4, sticky='w', pady=(0, p(16)))
+            row=0, column=0, columnspan=2, sticky='w', pady=heading_gap)
+        self.mode = self._button(card, '深色模式', 'mode', self._toggle_theme, 'Mode')
+        self.mode.grid(row=0, column=2, columnspan=2, sticky='e', pady=heading_gap)
         gap = (0, p(12))
         for row, label in enumerate(('导出目录', '输出目录', '起始页'), 1):
             ttk.Label(card, text=label, style='Field.TLabel').grid(
                 row=row, column=0, padx=(0, p(20)), pady=gap if row < 3 else 0, sticky='w')
         self.export_entry = self._entry(card, app.round_var, '选择或粘贴目录路径，扫描包含子目录')
         self.export_entry.grid(row=1, column=1, sticky='nsew', pady=gap)
+        button_gap = (p(10), 0)
+        self._button(card, '选择目录', 'folder', app.on_pick).grid(row=1, column=2, padx=button_gap, pady=gap)
         self.scan_button = self._button(card, '扫描', 'scan', app.on_scan)
-        self.scan_button.grid(row=1, column=2, padx=(p(10), 0), pady=gap)
-        self._entry(card, app.out_var, '留空时与导出目录相同').grid(
-            row=2, column=1, columnspan=2, sticky='nsew', pady=gap)
-        for row, command in enumerate((app.on_pick, app.on_pick_out), 1):
-            self._button(card, '选择目录', 'folder', command).grid(row=row, column=3, padx=(p(10), 0), pady=gap)
+        self.scan_button.grid(row=1, column=3, padx=button_gap, pady=gap)
+
+        # 输出行独立排版，右侧的「选择目录」不受上方较窄的「扫描」列限制。
+        output = ttk.Frame(card)
+        output.grid(row=2, column=1, columnspan=3, sticky='ew', pady=gap)
+        self._entry(output, app.out_var, '留空时与导出目录相同').pack(side='left', fill='both', expand=True)
+        self._button(output, '选择目录', 'folder', app.on_pick_out).pack(side='right', padx=button_gap)
 
         numbers = ttk.Frame(card)
         numbers.grid(row=3, column=1, columnspan=3, sticky='ew')
@@ -119,6 +123,7 @@ class Window:
         self.runnable = False
         self._running = False
         self._generating = False
+        self._generating_cancelling = False
         self.set_running(False)
 
     def set_runnable(self, runnable):
@@ -139,14 +144,20 @@ class Window:
         self.generate_button.configure(cursor='arrow' if busy else 'hand2')
         self.scan_button.configure(cursor='arrow' if busy else 'hand2')
         self.run_button.configure(cursor='hand2' if can_run else 'arrow')
-        can_stop = (self._running and not stopping) or self._generating
-        stop_text = '正在停止…' if stopping else ('取消自检' if self._generating else '停止采集')
+        can_stop = (self._running and not stopping) or (self._generating and not self._generating_cancelling)
+        if stopping:
+            stop_text = '正在停止…'
+        elif self._generating:
+            stop_text = '取消中…' if self._generating_cancelling else '取消自检'
+        else:
+            stop_text = '停止采集'
         self.stop_button.state(['!disabled' if can_stop else 'disabled'])
         self.stop_button.configure(text=stop_text, cursor='hand2' if can_stop else 'arrow')
 
     def set_running(self, running, stopping=False):
         if running and not self._running:
             self.hide_result()
+            self.text.see('end-1c')
             self.text.mark_set('run_start', 'end-1c')
             self.text.mark_gravity('run_start', 'left')
         self._running = bool(running)
@@ -156,21 +167,29 @@ class Window:
         """生成/现场自检在后台线程进行时禁用操作按钮，但窗口保持可响应。"""
         if busy and not self._running and not self._generating:
             self.hide_result()
+            self.text.see('end-1c')
         self._generating = bool(busy)
+        if not busy:
+            self._generating_cancelling = False
+        self._sync_buttons()
+
+    def set_generating_cancelling(self, cancelling=True):
+        """取消请求已发出但后台子进程尚未退出：按钮继续禁用，停止按钮显示「取消中…」。"""
+        self._generating_cancelling = bool(cancelling)
         self._sync_buttons()
 
     def _console(self, parent):
         p = self.px
         self.open_button = None
-        card = ttk.Frame(parent, style='Card.TFrame', padding=(p(21), p(15), p(21), p(18)))
+        card = ttk.Frame(parent, style='Card.TFrame', padding=(p(21), p(15), p(21), p(1)))
         card.pack(fill='both', expand=True)
         bar = ttk.Frame(card)
         bar.pack(fill='x')
         self._heading(bar, '操作日志', 'terminal').pack(side='left')
         self._button(bar, '清空', 'clear', lambda: self.text.delete('1.0', 'end'), 'Quiet').pack(side='right')
         body = ttk.Frame(card, style='Log.TFrame', padding=(p(14), p(10)))
-        body.pack(fill='both', expand=True, pady=(p(12), 0))
-        self.text = tk.Text(body, width=1, height=1, wrap='word', font=('Cascadia Mono', -p(14)),
+        body.pack(fill='both', expand=True)
+        self.text = tk.Text(body, width=1, height=1, wrap='word', font=('Cascadia Mono', -p(15)),
                             relief='flat', highlightthickness=0, borderwidth=0, spacing3=p(5), padx=p(1))
         scroll = ttk.Scrollbar(body, command=self.text.yview)
 
@@ -202,6 +221,18 @@ class Window:
         self.text.bind('<<Modified>>', show_empty)
         show_empty()
 
+    def _at_log_end(self):
+        # 长行换行或移除内嵌按钮时，Tk 可能已经显示末行，但滚动比例还没更新到 1。
+        return self.text.yview()[1] >= 1.0 or self.text.bbox('end-1c') is not None
+
+    def append_log(self, text):
+        """追加前已在底部才跟随；上翻时由 Text 保持当前阅读位置。"""
+        follow = self._at_log_end()
+        self.text.insert('end', text)
+        self.trim_log()
+        if follow:
+            self.text.see('end-1c')
+
     def hide_result(self):
         if self.open_button is not None:
             # 清空日志时，Text 会先销毁内嵌窗口。
@@ -212,6 +243,7 @@ class Window:
 
     def show_result(self, path, command):
         """只在本次日志的最后一个保存路径旁放一个按钮，随文本换行和滚动。"""
+        follow = self._at_log_end()
         self.hide_result()
         name = str(path)
         pos = self.text.search(name, 'end-1c', stopindex='run_start', backwards=True, nocase=True)
@@ -222,7 +254,27 @@ class Window:
         self.open_button = ttk.Button(self.text, text='打开', style='Open.TButton',
                                       cursor='hand2', command=command)
         self.text.window_create(f'{pos} lineend', window=self.open_button, padx=self.px(10))
-        self.text.see(str(self.open_button))
+        if follow:
+            self.text.see('end-1c')
+
+    def trim_log(self, max_lines=None):
+        """限制日志控件行数：超过上限后成批裁掉最早的旧行，避免长时间采集越写越卡。"""
+        keep = self.MAX_LOG_LINES if max_lines is None else max_lines
+        if keep <= 0:
+            return
+        try:
+            line_count = int(self.text.index('end-1c').split('.')[0])
+            if line_count > keep + self.TRIM_SLACK:
+                cut = line_count - keep
+                if self.open_button is not None:
+                    try:
+                        if int(self.text.index(str(self.open_button)).split('.')[0]) <= cut:
+                            self.hide_result()
+                    except tk.TclError:
+                        self.open_button = None
+                self.text.delete('1.0', f'{cut + 1}.0')
+        except tk.TclError:
+            pass
 
     def _color_log(self):
         c = self.theme.colors

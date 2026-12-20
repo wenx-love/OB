@@ -1,0 +1,907 @@
+{
+ "datasearch.nmpa.gov.cn-20261219-113304": {
+  "apiPath": "/datasearch/data/nmpadata/search",
+  "apiUrl": "https://datasearch.nmpa.gov.cn/datasearch/data/nmpadata/search",
+  "apiMatch": "/datasearch/data/nmpadata/search",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "NfBCSins2OywS",
+  "pName": "NfBCSins2OywT",
+  "enableName": "enable_NfBCSins2Oyw",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "itemId",
+   "isSenior",
+   "searchValue",
+   "pageNum",
+   "pageSize",
+   "timestamp"
+  ],
+  "paging": {
+   "page": [
+    "pageNum"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": [
+    "searchValue"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": true,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [
+   "token"
+  ],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（6 个字段：itemId、isSenior、searchValue、pageNum、pageSize、timestamp）。",
+   "预判：分页字段 pageNum / pageSize，每页 10 条。",
+   "预判：接口请求头里有登录/鉴权字段（token），但导出件没有它们的值；采集会缺少登录态（401/跳登录）。可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS。",
+   "预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。"
+  ]
+ },
+ "ec.chng.com.cn-20261219-113724": {
+  "apiPath": "/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
+  "apiUrl": "https://ec.chng.com.cn/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
+  "apiMatch": "/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "S6J51OuUjLieO",
+  "pName": "S6J51OuUjLieP",
+  "enableName": "enable_S6J51OuUjLie",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "type",
+   "start",
+   "limit"
+  ],
+  "paging": {
+   "page": [
+    "start"
+   ],
+   "size": [
+    "limit"
+   ],
+   "search": null,
+   "mode": "offset",
+   "zeroBased": true
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（3 个字段：type、start、limit）。",
+   "预判：分页字段 start / limit，每页 10 条（offset 偏移模式）。"
+  ]
+ },
+ "ecp.sgcc.com.cn-20261219-215227": {
+  "apiPath": "/ecp2.0/ecpwcmcore//index/searchList",
+  "apiUrl": "https://ecp.sgcc.com.cn/ecp2.0/ecpwcmcore//index/searchList",
+  "apiMatch": "/ecp2.0/ecpwcmcore//index/searchList",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "PW9ydXnjjO8XO",
+  "pName": "PW9ydXnjjO8XP",
+  "enableName": "enable_PW9ydXnjjO8X",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "index",
+   "size",
+   "searchValue",
+   "keyWord"
+  ],
+  "paging": {
+   "page": [
+    "index"
+   ],
+   "size": [
+    "size"
+   ],
+   "search": [
+    "searchValue"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（4 个字段：index、size、searchValue、keyWord）。",
+   "预判：分页字段 index / size，每页 20 条。"
+  ]
+ },
+ "eps.cntaiping.com-20261219-221308": {
+  "apiPath": "/cms/api/dynamicData/queryContentPage",
+  "apiUrl": "https://eps.cntaiping.com/cms/api/dynamicData/queryContentPage",
+  "apiMatch": "/cms/api/dynamicData/queryContentPage",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "Ct89H15dSkkhO",
+  "pName": "Ct89H15dSkkhP",
+  "enableName": "enable_Ct89H15dSkkh",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "pageNo",
+   "pageSize",
+   "dto"
+  ],
+  "paging": {
+   "page": [
+    "pageNo"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": true,
+  "wrappedRequest": true,
+  "wrappedResponse": true,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：识别到瑞数 XHR 加密（请求体+响应体信封串）；已从页面 JS 反推请求模板 3 个字段（pageNo、pageSize、dto），将走 iv8 XHR 往返加解密。",
+   "预判：分页字段 pageNo / pageSize，每页 10 条。"
+  ]
+ },
+ "epub.cnipa.gov.cn-20261220-000423": {
+  "apiPath": "/Dxb/PageQuery",
+  "apiUrl": "http://epub.cnipa.gov.cn/Dxb/PageQuery",
+  "apiMatch": "/Dxb/PageQuery",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "NOh8RTWx6K2dS",
+  "pName": "NOh8RTWx6K2dT",
+  "enableName": "enable_NOh8RTWx6K2d",
+  "bodyKind": "form",
+  "contentType": "application/x-www-form-urlencoded",
+  "bodyFields": [
+   "searchCatalogInfo.Pubtype",
+   "searchCatalogInfo.Ggr_Begin",
+   "searchCatalogInfo.Ggr_End",
+   "searchCatalogInfo.Pd_Begin",
+   "searchCatalogInfo.Pd_End",
+   "searchCatalogInfo.An",
+   "searchCatalogInfo.Pn",
+   "searchCatalogInfo.Ad_Begin",
+   "searchCatalogInfo.Ad_End",
+   "searchCatalogInfo.E71_73",
+   "searchCatalogInfo.E72",
+   "searchCatalogInfo.Edz",
+   "searchCatalogInfo.E51",
+   "searchCatalogInfo.Ti",
+   "searchCatalogInfo.Abs",
+   "searchCatalogInfo.Edl",
+   "searchCatalogInfo.E74",
+   "searchCatalogInfo.E30",
+   "searchCatalogInfo.E66",
+   "searchCatalogInfo.E62",
+   "searchCatalogInfo.E83",
+   "searchCatalogInfo.E85",
+   "searchCatalogInfo.E86",
+   "searchCatalogInfo.E87",
+   "pageModel.pageNum",
+   "pageModel.pageSize",
+   "sortFiled",
+   "searchAfter",
+   "showModel",
+   "isOr",
+   "__RequestVerificationToken"
+  ],
+  "paging": {
+   "page": [
+    "pageModel.pageNum"
+   ],
+   "size": [
+    "pageModel.pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false,
+   "action": "/Dxb/PageQuery",
+   "viaForm": true,
+   "pageAction": "/Dxb/IndexQuery",
+   "searchHint": "人工智能"
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（31 个字段：searchCatalogInfo.Pubtype、searchCatalogInfo.Ggr_Begin、searchCatalogInfo.Ggr_End、searchCatalogInfo.Pd_Begin、searchCatalogInfo.Pd_End、searchCatalogInfo.An、searchCatalogInfo.Pn、searchCatalogInfo.Ad_Begin…）。",
+   "预判：识别到表单翻页（第 1 页提交 /Dxb/IndexQuery，翻页走 /Dxb/PageQuery），自检会跑 2 页。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。"
+  ]
+ },
+ "gaokao.chsi.com.cn-20261220-111124": {
+  "apiPath": "/wap/mdgs/bsszgmd/liststuinfo",
+  "apiUrl": "https://gaokao.chsi.com.cn/wap/mdgs/bsszgmd/liststuinfo",
+  "apiMatch": "/wap/mdgs/bsszgmd/liststuinfo",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "goaYXsyEWlxdO",
+  "pName": "goaYXsyEWlxdP",
+  "enableName": "enable_goaYXsyEWlxd",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "method",
+   "jxId"
+  ],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：method、jxId）。",
+   "预判：没识别出分页字段（PAGING.page 为空），可能只能抓到第 1 页，需要手改 BODY_TEMPLATE/PAGING。"
+  ]
+ },
+ "ggzyjy.gansu.gov.cn-20261219-223404": {
+  "apiPath": "/guestweb4/s",
+  "apiUrl": "https://ggzyjy.gansu.gov.cn/guestweb4/s",
+  "apiMatch": "/guestweb4/s",
+  "httpMethod": "GET",
+  "apiFrom": "observed_get",
+  "oName": "4hP44ZykCTt5O",
+  "pName": "4hP44ZykCTt5P",
+  "enableName": "enable_4hP44ZykCTt5",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "searchWord",
+   "column",
+   "wordPlace",
+   "orderBy",
+   "startTime",
+   "endTime",
+   "pageSize",
+   "pageNum",
+   "timeStamp",
+   "siteCode",
+   "sonSiteCode",
+   "checkHandle",
+   "strFileType",
+   "govWorkBean",
+   "areaSearchFlag",
+   "secondSearchWords",
+   "topical",
+   "pubName",
+   "countKey",
+   "uc",
+   "isSonSite",
+   "left_right_index"
+  ],
+  "paging": {
+   "page": [
+    "pageNum"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": true
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": {
+   "container": {
+    "tag": "div",
+    "classes": [
+     "Residence-permit",
+     "wordGuide"
+    ]
+   },
+   "title": {
+    "tag": "a",
+    "classes": [
+     "fl",
+     "permitT",
+     "titleFont",
+     "titleSelf"
+    ]
+   },
+   "summary": {
+    "tag": "p",
+    "classes": [
+     "summaryFont"
+    ]
+   },
+   "date": {
+    "tag": "span",
+    "classes": [
+     "sourceDateFont"
+    ]
+   },
+   "source": {
+    "tag": "a",
+    "classes": [
+     "permitU",
+     "sourceDateFont"
+    ]
+   },
+   "label": {
+    "tag": "span",
+    "classes": [
+     "columnLabel",
+     "fl",
+     "styleColor"
+    ]
+   }
+  },
+  "htmlTotal": 1243,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（22 个字段：searchWord、column、wordPlace、orderBy、startTime、endTime、pageSize、pageNum…）。",
+   "预判：分页字段 pageNum / pageSize，每页 10 条（页码从 0 开始）。",
+   "预判：没有点开的接口，按导出件里观察到的页面请求认出数据接口（GET /guestweb4/s）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url、date、source、category、summary），解析结果写入 result.json。",
+   "预判：页面里识别到总条数 1243（每页 10 条 → 最大页数 125）。"
+  ]
+ },
+ "pss-system.cponline.cnipa.gov.cn-20261220-103337": {
+  "apiPath": "/api/pubsearch-app-tools/tools/countrycode/countryCodes",
+  "apiUrl": "https://pss-system.cponline.cnipa.gov.cn/api/pubsearch-app-tools/tools/countrycode/countryCodes",
+  "apiMatch": "/api/pubsearch-app-tools/tools/countrycode/countryCodes",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "dX1xbeyMT58WO",
+  "pName": "dX1xbeyMT58WP",
+  "enableName": "enable_dX1xbeyMT58W",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "param",
+   "pagination",
+   "interfaceId"
+  ],
+  "paging": {
+   "page": [
+    "pagination",
+    "page"
+   ],
+   "size": [
+    "pagination",
+    "limit"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [
+   "Authorization",
+   "EncryptAesKey"
+  ],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（3 个字段：param、pagination、interfaceId）。",
+   "预判：分页字段 pagination.page / pagination.limit，每页 20 条。",
+   "预判：接口请求头里有登录/鉴权字段（Authorization、EncryptAesKey），但导出件没有它们的值；采集会缺少登录态（401/跳登录）。可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS。"
+  ]
+ },
+ "qikan.cqvip.com-20261219-120905": {
+  "apiPath": "/Search/SearchList",
+  "apiUrl": "https://qikan.cqvip.com/Search/SearchList",
+  "apiMatch": "/Search/SearchList",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "6HZbKHDjIEcgS",
+  "pName": "6HZbKHDjIEcgT",
+  "enableName": "enable_6HZbKHDjIEcg",
+  "bodyKind": "form",
+  "contentType": "application/x-www-form-urlencoded",
+  "bodyFields": [
+   "searchParamModel"
+  ],
+  "paging": {
+   "page": [
+    "searchParamModel",
+    "PageNum"
+   ],
+   "size": [
+    "searchParamModel",
+    "PageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（1 个字段：searchParamModel）。",
+   "预判：分页字段 searchParamModel.PageNum / searchParamModel.PageSize，每页 20 条。"
+  ]
+ },
+ "www.chinaunicombidding.cn-20261219-204316": {
+  "apiPath": "/api/v1/bizAnno/getAnnoList",
+  "apiUrl": "https://www.chinaunicombidding.cn/api/v1/bizAnno/getAnnoList",
+  "apiMatch": "/api/v1/bizAnno/getAnnoList",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "84V1aF5R3YbNS",
+  "pName": "84V1aF5R3YbNT",
+  "enableName": "enable_84V1aF5R3YbN",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "pageNo",
+   "pageSize",
+   "modeNo"
+  ],
+  "paging": {
+   "page": [
+    "pageNo"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（3 个字段：pageNo、pageSize、modeNo）。",
+   "预判：分页字段 pageNo / pageSize，每页 10 条。"
+  ]
+ },
+ "www.creditchina.gov.cn-20261219-185153": {
+  "apiPath": "/private-api/catalogSearchHome",
+  "apiUrl": "https://public.creditchina.gov.cn/private-api/catalogSearchHome",
+  "apiMatch": "/private-api/catalogSearchHome",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "6BVIhF5m7wQjO",
+  "pName": "6BVIhF5m7wQjP",
+  "enableName": "enable_6BVIhF5m7wQj",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "index",
+   "scenes",
+   "tableName",
+   "searchState",
+   "entityType",
+   "keyword",
+   "page",
+   "pageSize"
+  ],
+  "paging": {
+   "page": [
+    "page"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": [
+    "keyword"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：检测到加速乐外层（X-Via-JSL / __jsluid_*）；生成的采集器遇到 521 会自动过加速乐 JS 挑战，再走瑞数。",
+   "预判：请求模板已识别（8 个字段：index、scenes、tableName、searchState、entityType、keyword、page、pageSize）。",
+   "预判：分页字段 page / pageSize，每页 10 条。",
+   "预判：识别到图形验证码接口，采集时会尝试多算法识别投票校验。"
+  ]
+ },
+ "www.obei.com.cn-20261219-115042": {
+  "apiPath": "/obei-gateway/operation/n/operation/mall/scDynamic",
+  "apiUrl": "https://www.obei.com.cn/obei-gateway/operation/n/operation/mall/scDynamic",
+  "apiMatch": "/obei-gateway/operation/n/operation/mall/scDynamic",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "2Uo41zTI0mt1O",
+  "pName": "2Uo41zTI0mt1P",
+  "enableName": "enable_2Uo41zTI0mt1",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "page",
+   "limit",
+   "searchRequestVo",
+   "searchAggsRequest",
+   "searchKeyword",
+   "zoneCode",
+   "provincesName",
+   "parentZoneCode",
+   "isJdImage"
+  ],
+  "paging": {
+   "page": [
+    "page"
+   ],
+   "size": [
+    "limit"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（9 个字段：page、limit、searchRequestVo、searchAggsRequest、searchKeyword、zoneCode、provincesName、parentZoneCode…）。",
+   "预判：分页字段 page / limit，每页 10 条。"
+  ]
+ },
+ "www.ouyeel.com-20261219-113536": {
+  "apiPath": "/search-ng/queryResource/queryShop",
+  "apiUrl": "https://www.ouyeel.com/search-ng/queryResource/queryShop",
+  "apiMatch": "/search-ng/queryResource/queryShop",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "T0k1m0u5AfREO",
+  "pName": "T0k1m0u5AfREP",
+  "enableName": "enable_T0k1m0u5AfRE",
+  "bodyKind": "multipart",
+  "contentType": "multipart/form-data",
+  "bodyFields": [
+   "criteriaJson"
+  ],
+  "paging": {
+   "page": [
+    "criteriaJson",
+    "pageIndex"
+   ],
+   "size": null,
+   "search": [
+    "criteriaJson",
+    "key_search"
+   ],
+   "mode": "index",
+   "zeroBased": true
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（1 个字段：criteriaJson）。",
+   "预判：分页字段 criteriaJson.pageIndex（页码从 0 开始）。"
+  ]
+ },
+ "www.singlewindow.cn-20261219-133656": {
+  "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
+  "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
+  "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "CKvDhNH2GZibS",
+  "pName": "CKvDhNH2GZibT",
+  "enableName": "enable_CKvDhNH2GZib",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "Head",
+   "Data"
+  ],
+  "paging": {
+   "page": [
+    "Data",
+    "pageNo"
+   ],
+   "size": [
+    "Data",
+    "rowsPerPage"
+   ],
+   "search": [
+    "Data",
+    "keyword"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：Head、Data）。",
+   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
+  ]
+ },
+ "www.singlewindow.cn-20261219-184733": {
+  "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
+  "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
+  "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "CKvDhNH2GZibS",
+  "pName": "CKvDhNH2GZibT",
+  "enableName": "enable_CKvDhNH2GZib",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "Head",
+   "Data"
+  ],
+  "paging": {
+   "page": [
+    "Data",
+    "pageNo"
+   ],
+   "size": [
+    "Data",
+    "rowsPerPage"
+   ],
+   "search": [
+    "Data",
+    "keyword"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：Head、Data）。",
+   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
+  ]
+ },
+ "www.singlewindow.cn-20261219-214844": {
+  "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
+  "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
+  "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "CKvDhNH2GZibS",
+  "pName": "CKvDhNH2GZibT",
+  "enableName": "enable_CKvDhNH2GZib",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "Head",
+   "Data"
+  ],
+  "paging": {
+   "page": [
+    "Data",
+    "pageNo"
+   ],
+   "size": [
+    "Data",
+    "rowsPerPage"
+   ],
+   "search": [
+    "Data",
+    "keyword"
+   ],
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：Head、Data）。",
+   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
+  ]
+ },
+ "zfcg.jxf.gov.cn-20261220-003035": {
+  "apiPath": "/gpcms/rest/web/v2/info/selectInfoForIndex",
+  "apiUrl": "https://zfcg.jxf.gov.cn/gpcms/rest/web/v2/info/selectInfoForIndex",
+  "apiMatch": "/gpcms/rest/web/v2/info/selectInfoForIndex",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "",
+  "pName": "rp5PCSDBGjFIP",
+  "enableName": "",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "currPage",
+   "pageSize",
+   "siteId",
+   "channel",
+   "noticeType",
+   "purchaser",
+   "agency",
+   "operationStartTime",
+   "operationEndTime",
+   "searchKey",
+   "regionCode",
+   "selectTimeName",
+   "cityOrAreal",
+   "requestSource",
+   "_t"
+  ],
+  "paging": {
+   "page": [
+    "currPage"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": true,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（15 个字段：currPage、pageSize、siteId、channel、noticeType、purchaser、agency、operationStartTime…）。",
+   "预判：分页字段 currPage / pageSize，每页 10 条。",
+   "预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。"
+  ]
+ },
+ "zxgk.court.gov.cn-20261220-102439": {
+  "apiPath": "/gkw/shouye/getPage",
+  "apiUrl": "https://zxgk.court.gov.cn/gkw/shouye/getPage",
+  "apiMatch": "/gkw/shouye/getPage",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "lqWVdQzgOVyaO",
+  "pName": "lqWVdQzgOVyaP",
+  "enableName": "enable_lqWVdQzgOVya",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "system",
+   "page"
+  ],
+  "paging": {
+   "page": [
+    "page"
+   ],
+   "size": null,
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaders": {},
+  "extraCookies": {},
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：system、page）。",
+   "预判：分页字段 page。"
+  ]
+ }
+}

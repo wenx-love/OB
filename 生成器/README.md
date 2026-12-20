@@ -19,7 +19,7 @@
 
 ## 它做什么
 
-读 **OB-Recover** 浏览器扩展导出的「一轮挑战」（瑞数或加速乐；`round.json`、`round.secret.json` 里的 `observedSamples`，reproContract 4），生成一套可以直接翻页取数的 Python 项目。本目录是 OB 项目的一部分，配合仓库根目录的 OB-Recover 扩展使用。
+读 **OB-Recover** 浏览器扩展导出的「一轮挑战」（瑞数或加速乐；`round.json`、`round.secret.json` 里的 `observedSamples`，reproContract 4），生成一套可以直接翻页取数的 Python 项目。
 
 1. **分析导出件**：识别目标接口（`clickedRequest`）、请求 Content-Type、请求体模板（含嵌套 JSON 字符串字段；GET 接口取地址参数 `query`）、分页/搜索字段路径（`start` 偏移量 / `pageIndex` 0 起 / `currPage` / `pageSize` / `key_search` …）、嵌套 JSON 字段。
    - 请求体模板里没有分页字段时，从导出件 HTML 的 `<form>` 里找翻页表单（字段名按最后一段认，带点号的如 `pageModel.pageNum` 也认）：自动记下翻页接口、翻页字段和整套表单字段（`PAGING.action` / `PAGING.viaForm` / `PAGING.formFields`）。
@@ -30,9 +30,11 @@
    运行代码/common.py        现场过挑战（瑞数 412/200 或加速乐 521）→ iv8 铸 cookie → 200 → 载入第 2 段脚本 →
                              在 iv8 里发 XHR，拿到被页面脚本加上瑞数参数的请求
    运行代码/翻页获取数据.py   翻页取数：JSON 响应 → 响应数据/result.json；
-                             非 JSON（HTML/文本）响应 → page-N.html / page-N.txt
+                             非 JSON（HTML/文本）响应 → page-N.html / page-N.txt；二进制 → page-N.bin
+   运行代码/config.json       结构化配置（起始/结束页、分页、请求体、签名、输出格式、去重、超时代理等，改配置不用改代码）
    运行代码/一键运行.cmd      双击跑
    源码文件/                  从导出件复制过来的 412.html / 200.html / 脚本
+   响应数据/                  result.json / result.jsonl / result.csv / result.db（及 page-N.html/.txt/.bin）
    ```
 
 3. **界面里直接跑**：不用另开命令行窗口；运行日志显示在「操作日志」。
@@ -45,10 +47,11 @@
 
 - 浅天蓝浅色主题，右上角可一键切换**深色模式**；按系统 DPI 自动选择 100%~250% 图标，适配 150% 缩放。
 - **项目设置**：导出目录、输出目录（留空时与导出目录相同）、起始页、结束页（默认最大页数，可留空）。
-- **操作日志**：扫描预判、生成进度、自检日志实时显示，不弹窗。
-- 生成和自检在**后台线程**执行，窗口保持可响应；生成中「停止采集」会变成 **「取消自检」**，点击立即取消并恢复按钮。
-- 自检通过后 **运行采集** 才可点击；运行中可点 **停止采集**，已完成的页都会保留。
-- 任务正常结束或手动停止后，日志里保存路径右侧会出现 **「打开」** 按钮：只打开本次新写入的结果，优先 `result.json`，其次最后保存的 `page-N.html` / `.txt`。
+- **操作日志**：扫描预判、生成进度、自检日志实时显示，不弹窗；控件最多保留最近约 3000 行，长时间采集也不会越写越卡。
+- 分析导出件、生成项目和自检都在**子进程/后台线程**执行，窗口保持可响应；生成中「停止采集」会变成 **「取消自检」**，点击后按钮显示「取消中…」并保持禁用，等子进程真正退出才恢复操作。
+- 自检通过后 **运行采集** 才可点击；运行前会按界面里的起始页/结束页同步到 `config.json` 和脚本；运行中可点 **停止采集**，已完成的页都会保留。
+- 目录查找、分析导出件、生成项目和自检都在后台线程/子进程执行；生成过程中切换导出/输出目录会取消旧任务；关闭窗口会同步终止正在跑的生成/自检子进程。
+- 任务正常结束或手动停止后，日志里保存路径右侧会出现 **「打开」** 按钮：只打开本次新写入的结果，优先 `result.json`，其次最后保存的 `page-N.html` / `.txt` / `.bin`。
 
 ## Windows 可执行版
 
@@ -76,24 +79,27 @@
 4. 选导出目录 → 扫描 → **生成采集代码** → **运行采集**（界面填起始页；**结束页留空时自动填最大页数**，按第 1 页接口 `totalCount` 和每页条数算出来；结束页也可以手动改小或改大，填的超过最大页数会在操作日志提醒，实际到最大页数/空页自动停）。生成和自检信息只显示在操作日志里（不弹窗）；自检通过后 **运行采集** 按钮才可点击，自检不通过时按钮保持禁用。
 5. 运行中可点击 **停止采集**。等日志显示「采集已停止」后，可在同一窗口重新运行。停止只丢掉正在请求的当前页：JSON 每抓到一页就会更新一次 `result.json`，HTML/文本每页抓到就写入 `page-N` 文件，所以已完成页的数据都会保留。
 6. 结果在 `响应数据/`：
-   - JSON 响应：`result.json`（每抓到一页更新一次，中途停止也保留已完成页）
-   - HTML / 文本响应：`page-<页码>.html` 或 `.txt`，不写 `result.json`
+   - 可解析的 JSON 接口或可解析的 HTML 列表页：主进度 `result.json` 每页原子更新（中途停止保留已完成页）；派生输出按 `config.json` 的 `outputFormats` 生成：`result.jsonl`、`result.csv`（扁平化+清洗标签）、`result.db`（SQLite）
+   - 普通 HTML / 纯文本响应：保存 `page-<页码>.html` / `.txt`，不写 `result.json`；二进制响应保存 `page-<页码>.bin`
+   - 自检使用独立临时目录，不会读写或删除正式 `响应数据/` 里的任何文件
 
 ## 支持能力
 
 | 能力 | 说明 |
 | --- | --- |
 | 瑞数 / 加速乐挑战 | 现场过 412/202/200 或 521，iv8 铸 cookie、载入第 2 段脚本并发 XHR；支持「加速乐外层 + 瑞数内层」双层 |
-| 请求模板推导 | JSON / form / multipart；嵌套 JSON 字符串字段；GET `query`；页面 JS 里的 `JSON.stringify({...})`；隐藏 `input` / `<form>` 默认值 |
-| 分页识别 | `page` / `pageIndex` / `pageNum` / `currPage` / `currentPage` / `pageNumber` / `start` / `offset` / `index` / `size` / `pageSize` / `limit` …；0 起与偏移量区分；名字含 `page` 的数字字段兜底 |
+| 请求模板推导 | JSON / form / multipart / GraphQL（`variables` 内分页）/ JSON-RPC（`params` 内分页）；嵌套 JSON 字符串字段；GET `query`；页面 JS 里的 `JSON.stringify({...})`；隐藏 `input` / `<form>` 默认值 |
+| 分页识别 | `page` / `pageIndex` / `pageNum` / `currPage` / `currentPage` / `pageNumber` / `start` / `offset` / `index` / `size` / `pageSize` / `limit` …；0 起与偏移量区分；名字含 `page` 的数字字段兜底；游标翻页 |
 | 表单翻页 | 搜索表单 + 独立翻页接口：第 1 页按浏览器提交 `<form>` 跳转，结果页载入 iv8 上下文后第 2 页起用 XHR 翻页（自动从结果页表单猜搜索词） |
 | 瑞数 XHR 加密信封 | 请求体/响应体被加密成 `随机字段=0...` 时走 iv8 XHR 往返，请求用加密正文，响应注回 XHR 解密回明文 |
-| 页面 JS 签名 | 接口要 `sign` / `timestamp` 时自动调用页面里的 `getSign` + `jsonMD5ToStr` 并刷新时间戳 |
+| 签名引擎 | 接口要 `sign` / `timestamp` 时：`config.json` 的 `sign.algo` 可选内置模板（`md5_time_path` / `sha1_md5_time_path` / `md5_params_secret` / `hmac_sha256_params`），`sign.js` 可贴自定义 JS 函数（在 iv8 页面上下文执行），留空则沿用页面 `getSign` + `jsonMD5ToStr` |
 | 图形验证码 | 自动识别 `getVerify` / `checkVerify` 流程：取图 → ddddocr 三模型 + RapidOCR + 多种预处理加权投票 → iv8 POST 校验 → 重写 Cookie → 重发 |
-| HTML 列表页 | 没有 JSON 接口时从第 1 页 HTML 推断通用列表结构（`HTML_SPEC`），每页照存 `page-N.html` 同时解析写入 `result.json`（按 url+title 去重） |
+| HTML 列表页 | 导出/运行时自动推断通用列表结构（`HTML_SPEC`，支持标题非 `<a>`、纯文本标题、无 class 表格/列表行，跳过表头和导航）；无 charset 自动按 meta/UTF-8/GBK 解码；每页照存 `page-N.html` 同时解析写入 `result.json`（按 url+title 或标题+日期/摘要去重）；总数识别排除页码/总页数字段 |
 | 登录态请求头 | 读 `round.secret.json` 的 `clickedRequestHeaders` 写入 `EXTRA_HEADERS` / `EXTRA_COOKIES`；旧导出可手填 |
+| 输出格式 | `result.json` 始终写（断点续采依据）；`outputFormats` 控制 `jsonl` / `csv`（扁平化字段 + 清洗 HTML 标签）/ `sqlite`（`result.db` records 表，含 title/url/date/data 列），关闭的格式会清理旧派生文件；支持 `dedupeKey` 跨页去重；派生写入失败会报告并返回非零退出码 |
+| 断点续采 / 运维 | `configHash` 指纹覆盖实际生效请求体/分页/默认值/去重/搜索词（旧结果缺指纹或起始页不同不续采）；游标任务保存 `nextCursor`；每页/汇总输出耗时与预计剩余；`config.json` 可配 `pageDelay`、`requestTimeout`、`proxy`（留空直连、忽略环境代理）等；配置非法时整份拒绝使用默认值 |
 | WAF 频率风控 | 403/429 等待重试（8/16/30s）并自适应上调翻页间隔（0.5 → 5s）；网络抖动 / SSL 错误自动重试 |
-| 增量保存 | 每抓完一页原子更新 `result.json`；中途停止不丢已完成页 |
+| 增量保存 | 每抓完一页原子更新 `result.json`（及 CSV/SQLite）；中途停止不丢已完成页 |
 | 通用规则 | 没有内置任何站点特例（`KNOWN_SITES` 为空）；遇到新站问题只加通用规则 |
 
 ### 细分说明
@@ -114,22 +120,29 @@
 - **GET 接口**要样例里有 `query`（地址参数的原文）。没有的只拿得到参数名，用新版扩展重新导出一次。
 - 要采集的接口由导出时的 `clickedRequest` 决定；没点开接口时只能从 `observedRequests` 猜。
 - 瑞数参数依赖页面脚本改写 XHR；iv8 **会跳过 `type=module` 脚本**，只靠 module 签名或页面逻辑的站可能跑不通。
-- 分页字段靠样例里的名字推断；认不出时改生成出来的 `运行代码/翻页获取数据.py`（`PAGING`、`BODY_TEMPLATE`）或 `common.py`。
+- 分页字段靠样例里的名字推断；认不出时优先改生成项目的 `运行代码/config.json`（`paging`、`bodyTemplate`、`startPage`、`endPage`、`outputFormats`、`sign` 等；脚本里的同名常量仍兼容），也可直接改 `翻页获取数据.py` / `common.py`。
 - **iv8 对某些页面脚本会原生崩溃**（已遇到：jQuery 触发 `NodeList::CreateFromNativeCollection - collection is null`，进程以 `0xC0000005` 退出，Python 捕获不到）。加载第 2 段脚本时会跳过常见大 UI 库（jquery / vue / element-ui / polyfill / react / angular / lodash / moment / echarts …）；别的脚本仍可能触发。
-- **业务签名**：若接口要页面自己算的 `sign`/`timestamp` 头，生成的采集器会自动调用页面里的这两个函数算签名并刷新 `timestamp`；其他签名算法目前不支持。
+- **业务签名**：若接口要页面自己算的 `sign`/`timestamp` 头，默认自动调用页面里的 `getSign` + `jsonMD5ToStr`；其他常见算法可在 `config.json` 的 `sign` 段配置 `algo` / `secret` / `header` / `timeHeader` / `pathHeader`，或用 `js` 填一段在页面上下文执行的 JS 函数（参数 `url, path, params, time, secret`，返回 headers 对象）。更复杂的签名（AES/RSA/瑞数外层参数）仍需按导出 JS 调整。
 - **加速乐**：纯加速乐项目过完挑战直接请求接口（`ctx=None`），页面 JS 签名（`SIGN_MODE`）和瑞数 XHR 加密不适用；导出件要带接口样例才能自动认模板和分页。
+- **分页/总数增强（2026-12-20）**：JSON 响应除了 totalCount 还支持 `totalPages/pageCount` 和 `hasNext/hasMore/isLast` 判断停止；同一轮里后一页的总数和第 1 页不一致会打提醒并仍按第 1 页计算（防认错字段）；请求模板里有 `nextCursor/scrollId/pageToken/searchAfter/cursor` 等字符串字段且没有页码字段时按游标翻页（把响应里的下一页游标填回该字段，没游标或 hasNext=false 停）。生成的 `翻页获取数据.py` 顶部可手填 `TOTAL_PATH`、`TOTAL_PAGES_PATH`、`PAGE_FIELD`、`PAGE_ZERO_BASED` 覆盖自动识别。
+- **断点续采 / 数据完整性**：`RESUME = True`（默认）时，只有 `result.json` 带匹配的 `configHash`、`startPage` 一致、数据类型一致、且（游标模式下）保存了有效 `nextCursor` 才续采；旧结果缺指纹或配置/页码不一致会提示并从头抓。每次提交先原子写 `result.json`：首轮/续采/出现新列时全量重建 JSONL/CSV/SQLite，之后每页只增量追加本页新行，追加失败会自动在下一页强制全量重建并报告；派生写入失败保留旧文件并报错。非法页码范围、空首页、没成功保存任何页时不会覆盖原有结果；`MAX_PAGES` 缺失/为 0 按 200 安全上限；非结构化响应自动模式无翻页依据时只抓 1 页，重复 JSON 连续两页相同会自行停止。
+- **自检隔离与子进程**：界面点「生成采集代码」后，自检通过 `--selftest` 在独立子进程里跑，并使用独立临时输出目录，不写/不删正式 `响应数据/`；生成/自检的日志按位置增量 UTF-8 解码实时显示。取消时保持「取消中…」和按钮禁用，后台线程/子进程真正退出后才解锁；超时或关窗会终止活动子进程。
+- **配置与界面同步**：`config.json` 先完整校验再一次性应用（任一字段非法整份回退默认并打印原因）；重新生成会保留已有运行参数（startPage/endPage/resume/dedupeKey/输出格式/签名/延迟等），结构模板和分页按新导出更新；界面改完起始/结束页点运行前会同步到 `config.json` 和脚本，写入失败会提示并禁用/阻止运行。
 - 挑战轮约 **6 分钟**过期；生成的采集器每次运行都会现场重新拿一轮（瑞数 412/202 或加速乐 521 → cookie → 200）。
 - 没有内置任何站点特例（`KNOWN_SITES` 为空）。
 
 ## 目录
 
 ```
-生成采集器.py            主程序（界面 + 分析 + 生成模板）
+生成采集器.py            主程序（界面 + 分析 + 生成 + 自检子进程入口）
+templates.py             代码模板（COMMON_T / COLLECT_T / RUN_CMD_T）
+html_list.py             通用 HTML 列表解析库（HTML_LIB，生成器和生成的采集脚本共用）
+tests/                   回归测试（真实导出样本快照 + 各功能测试；见 tests/README.md）
 collector_ui/            界面包（theme.py 浅色/深色主题、图标、任务子进程管理）
 main.py                  读导出件用（round_file / load_round，兼容新旧文件名）
 启动生成器.cmd            双击启动
 生成采集器-windows-x64.zip  Windows 可执行版（Git LFS）
-screenshot.png           README 界面截图
+screenshot.png           界面截图
 ```
 
 ## 许可

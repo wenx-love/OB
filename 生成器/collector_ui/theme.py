@@ -10,7 +10,7 @@ LIGHT = dict(
     text="#152f49", label="#324f68", muted="#546e87", hint="#5e758c", thumb="#bfd5e7",
     accent="#8bceff", active="#72c1ff", on_accent="#0c385e", focus="#2989d4",
     tint="#e7f4ff", hover="#d3ecff", blue="#17629e", selection="#c3e5ff",
-    log="#f5faff", disabled="#e3ecf5", inactive="#708499",
+    log="#f9fcff", open_bg="#bde4ff", disabled="#e3ecf5", inactive="#708499",
     danger="#b43146", stop="#ffebee", stop_hover="#ffdade",
 )
 DARK = dict(
@@ -18,7 +18,7 @@ DARK = dict(
     text="#eef7ff", label="#d1e4f6", muted="#abc2d7", hint="#92abc2", thumb="#49667f",
     accent="#83c8ff", active="#a1d6ff", on_accent="#0c385e", focus="#69baff",
     tint="#233f59", hover="#2c5171", blue="#9dd6ff", selection="#295679",
-    log="#122133", disabled="#213245", inactive="#849bb0",
+    log="#152537", open_bg="#a6d9ff", disabled="#213245", inactive="#849bb0",
     danger="#ffabb5", stop="#492e3b", stop_hover="#613746",
 )
 
@@ -123,14 +123,13 @@ class Theme:
         page, card, field = c['page'], c['card'], c['field']
         s.configure('.', background=card, foreground=c['text'], font=self.font(), borderwidth=0)
         s.configure('Page.TFrame', background=page)
-        s.configure('Title.TLabel', background=page, font=self.font(24, 'bold'))
         s.configure('Caption.TLabel', background=page, foreground=c['muted'], font=self.font(13))
         s.configure('Heading.TLabel', font=self.font(17, 'bold'))
         self._shape('Badge.TLabel', 10, card, c['tint'], c['tint'])
         s.configure('Badge.TLabel', padding=p(4))
         s.configure('Field.TLabel', foreground=c['label'])
         s.configure('Hint.TLabel', background=field, foreground=c['hint'])
-        s.configure('Empty.TLabel', background=c['log'], foreground=c['muted'])
+        s.configure('Empty.TLabel', background=c['log'], foreground=c['muted'], font=self.font(15))
         self._shape('Card.TFrame', 17, page, card, c['line'])
         self._shape('Log.TFrame', 11, card, c['log'], c['log'])
         self._shape('Field.TEntry', 10, card, field, c['border'], [
@@ -154,10 +153,10 @@ class Theme:
 
         button('Tool', card, (14, 8), c['tint'], c['blue'], c['hover'])
         button('Quiet', card, (9, 4), card, c['muted'], c['tint'], size=13)
-        button('Open', c['log'], (18, 5), c['accent'], c['on_accent'], c['active'], radius=8, bold=True)
-        button('Mode', page, (15, 6), card, c['label'], c['hover'], border=c['line'], radius=18)
-        button('Action', page, (19, 10), card, c['blue'], c['hover'], border=c['border'], bold=True)
-        button('Primary', page, (19, 10), c['accent'], c['on_accent'], c['active'], bold=True)
+        button('Open', c['log'], (18, 5), c['open_bg'], c['on_accent'], c['accent'], radius=8, size=15, bold=True)
+        button('Mode', card, (15, 4), card, c['label'], c['hover'], border=c['line'], radius=16)
+        button('Action', page, (12, 10), card, c['blue'], c['hover'], border=c['border'], bold=True)
+        button('Primary', page, (12, 10), c['accent'], c['on_accent'], c['active'], bold=True)
         button('Stop', page, (19, 10), c['stop'], c['danger'], c['stop_hover'])
         s.layout('Vertical.TScrollbar', [('Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
             ('Vertical.Scrollbar.thumb', {'sticky': 'nsew'})]})])
