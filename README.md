@@ -15,6 +15,7 @@
   <a href="#功能特性">功能特性</a> ·
   <a href="#核心技术">核心技术</a> ·
   <a href="#瑞数">瑞数</a> ·
+  <a href="#生成器">生成器</a> ·
   <a href="#使用方法">面板操作</a> ·
   <a href="#目录结构">目录结构</a> ·
   <a href="#已验证与已知限制">已知限制</a>
@@ -276,6 +277,8 @@ var u = await J.AESDecrypt(c, t);        // data 解密位置
 > [!IMPORTANT]
 > `round.secret.json` 包含 Cookie 原值和业务数据，请勿随导出目录一起分享。
 
+导出的目录可以直接交给下方的 [生成器](#生成器) 生成可翻页取数的 Python 采集项目。
+
 <details>
 <summary><strong>识别规则、导出文件与大小限制</strong></summary>
 
@@ -290,6 +293,23 @@ var u = await J.AESDecrypt(c, t);        // data 解密位置
 **样本限制**：按时间顺序最多保留 10 条，每个路径默认保留第一条。所选请求一定保留，同一路径以选中的那次为准。查询参数和请求体各限 16 KB，响应体限 1 MB，超出部分截断；样本合计最多 4 MB。
 
 </details>
+
+## 生成器
+
+[`生成器/`](./生成器/) 是把「导出这一轮」得到的目录变成**可翻页采集项目**的配套工具（Windows 图形界面）：读 `round.json` / `round.secret.json` 里的请求/响应样例，生成一套可以直接运行的 Python 采集项目，现场过瑞数 / 加速乐挑战并自动翻页取数。
+
+<p align="center">
+  <img src="./生成器/screenshot.png" alt="生成采集器界面" width="640">
+</p>
+
+- **不装环境直接用**：下载 [`生成器/生成采集器-windows-x64.zip`](./生成器/生成采集器-windows-x64.zip)（约 250 MB，Git LFS），解压后双击 `生成采集器.exe`。里面已带 Python 3.13、tkinter、iv8、requests、ddddocr / onnxruntime、RapidOCR。
+- **从源码运行**：64 位 Windows + Python 3.13，`pip install iv8==0.1.4 requests ddddocr rapidocr_onnxruntime`，然后双击 [`生成器/启动生成器.cmd`](./生成器/启动生成器.cmd) 或 `python 生成器/生成采集器.py`。
+
+**用法**：在瑞数页面点开要采集的那条接口请求 → 点「导出这一轮」保存目录 → 打开生成器，选导出目录 →「扫描」→「生成采集代码」→ 自检通过后「运行采集」。生成的项目包含 `运行代码/common.py`（现场过挑战、iv8 铸 cookie、在 iv8 里发 XHR）和 `运行代码/翻页获取数据.py`（翻页取数，结果写到 `响应数据/result.json`，HTML/文本按页存 `page-N.html` / `.txt`）。
+
+生成前会先按导出件离线**预判**（加密信封、请求模板、分页字段、验证码、签名、登录态请求头等），生成后自动把第 1 页**试跑自检**；自检不通过时「运行采集」保持禁用。支持分页/搜索字段识别（含表单翻页）、瑞数 XHR 加密请求体/响应体、图形验证码多算法识别、HTML 列表页解析、登录态请求头、WAF 频率风控重试与每页增量保存；界面可切换深浅色主题，生成在后台线程执行、可随时「取消自检」，任务结束后可直接点「打开」查看结果。
+
+详细说明、支持能力与已知限制见 [`生成器/README.md`](./生成器/README.md)。
 
 ## 使用方法
 
@@ -372,6 +392,7 @@ ob-recover/
 │  │  ├─ sandbox/            # 隔离沙箱页
 │  │  └─ workers/            # 解码分析 Worker
 │  └─ types/
+├─ 生成器/                    # 生成器：导出件 → 可翻页采集项目（界面 + 预判/自检；含 Windows 可执行版 zip）
 ├─ scripts/cli.ts            # 命令行工具（不用浏览器，纯静态还原单个文件）
 ├─ dist/                     # 已构建扩展（可直接加载）
 ├─ vite.config.ts

@@ -1,0 +1,137 @@
+<div align="center">
+
+<img src="screenshot.png" alt="生成采集器界面" width="780">
+
+# 生成采集器
+
+**把 OB-Recover 导出的瑞数 / 加速乐「一轮挑战」导出件，一键生成可直接翻页取数的 Python 采集项目**
+
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D4)
+![UI](https://img.shields.io/badge/UI-Tkinter-8bceff)
+![Rules](https://img.shields.io/badge/规则-通用·无站点硬编码-2ea44f)
+
+[Windows 可执行版](#windows-可执行版) · [源码运行](#源码运行) · [使用流程](#使用流程) · [支持能力](#支持能力) · [已知限制](#已知限制)
+
+</div>
+
+---
+
+## 它做什么
+
+读 **OB-Recover** 浏览器扩展导出的「一轮挑战」（瑞数或加速乐；`round.json`、`round.secret.json` 里的 `observedSamples`，reproContract 4），生成一套可以直接翻页取数的 Python 项目。本目录是 OB 项目的一部分，配合仓库根目录的 OB-Recover 扩展使用。
+
+1. **分析导出件**：识别目标接口（`clickedRequest`）、请求 Content-Type、请求体模板（含嵌套 JSON 字符串字段；GET 接口取地址参数 `query`）、分页/搜索字段路径（`start` 偏移量 / `pageIndex` 0 起 / `currPage` / `pageSize` / `key_search` …）、嵌套 JSON 字段。
+   - 请求体模板里没有分页字段时，从导出件 HTML 的 `<form>` 里找翻页表单（字段名按最后一段认，带点号的如 `pageModel.pageNum` 也认）：自动记下翻页接口、翻页字段和整套表单字段（`PAGING.action` / `PAGING.viaForm` / `PAGING.formFields`）。
+   - 分页字段兜底：名字含 `page` 的数字字段（如 `fooPageCur`）也能认出来；`index` / `idx` 在无其它线索时按页码处理。
+2. **生成采集项目**：
+
+   ```
+   运行代码/common.py        现场过挑战（瑞数 412/200 或加速乐 521）→ iv8 铸 cookie → 200 → 载入第 2 段脚本 →
+                             在 iv8 里发 XHR，拿到被页面脚本加上瑞数参数的请求
+   运行代码/翻页获取数据.py   翻页取数：JSON 响应 → 响应数据/result.json；
+                             非 JSON（HTML/文本）响应 → page-N.html / page-N.txt
+   运行代码/一键运行.cmd      双击跑
+   源码文件/                  从导出件复制过来的 412.html / 200.html / 脚本
+   ```
+
+3. **界面里直接跑**：不用另开命令行窗口；运行日志显示在「操作日志」。
+4. **预判 + 生成后自检**：扫描和点「生成采集代码」时，先按导出件离线预判并写入操作日志（是否瑞数 XHR 加密信封、请求模板字段、分页字段和每页条数、验证码接口、页面签名、是否有样例、登录态请求头是否缺失等）；生成完自动把第 1 页试跑一次（GUI 显示在操作日志；`--gen` 也打印结果）；表单翻页（`PAGING.viaForm`）的项目自动跑两页（第 1 页搜索提交 + 第 2 页翻页）并核对两页内容不同。失败时会把生成的 `BODY_KIND` 在 json / form / multipart 之间换着试，成功就保留改动；接口明确返回 400/401/404… 或页面没有保护脚本时直接判定失败，不再无意义重试。
+5. **自测命令行**（可选）：`python 生成采集器.py --gen <导出目录> <输出目录>`、`python 生成采集器.py --run <生成的项目目录>`。
+
+**加速乐支持**：导出件里有 `X-Via-JSL` 响应头、`__jsluid_*` / `__jsl_clearance_*` Cookie、`521` 状态，或 `challengeKind: "jiasule"` 就按加速乐处理；同时有 `r='m'` / `$_ts` / `challengeJs` 就是「加速乐外层 + 瑞数内层」。加速乐 521 的 JS 挑战由生成的 `common.py` 现场用 iv8 过（最多 6 轮，含 `go(...)` 延时写 cookie），不需要导出挑战脚本；纯加速乐站点过完挑战后直接请求接口（`ctx=None`），双层站过完外层再走瑞数。
+
+## 界面说明
+
+- 浅天蓝浅色主题，右上角可一键切换**深色模式**；按系统 DPI 自动选择 100%~250% 图标，适配 150% 缩放。
+- **项目设置**：导出目录、输出目录（留空时与导出目录相同）、起始页、结束页（默认最大页数，可留空）。
+- **操作日志**：扫描预判、生成进度、自检日志实时显示，不弹窗。
+- 生成和自检在**后台线程**执行，窗口保持可响应；生成中「停止采集」会变成 **「取消自检」**，点击立即取消并恢复按钮。
+- 自检通过后 **运行采集** 才可点击；运行中可点 **停止采集**，已完成的页都会保留。
+- 任务正常结束或手动停止后，日志里保存路径右侧会出现 **「打开」** 按钮：只打开本次新写入的结果，优先 `result.json`，其次最后保存的 `page-N.html` / `.txt`。
+
+## Windows 可执行版
+
+[`生成采集器-windows-x64.zip`](./生成采集器-windows-x64.zip)（约 250 MB）解压后得到 `生成采集器.exe` 整个目录，**不用装 Python**，64 位 Windows 直接双击运行（里面已带 Python 3.13、tkinter、iv8、requests、ddddocr/onnxruntime、RapidOCR）。
+
+> 仓库里的 zip 用 Git LFS 存储；直接点进文件页后下载（或 `git lfs pull`）。
+
+## 源码运行
+
+**环境**
+
+- **64 位 Windows** + **Python 3.13**（iv8 的原生扩展是 `cp313-win_amd64`）
+- `pip install iv8==0.1.4 requests ddddocr rapidocr_onnxruntime`（ddddocr + RapidOCR 用于图形验证码多算法识别）
+- tkinter（Python 自带）
+
+> `iv8` 约 160 MB，是运行瑞数挑战脚本用的浏览器级 V8 环境。
+
+**启动**：`python 生成采集器.py`，或者双击 `启动生成器.cmd`。
+
+## 使用流程
+
+1. 用 OB-Recover 扩展打开目标瑞数站。**导出前在面板里点开你要采集的那条接口请求**（它会被记进 `clickedRequest`）。
+2. 点「导出这一轮」，选一个目录保存。
+3. 启动本工具：`python 生成采集器.py`，或者双击 `启动生成器.cmd`。
+4. 选导出目录 → 扫描 → **生成采集代码** → **运行采集**（界面填起始页；**结束页留空时自动填最大页数**，按第 1 页接口 `totalCount` 和每页条数算出来；结束页也可以手动改小或改大，填的超过最大页数会在操作日志提醒，实际到最大页数/空页自动停）。生成和自检信息只显示在操作日志里（不弹窗）；自检通过后 **运行采集** 按钮才可点击，自检不通过时按钮保持禁用。
+5. 运行中可点击 **停止采集**。等日志显示「采集已停止」后，可在同一窗口重新运行。停止只丢掉正在请求的当前页：JSON 每抓到一页就会更新一次 `result.json`，HTML/文本每页抓到就写入 `page-N` 文件，所以已完成页的数据都会保留。
+6. 结果在 `响应数据/`：
+   - JSON 响应：`result.json`（每抓到一页更新一次，中途停止也保留已完成页）
+   - HTML / 文本响应：`page-<页码>.html` 或 `.txt`，不写 `result.json`
+
+## 支持能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 瑞数 / 加速乐挑战 | 现场过 412/202/200 或 521，iv8 铸 cookie、载入第 2 段脚本并发 XHR；支持「加速乐外层 + 瑞数内层」双层 |
+| 请求模板推导 | JSON / form / multipart；嵌套 JSON 字符串字段；GET `query`；页面 JS 里的 `JSON.stringify({...})`；隐藏 `input` / `<form>` 默认值 |
+| 分页识别 | `page` / `pageIndex` / `pageNum` / `currPage` / `currentPage` / `pageNumber` / `start` / `offset` / `index` / `size` / `pageSize` / `limit` …；0 起与偏移量区分；名字含 `page` 的数字字段兜底 |
+| 表单翻页 | 搜索表单 + 独立翻页接口：第 1 页按浏览器提交 `<form>` 跳转，结果页载入 iv8 上下文后第 2 页起用 XHR 翻页（自动从结果页表单猜搜索词） |
+| 瑞数 XHR 加密信封 | 请求体/响应体被加密成 `随机字段=0...` 时走 iv8 XHR 往返，请求用加密正文，响应注回 XHR 解密回明文 |
+| 页面 JS 签名 | 接口要 `sign` / `timestamp` 时自动调用页面里的 `getSign` + `jsonMD5ToStr` 并刷新时间戳 |
+| 图形验证码 | 自动识别 `getVerify` / `checkVerify` 流程：取图 → ddddocr 三模型 + RapidOCR + 多种预处理加权投票 → iv8 POST 校验 → 重写 Cookie → 重发 |
+| HTML 列表页 | 没有 JSON 接口时从第 1 页 HTML 推断通用列表结构（`HTML_SPEC`），每页照存 `page-N.html` 同时解析写入 `result.json`（按 url+title 去重） |
+| 登录态请求头 | 读 `round.secret.json` 的 `clickedRequestHeaders` 写入 `EXTRA_HEADERS` / `EXTRA_COOKIES`；旧导出可手填 |
+| WAF 频率风控 | 403/429 等待重试（8/16/30s）并自适应上调翻页间隔（0.5 → 5s）；网络抖动 / SSL 错误自动重试 |
+| 增量保存 | 每抓完一页原子更新 `result.json`；中途停止不丢已完成页 |
+| 通用规则 | 没有内置任何站点特例（`KNOWN_SITES` 为空）；遇到新站问题只加通用规则 |
+
+### 细分说明
+
+- **加速乐**：导出件里有 `X-Via-JSL` 响应头、`__jsluid_*` / `__jsl_clearance_*` Cookie、`521` 状态，或 `challengeKind: "jiasule"` 就按加速乐处理。当前 OB-Recover 插件的「导出这一轮」只在瑞数页面显示，纯加速乐站的导出需要插件侧另补，不在本仓库；但生成器侧已能识别并现场过 521。
+- **表单翻页（`PAGING.viaForm`）**：请求体模板里没有分页字段时，从导出件 HTML 的 `<form>` 里找翻页表单，字段名按最后一段认（带点号如 `pageModel.pageNum` 也认）。生成的项目第 1 页按浏览器提交 `<form>` 的方式做页面跳转 POST，拿到结果页后把结果页（含保护脚本）载入新的 iv8 上下文，后续翻页在结果页上下文里用 iv8 发 XHR（相对地址），由该页保护脚本给请求加瑞数参数。
+- **没有样例时**（接口返回 HTML，或导出时停在首页）：请求体模板依次从页面隐藏 `input` 里的 JSON（如 `preSearchParamModelJson` → `searchParamModel`）、页面 `<form>` 的字段里找；完全没有可认的接口时用页面里的 POST 表单当接口；导出时的页面地址本身是 POST 接口时，挑战/加载页面改用站点根。
+- **瑞数 XHR 加密请求体 / 响应体**：部分站点的保护脚本会把请求体、响应体加密成 `随机字段=0...` 信封串（如 `1xMnGSpN=0...`），不是 JSON。生成器会从页面 JS 里的 `data: JSON.stringify({...})` 反推请求体结构（默认值取页面隐藏 input），并让生成的采集器走 iv8 XHR 往返。页面 JS 里找不到请求结构时仍需手改 `BODY_TEMPLATE`。
+- **图形验证码（可选自动识别）**：导出页面的脚本里能认出验证码接口（如 `verify/getVerify` + `verify/checkVerify` + `verifyInput`）时，生成的 `翻页获取数据.py` 会写 `CAPTCHA = {...}`；接口返回验证码/请刷新重试类错误（10001/40001 等）时自动取图 → 多算法识别投票 → POST 校验 → 重写页面脚本会写的 Cookie → 重发请求。识别算法：ddddocr 默认/old/beta 三个模型，灰度放大 / 最大对比通道 / Otsu 二值三种图像预处理，再加 RapidOCR 第二引擎；各结果按置信度加权投票（日志会打印 `验证码候选：...`），失败换新图重试（默认 4 次，可在 `CAPTCHA["tries"]` 里改）；认不出接口时 `CAPTCHA = {}` 不影响原流程。
+- **服务端渲染的 HTML 列表页（没有 JSON 接口）**：如果数据请求就是页面文档本身（`GET 页面地址`，响应 `text/html`，没有业务 XHR），没有 `clickedRequest` 时生成器会从 `observedRequests` 里按「同站 + Document + 路径与页面一致 + 带分页参数（`pageNum`/`pageNo`/`page`/`start` 等）」自动认出接口，分页参数从页面地址的 query 取；随后从导出的第 1 页 HTML 自动推断通用列表结构（重复的记录容器 + 标题链接/日期/摘要/来源/栏目标签，不含站点专用规则），生成 `HTML_SPEC`。采集时每页仍保存 `page-N.html`，同时按 `HTML_SPEC` 解析每条记录（`title`、`url`、`date`、`source`、`category`、`summary`）写入 `result.json`（按 url+title 跨页去重），并从页面隐藏 input 或「相关结果 N 个 / 共 N 条」等文字里取总条数算最大页数。认不出列表结构或站点返回的不是列表页时，维持原行为：只存 `page-N.html` / `page-N.txt`，不写 `result.json`。
+- **接口要登录态/鉴权头**：插件改完后会在 `round.secret.json` 里写 `clickedRequestHeaders`（点开请求的实际请求头值，如 `Authorization`、`EncryptAesKey`、`language` 和 Cookie）；生成器会读出来写进 `common.py` 的 `EXTRA_HEADERS` / `EXTRA_COOKIES`，采集时带上（Cookie 并进 session）。旧导出没有这个字段时，预判会提示「接口请求头里有登录/鉴权字段但导出件没有值」，可在生成的 `common.py` 里手填 `EXTRA_HEADERS`（如 `"Authorization": "Bearer ..."`）补登录态；token 过期需重新导出或更新。
+- **结束页 / 最大页数**：界面结束页默认留空，生成时由第 1 页返回的 `totalCount / 每页条数` 自动算出最大页数并填入（如 5），用户可手动改小/改大；填的超过最大页数会提醒，采集时到最大页数或空页自动停止。生成的 `翻页获取数据.py` 里 `END_PAGE = 0` 表示自动抓完所有页（另有 `MAX_PAGES = 200` 安全上限），`result.json` 的 `endPage` 写实际最后一页。
+- **翻页频率 / WAF 拦截**：翻页太快会被部分 WAF 按频率风控返回 403 HTML（不是接口业务错误）。生成的采集器默认每页间隔 `PAGE_DELAY = 0.5` 秒（另有 0~0.5s 随机抖动）；遇到 WAF 403/429 时按 `WAF_RETRY_WAITS = (8, 16, 30)` 等待重试，并自动把翻页间隔按 `PAGE_DELAY_STEPS = (0.5, 1.0, 2.0, 4.0, 5.0)` 逐级上调（上限 `PAGE_DELAY_MAX = 5.0` 秒）测试，重试成功后后续页面沿用新的间隔；可在 `翻页获取数据.py` 顶部调整。
+
+## 已知限制
+
+- **需要 `observedSamples`**（`reproContract` 4 的导出）。老导出（reproContract 3 及以前）没有请求体/响应样例，无法自动推模板。
+- **GET 接口**要样例里有 `query`（地址参数的原文）。没有的只拿得到参数名，用新版扩展重新导出一次。
+- 要采集的接口由导出时的 `clickedRequest` 决定；没点开接口时只能从 `observedRequests` 猜。
+- 瑞数参数依赖页面脚本改写 XHR；iv8 **会跳过 `type=module` 脚本**，只靠 module 签名或页面逻辑的站可能跑不通。
+- 分页字段靠样例里的名字推断；认不出时改生成出来的 `运行代码/翻页获取数据.py`（`PAGING`、`BODY_TEMPLATE`）或 `common.py`。
+- **iv8 对某些页面脚本会原生崩溃**（已遇到：jQuery 触发 `NodeList::CreateFromNativeCollection - collection is null`，进程以 `0xC0000005` 退出，Python 捕获不到）。加载第 2 段脚本时会跳过常见大 UI 库（jquery / vue / element-ui / polyfill / react / angular / lodash / moment / echarts …）；别的脚本仍可能触发。
+- **业务签名**：若接口要页面自己算的 `sign`/`timestamp` 头，生成的采集器会自动调用页面里的这两个函数算签名并刷新 `timestamp`；其他签名算法目前不支持。
+- **加速乐**：纯加速乐项目过完挑战直接请求接口（`ctx=None`），页面 JS 签名（`SIGN_MODE`）和瑞数 XHR 加密不适用；导出件要带接口样例才能自动认模板和分页。
+- 挑战轮约 **6 分钟**过期；生成的采集器每次运行都会现场重新拿一轮（瑞数 412/202 或加速乐 521 → cookie → 200）。
+- 没有内置任何站点特例（`KNOWN_SITES` 为空）。
+
+## 目录
+
+```
+生成采集器.py            主程序（界面 + 分析 + 生成模板）
+collector_ui/            界面包（theme.py 浅色/深色主题、图标、任务子进程管理）
+main.py                  读导出件用（round_file / load_round，兼容新旧文件名）
+启动生成器.cmd            双击启动
+生成采集器-windows-x64.zip  Windows 可执行版（Git LFS）
+screenshot.png           README 界面截图
+```
+
+## 许可
+
+仅供学习与授权的安全测试使用。
