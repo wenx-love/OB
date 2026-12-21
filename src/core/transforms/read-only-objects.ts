@@ -75,6 +75,7 @@ export interface ObjectInlineRecord {
 }
 
 export type ObjectRejectCode =
+  | 'namespace-alias'
   | 'global-binding'
   | 'eval-or-with'
   | 'reassigned'
@@ -436,7 +437,7 @@ function isCalleeSlot(m: NodePath): boolean {
 }
 
 /** 成员表达式所处的位置是不是写入（赋值左侧、自增、delete、for-in/of 左侧、解构目标） */
-function isWriteContext(m: NodePath): boolean {
+export function isWriteContext(m: NodePath): boolean {
   const p = m.parentPath;
   if (!p) return false;
   if (p.isAssignmentExpression() && p.node.left === m.node) return true;

@@ -41,6 +41,7 @@ import {
   type SourceRange,
 } from './transforms/control-flow-recovery.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
+import { inlineNamespaceAlias } from './transforms/namespace-alias.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
 import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
 import { inlinePureDecoders, newPureDecodeState } from './transforms/pure-decoders.js';
@@ -77,6 +78,7 @@ export type RestoredViewRule =
   | 'object-constant'
   | 'object-proxy-call'
   | 'object-assembly'
+  | 'namespace-alias'
   | 'array-constant'
   | 'decoded-local'
   | 'eval-annotation'
@@ -834,9 +836,23 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-12-02（DeepSeek 复核 weiling：weilingURL = … 没有 var）：隐式全局只在第一次赋值那一行末尾说明，不替它补声明
   // （补了以后「名字 in window」在赋值前就为真，别的脚本用 let 声明的同名全局也不再被赋值，行为就变了）
   const lineNotes = semanticRecords.map((r) => r.note ?? '');
-  for (const g of implicitGlobalAssignments(ast as any)) {
-    const text = '隐式全局：' + g.name + ' 在本脚本里没有声明，这里的赋值写到全局对象上（原文如此；严格模式下若没有这个全局变量会报错）';
-    addLineNote(g.id, lineNotes, text);
+  const globals = implicitGlobalAssignments(ast);
+  const aliases = inlineNamespaceAlias(ast, globals);
+  const expanded = new Map<t.Identifier, string>();
+  objectRejections.push(...aliases.rejected);
+  for (const alias of aliases.applied) {
+    expanded.set(alias.id, [...new Set(alias.reads.map((r) => r.target))].join('、'));
+    addLineNote(alias.init, lineNotes, alias.global ? '全局别名（假定引用不变）' : '局部别名');
+    for (const { member, target } of alias.reads) {
+      raws.push({ rule: 'namespace-alias', start: member.start ?? null, end: member.end ?? null, inexact: false, derivedText: compactCode(member), replaced: target });
+    }
+  }
+  if (aliases.applied.length) scopes.changed();
+  for (const g of globals) {
+    let text = '隐式全局：' + g.name + ' 在本脚本里没有声明，这里的赋值写到全局对象上（原文如此；严格模式下若没有这个全局变量会报错）';
+    if (expanded.has(g.id)) {
+      text += '。成员读取按 ' + expanded.get(g.id) + ' 显示，假设全局名称是普通数据属性且其他脚本不改写引用';
+    } else addLineNote(g.id, lineNotes, text);
     const o = typeof g.id.start === 'number' ? mapStart(g.id.start) : null;
     const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
     changes.push({ kind: 'static', rule: 'implicit-global', line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });

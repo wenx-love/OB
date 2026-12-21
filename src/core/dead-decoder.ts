@@ -6,7 +6,7 @@
  *   - 字符串数组 A：函数声明（函数体里有字符串数组字面量）或 var A = [字符串…]；
  *   - 解码函数 D：与 A 同一作用域的函数声明（或 var D = function …），函数体里用到 A 或别的 D；
  *   - 旋转调用 R（可以没有）：语句、或语句里逗号序列的一项，形如 (function (…) { …push(…shift())… })(A, 字面量)；
- *   - A 与每个 D 的全部引用、赋值都在 A、D、R 自己里面（别名声明已由 removeUnusedAliases 删掉；还剩引用就说明有调用没换成值）；
+ *   - A 与每个 D 的全部引用、赋值都在 A、D、R 自己里面，或只剩从未使用的 const 解码别名链；
  *   - 执行时只碰它们自己：A、D、R 里读到的外部名字只有 A、D 和不改动外部状态的内置函数（parseInt、String、decodeURIComponent……），
  *     没有 this；赋值、自增、delete 的对象只能是函数里自己的变量或 A、D（D.cache = {} 这类）；
  *   - A、D 的名字不出现在剩下代码的任何字符串里（eval / new Function / setTimeout 的字符串代码可能按名字调用它们），
@@ -115,6 +115,7 @@ function selfContained(root: NodePath, allowed: Set<Binding>): boolean {
 function dynamicCodeOutside(ast: File, skip: t.Node[]): boolean {
   let risk = false;
   traverse(ast as any, {
+    WithStatement(p: NodePath) { if (!insideAny(p.node, skip)) risk = true; },
     'Identifier|MemberExpression'(p: NodePath) {
       if (risk || insideAny(p.node, skip)) return;
       let name = '';
@@ -150,6 +151,31 @@ function namedInStrings(ast: File, names: string[], skip: t.Node[]): boolean {
   return hit;
 }
 
+/** const outer = decode; function use() { const inner = outer; … }
+ * 只收集最终没人用的链，随解码器一起删。任何一处还有调用、写入、导出等，整组保留。
+ * 转发 const 时还要排除暂时性死区：源别名必须是语句列表开头的第一项，且读取写在它后面。
+ */
+function unusedDecoderAliases(decoder: Binding, inside: t.Node[]): Binding[] | null {
+  const queue = [decoder];
+  for (const source of queue) {
+    for (const ref of source.referencePaths) {
+      if (source === decoder && insideAny(ref.node, inside)) continue;
+      const d = ref.parentPath;
+      if (!d?.isVariableDeclarator() || d.node.init !== ref.node || !t.isIdentifier(d.node.id)) return null;
+      const decl = d.parentPath;
+      if (!decl.isVariableDeclaration({ kind: 'const' }) || decl.listKey !== 'body') return null;
+      const alias = d.scope.getBinding(d.node.id.name);
+      if (!alias || alias.path !== d || !alias.constant) return null;
+      if (source !== decoder) {
+        const stmt = source.path.parentPath!;
+        if (source.path.key !== 0 || stmt.key !== 0 || (source.path.node.end ?? Infinity) > (ref.node.start ?? -1)) return null;
+      }
+      queue.push(alias);
+    }
+  }
+  return queue.slice(1);
+}
+
 export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
   freshScopes(ast);
   const out: DeadDecoderRemoval[] = [];
@@ -178,6 +204,7 @@ export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
     }
     // 解码函数：同一作用域、用到 A 或别的 D、引用都在 A / D / R 里（反复找到不再增加）
     const Ds: Binding[] = [];
+    const aliases: Binding[] = [];
     const nodes = (): t.Node[] => [holder, ...rotations.map((r) => r.node), ...Ds.map((d) => functionNode(d)!).filter(Boolean), ...Ds.map((d) => d.path.node)];
     let grew = true;
     while (grew) {
@@ -190,8 +217,10 @@ export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
         const usesMachinery = [A, ...Ds].some((m) => m.referencePaths.some((r) => within(r.node, declNode)));
         if (!usesMachinery) continue;
         const inside = [...nodes(), declNode];
-        if (!X.referencePaths.every((r) => insideAny(r.node, inside))) continue;
         if (!X.constantViolations.every((v) => insideAny(v.node, inside))) continue;
+        const unused = unusedDecoderAliases(X, inside);
+        if (!unused) continue;
+        aliases.push(...unused);
         Ds.push(X);
         grew = true;
       }
@@ -204,12 +233,16 @@ export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
     if (!selfContained(holderPath, allowed)) continue;
     if (!Ds.every((d) => selfContained(d.path, allowed))) continue;
     if (!rotations.every((r) => selfContained(r, allowed))) continue;
-    const names = [A.identifier.name, ...Ds.map((d) => d.identifier.name)];
+    const names = [A, ...Ds, ...aliases].map((b) => b.identifier.name);
     if (namedInStrings(ast, names, all)) continue;
     if (dynamicCodeOutside(ast, all)) continue;
     const global = A.scope.path.isProgram();
     const rec: DeadDecoderRemoval = { removed: [], names, global };
     const note = (n: t.Node, what: string): void => { rec.removed.push({ start: n.start ?? null, end: n.end ?? null, text: what, what }); };
+    for (const alias of aliases.reverse()) {
+      note(alias.path.node, '（删除：解码别名 ' + alias.identifier.name + ' 已没有调用）');
+      alias.path.remove();
+    }
     for (const r of rotations) {
       note(r.node, '（删除：旋转字符串数组 ' + A.identifier.name + ' 的代码，只改动这个数组）');
       const host = r.parentPath!;
@@ -230,14 +263,46 @@ export function removeDeadDecoders(ast: File): DeadDecoderRemoval[] {
 /** 浏览器里本来就有的全局属性：给它们赋值是有意为之（导航、事件处理），不算隐式全局 */
 const WINDOW_PROPS = new Set(['location', 'name', 'status', 'defaultStatus', 'opener', 'length', 'origin', 'closed', 'top', 'parent', 'self', 'frames', 'document', 'history', 'navigator']);
 
+/** 解码尚未完成时，赋值前的逗号项还在。只有旋转函数、表和它的直接调用者都不访问业务代码，
+ * 才能排除这一步提前调用后面提升的函数声明（函数可能读到赋值之前的全局对象）。 */
+function followsIsolatedRotation(p: NodePath<t.AssignmentExpression>): boolean {
+  const seq = p.parentPath;
+  if (!seq.isSequenceExpression() || seq.node.expressions.length !== 2 || seq.node.expressions[1] !== p.node ||
+      !seq.parentPath.isExpressionStatement() || !seq.parentPath.parentPath.isProgram()) return false;
+  const [call] = seq.get('expressions');
+  if (!call.isCallExpression()) return false;
+  const arg = call.node.arguments[0];
+  if (!t.isIdentifier(arg) || !rotationCallOf(call, arg.name)) return false;
+  const table = call.scope.getBinding(arg.name);
+  if (!table?.path.isFunctionDeclaration() || !arrayHolder(table)) return false;
+  const allowed = new Set([table]);
+  for (const ref of table.referencePaths) {
+    const fn = ref.getFunctionParent();
+    if (!fn?.isFunctionDeclaration() || !fn.node.id || !fn.parentPath.isProgram()) continue;
+    const binding = table.scope.getBinding(fn.node.id.name);
+    if (binding?.path === fn) allowed.add(binding);
+  }
+  const group = [...allowed];
+  const inside = [call.node, ...group.map((b) => b.path.node)];
+  return selfContained(call, allowed) && group.every((b) =>
+    b.constantViolations.every((v) => insideAny(v.node, inside)) && selfContained(b.path, allowed));
+}
+
+export interface ImplicitGlobalAssignment {
+  name: string;
+  id: t.Identifier;
+  afterRotation: boolean;
+}
+
 /**
  * 隐式全局（DeepSeek 复核 weiling：weilingURL = … 没有 var）：给本脚本里哪里都没声明的名字赋值，会写到全局对象上，严格模式下会报错。
  * 不能替它补上声明（补了以后「weilingURL in window」在赋值前就为真，别的脚本用 let 声明的同名全局也不再被赋值），只在第一次赋值的那一行末尾说明。
  * 返回每个名字第一次赋值的标识符节点（调用方加行尾注释）
  */
-export function implicitGlobalAssignments(ast: File): { name: string; id: t.Identifier }[] {
+export function implicitGlobalAssignments(ast: File): ImplicitGlobalAssignment[] {
+  freshScopes(ast);
   const seen = new Set<string>();
-  const out: { name: string; id: t.Identifier }[] = [];
+  const out: ImplicitGlobalAssignment[] = [];
   const plain = (n: t.AssignmentExpression): boolean => n.operator === '=' && t.isIdentifier(n.left) && !/^on[a-z]+$/.test(n.left.name) && !WINDOW_PROPS.has(n.left.name);
   traverseWhere(ast, (n) => n.type === 'AssignmentExpression' && plain(n), {
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
@@ -246,7 +311,7 @@ export function implicitGlobalAssignments(ast: File): { name: string; id: t.Iden
       const name = left.name;
       if (seen.has(name) || p.scope.getBinding(name)) return;
       seen.add(name);
-      out.push({ name, id: left });
+      out.push({ name, id: left, afterRotation: t.isObjectExpression(p.node.right) && followsIsolatedRotation(p) });
     },
   } as any);
   return out;
