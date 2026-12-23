@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<datastore>
+  <totalrecord>9</totalrecord><totalpage>3</totalpage>
+  <recordset>
+    <record><![CDATA[<li><a href="/a">新书到馆公告</a><b>2026-06-03</b></li>]]></record>
+    <record><![CDATA[<li><a href="/b">闭馆维护通知</a><b>2026-06-02</b></li>]]></record>
+    <record><![CDATA[<li><a href="/c">讲座时间调整</a><b>2026-06-01</b></li>]]></record>
+  </recordset>
+</datastore>

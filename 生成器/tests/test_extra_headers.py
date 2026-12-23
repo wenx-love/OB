@@ -87,4 +87,21 @@ sec2["clickedRequestHeaders"] = {"Authorization": "Bearer DICTVAL", "language": 
 i3 = g.analyze_round(work2)
 assert i3["extraHeaders"] == {"Authorization": "Bearer DICTVAL", "language": "en"}, i3["extraHeaders"]
 print("dict shape OK")
+
+# 5) addedParams 同名的动态保护头不静态重放（瑞数 hHp4Kgam 这类每次现算）
+work3 = _tmp_root / "pss-round-sim3"
+shutil.copytree(src, work3)
+metap = work3 / "round.json"
+meta3 = json.loads(metap.read_text(encoding="utf-8"))
+meta3["addedParams"] = ["dynToken"]
+metap.write_text(json.dumps(meta3, ensure_ascii=False), encoding="utf-8")
+sec3 = json.loads((work3 / "round.secret.json").read_text(encoding="utf-8"))
+sec3["clickedRequestHeaders"] = [
+    {"name": "Authorization", "value": "Bearer STATIC123"},
+    {"name": "dynToken", "value": "STALE-DYNAMIC-TOKEN"},
+]
+(work3 / "round.secret.json").write_text(json.dumps(sec3, ensure_ascii=False), encoding="utf-8")
+i4 = g.analyze_round(work3)
+assert i4["extraHeaders"] == {"Authorization": "Bearer STATIC123"}, i4["extraHeaders"]
+print("addedParams dynamic header filtered OK")
 print("EXTRA HEADERS TESTS PASSED")

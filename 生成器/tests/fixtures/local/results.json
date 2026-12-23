@@ -1,0 +1,15 @@
+{
+  "startPage": 1,
+  "endPage": 2,
+  "totalCount": 6,
+  "pageSize": 3,
+  "completed": true,
+  "rows": [
+    {"id": 1, "title": "春季图书目录", "category": {"label": "图书"}},
+    {"id": 2, "title": "夏季书展安排", "category": {"label": "活动"}},
+    {"id": 3, "title": "秋季阅读清单", "category": {"label": "图书"}},
+    {"id": 4, "title": "志愿者招募", "category": {"label": "活动"}},
+    {"id": 5, "title": "周末开放时间", "category": {"label": "通知"}},
+    {"id": 2, "title": "夏季书展修订版", "note": "只在第六条出现"}
+  ]
+}

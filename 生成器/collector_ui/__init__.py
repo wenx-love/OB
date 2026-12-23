@@ -4,6 +4,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
+from .log import LogText
 from .theme import Theme
 
 
@@ -168,6 +169,8 @@ class Window:
         if busy and not self._running and not self._generating:
             self.hide_result()
             self.text.see('end-1c')
+        if self._generating and not busy and self.text.compare('end-1c', '!=', 'end-1c linestart'):
+            self.append_log('\n')
         self._generating = bool(busy)
         if not busy:
             self._generating_cancelling = False
@@ -187,10 +190,13 @@ class Window:
         bar.pack(fill='x')
         self._heading(bar, '操作日志', 'terminal').pack(side='left')
         self._button(bar, '清空', 'clear', lambda: self.text.delete('1.0', 'end'), 'Quiet').pack(side='right')
+        self.focus_button = ttk.Button(bar, text='只看重点', command=self._toggle_details,
+                                       style='Quiet.TButton', cursor='hand2')
+        self.focus_button.pack(side='right', padx=(0, p(6)))
         body = ttk.Frame(card, style='Log.TFrame', padding=(p(14), p(10)))
         body.pack(fill='both', expand=True)
-        self.text = tk.Text(body, width=1, height=1, wrap='word', font=('Cascadia Mono', -p(15)),
-                            relief='flat', highlightthickness=0, borderwidth=0, spacing3=p(5), padx=p(1))
+        self.text = LogText(body, width=1, height=1, wrap='word', font=self.theme.font(15),
+                            relief='flat', highlightthickness=0, borderwidth=0, spacing2=p(2), spacing3=p(5), padx=p(1))
         scroll = ttk.Scrollbar(body, command=self.text.yview)
 
         def scroll_position(first, last):
@@ -202,7 +208,7 @@ class Window:
 
         self.text.configure(yscrollcommand=scroll_position)
         self.text.pack(fill='both', expand=True)
-        self._color_log()
+        self.text.apply_theme(self.theme)
         empty = ttk.Label(body, text='操作信息会显示在这里', style='Empty.TLabel')
         self._icon(empty, 'empty', 'top')
 
@@ -225,11 +231,19 @@ class Window:
         # 长行换行或移除内嵌按钮时，Tk 可能已经显示末行，但滚动比例还没更新到 1。
         return self.text.yview()[1] >= 1.0 or self.text.bbox('end-1c') is not None
 
-    def append_log(self, text):
+    def append_log(self, text, *, tag=None):
         """追加前已在底部才跟随；上翻时由 Text 保持当前阅读位置。"""
         follow = self._at_log_end()
-        self.text.insert('end', text)
+        self.text.append(text, tag=tag, selftest=self._generating)
         self.trim_log()
+        if follow:
+            self.text.see('end-1c')
+
+    def _toggle_details(self):
+        follow = self._at_log_end()
+        focused = self.text.tag_cget('detail', 'elide') != '1'
+        self.text.tag_configure('detail', elide=focused)
+        self.focus_button.configure(text='显示全部' if focused else '只看重点')
         if follow:
             self.text.see('end-1c')
 
@@ -249,7 +263,7 @@ class Window:
         pos = self.text.search(name, 'end-1c', stopindex='run_start', backwards=True, nocase=True)
         if not pos or self.text.get(pos, f'{pos} lineend').rstrip().casefold() != name.casefold():
             # 日志可能被清空，或刚写完文件就停止，来不及打印路径。
-            self.text.insert('end', f'保存到：{name}\n')
+            self.text.append(f'保存到：{name}\n')
             pos = 'end-2c'
         self.open_button = ttk.Button(self.text, text='打开', style='Open.TButton',
                                       cursor='hand2', command=command)
@@ -276,18 +290,13 @@ class Window:
         except tk.TclError:
             pass
 
-    def _color_log(self):
-        c = self.theme.colors
-        self.text.configure(background=c['log'], foreground=c['text'], insertbackground=c['text'],
-                            selectbackground=c['selection'], selectforeground=c['text'])
-
     def _toggle_theme(self):
         dark = not self.theme.dark
         self.theme.apply(dark)
         for widget, name in self.icons.items():
             widget.configure(image=self.theme.icons[dark][name])
         self.mode.configure(text='浅色模式' if dark else '深色模式')
-        self._color_log()
+        self.text.apply_theme(self.theme)
         if sys.platform == 'win32':
             # Windows 10/11 的原生标题栏也跟随主题。
             hwnd = ctypes.c_void_p(int(self.root.frame(), 0))

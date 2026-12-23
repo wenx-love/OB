@@ -11,7 +11,7 @@ LIGHT = dict(
     accent="#8bceff", active="#72c1ff", on_accent="#0c385e", focus="#2989d4",
     tint="#e7f4ff", hover="#d3ecff", blue="#17629e", selection="#c3e5ff",
     log="#f9fcff", open_bg="#bde4ff", disabled="#e3ecf5", inactive="#708499",
-    danger="#b43146", stop="#ffebee", stop_hover="#ffdade",
+    success="#14704f", warning="#975507", danger="#b43146", stop="#ffebee", stop_hover="#ffdade",
 )
 DARK = dict(
     page="#101c2a", card="#19293b", line="#293e53", field="#122133", border="#395269",
@@ -19,7 +19,7 @@ DARK = dict(
     accent="#83c8ff", active="#a1d6ff", on_accent="#0c385e", focus="#69baff",
     tint="#233f59", hover="#2c5171", blue="#9dd6ff", selection="#295679",
     log="#152537", open_bg="#a6d9ff", disabled="#213245", inactive="#849bb0",
-    danger="#ffabb5", stop="#492e3b", stop_hover="#613746",
+    success="#77e0b1", warning="#ffca80", danger="#ffabb5", stop="#492e3b", stop_hover="#613746",
 )
 
 
@@ -154,7 +154,6 @@ class Theme:
         button('Tool', card, (14, 8), c['tint'], c['blue'], c['hover'])
         button('Quiet', card, (9, 4), card, c['muted'], c['tint'], size=13)
         button('Open', c['log'], (18, 5), c['open_bg'], c['on_accent'], c['accent'], radius=8, size=15, bold=True)
-        button('Mode', card, (15, 4), card, c['label'], c['hover'], border=c['line'], radius=16)
         button('Action', page, (12, 10), card, c['blue'], c['hover'], border=c['border'], bold=True)
         button('Primary', page, (12, 10), c['accent'], c['on_accent'], c['active'], bold=True)
         button('Stop', page, (19, 10), c['stop'], c['danger'], c['stop_hover'])

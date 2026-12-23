@@ -102,8 +102,7 @@ finally:
 lg = log()
 assert not popups, popups
 assert "自检通过（json）：10 条" in lg
-assert "该搜索条件最大页数：315 页" in lg
-assert "结束页默认填入最大页数：315" in lg
+assert "结束页：315（已按最大页数填写，可修改）" in lg
 assert "生成完成，可以点击「运行采集」。" in lg
 assert app.end_var.get() == "315"
 assert app.generated == out_ok and view.runnable is True
@@ -144,8 +143,8 @@ finally:
     gen.selftest_with_variants = orig_selftest
 lg = log()
 assert not popups, popups
-assert "提醒：你填的结束页 999 超过当前搜索条件最大页数 315" in lg
-assert "生成完成，可以点击「运行采集」。（注意上面的结束页提醒）" in lg
+assert "提醒：结束页 999 超过最大页数 315。采集将在最后一页自动停止。" in lg
+assert "生成完成，可以点击「运行采集」。" in lg
 assert app.generated == out_warn and states()["run"] == "enabled"
 print("结束页超最大页数: 仅日志提醒, 不弹窗: OK")
 
@@ -178,7 +177,7 @@ lg = log()
 assert not popups, popups
 assert "自检失败：第 1 页返回 403" in lg
 assert "试过：json(✗)、form(✗)" in lg
-assert "生成完成，但自检未通过：「运行采集」按钮已禁用" in lg
+assert "自检未通过，「运行采集」已禁用。" in lg
 assert app.generated is None and view.runnable is False
 assert states() == {"run": "disabled", "gen": "enabled", "scan": "enabled", "stop": "disabled"}, states()
 print("自检失败: 无弹窗, 按钮状态:", states())
@@ -201,7 +200,7 @@ app.end_var.set("abc")
 app.on_generate()
 lg = log()
 assert not popups, popups
-assert "结束页格式不对：结束页请填正整数" in lg
+assert "结束页格式不对。请填写正整数" in lg
 assert app.generated is None and states()["run"] == "disabled"
 print("结束页格式不对: 仅日志, 运行采集禁用: OK")
 

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """验证：自检日志实时流到界面；确定性失败/viaForm 不重试；取消时保持禁用直到子进程/线程退出。"""
 import importlib.util, sys, io, time, tempfile, shutil
+import json
 from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
+REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 spec = importlib.util.spec_from_file_location("gen", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)
@@ -95,7 +96,6 @@ with tempfile.TemporaryDirectory(prefix="selftest-variant-") as _td:
 print("stream output collect: OK")
 
 # 3) 界面：实时流日志 + 取消自检
-gs = Path(r"D:\我的资料库\Desktop\瑞数测试\ggzyjy.gansu.gov.cn-20261219-223404")
 root = g.create_root()
 errors = []
 root.report_callback_exception = lambda *exc: errors.append(exc)
@@ -113,6 +113,19 @@ def pump(until, timeout=15.0):
 
 ui_tmpdir = tempfile.TemporaryDirectory(prefix="selftest-stream-ui-")
 ui_root = Path(ui_tmpdir.name)
+# 这组测试只检查日志与取消流程，不依赖用户电脑上保存的历史导出件。
+gs = ui_root / "fixture"
+gs.mkdir()
+(gs / "seed.html").write_text("<html><body>fixture</body></html>", encoding="utf-8")
+(gs / "round.json").write_text(json.dumps({
+    "url": "https://example.invalid/", "status": {"stage1": 200},
+    "clickedRequest": {"method": "POST", "type": "XHR", "host": "example.invalid",
+                       "path": "/items", "bodyNames": ["page"], "contentType": "application/json"},
+}), encoding="utf-8")
+(gs / "round.secret.json").write_text(json.dumps({"observedSamples": [{
+    "method": "POST", "path": "/items", "body": json.dumps({"page": 1}),
+    "response": json.dumps({"items": [{"id": 1}]}), "responseContentType": "application/json",
+}]}), encoding="utf-8")
 out = ui_root / "gen_stream_out"
 
 # fake selftest_with_variants 实时输出后确定性失败：界面应立即逐段看到日志，只跑一次
