@@ -6,10 +6,11 @@
  */
 import _traverse from '@babel/traverse';
 import * as t from '@babel/types';
-import type { NodePath } from '@babel/traverse';
+import type { Binding, NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { parseCode } from './parser.js';
 import { arrayTableReads, type TableRead } from './array-tables.js';
+import { rotatedTable, rotationTarget } from './string-rotation.js';
 
 const traverse = (
   typeof _traverse === 'function' ? _traverse : (_traverse as any).default
@@ -152,14 +153,14 @@ export function discoverDecoders(
   try {
     const ast = parseCode(source);
     const functions = collectFunctions(ast, source);
-    const callCounts = countCallsPerName(ast);
+    const { counts, rotatedReaders } = collectCallFeatures(ast);
     const fnIndex = indexFunctionNodes(ast);
     const tableReads = programTableReads(ast);
     const candidates: CandidateDecoder[] = [];
 
     for (const fn of functions) {
       if (!fn.name) continue; // 匿名函数暂不追踪调用位置
-      const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex, tableReads);
+      const candidate = analyzeFunction(fn, ast, source, counts, fnIndex, tableReads, rotatedReaders);
       if (candidate) candidates.push(candidate);
     }
 
@@ -169,7 +170,7 @@ export function discoverDecoders(
     for (const c of candidates) {
       if (c.name) {
         c.callSites = collectCallSites(ast, c.name, source, scriptId, scriptUrl);
-        // 用真实调用数更新（可能比 countCallsPerName 更精确）
+        // 用真实调用数更新（可能比按名字统计更精确）
         c.callCount = c.callSites.length;
       }
     }
@@ -186,6 +187,8 @@ export function discoverDecoders(
     };
   }
 }
+
+const EXTERNAL_ROTATION = '读取的字符串数组由外部旋转语句初始化';
 
 /**
  * 2026-12-02 政采云湖南站（o.alicdn.com …/jquery.min.js）：自替换解码函数
@@ -224,6 +227,10 @@ function addSelfReplacingOuters(ast: File, functions: DiscoveredFunction[], cand
       const existing = candidates.find((x) => x.kind === fn.kind && x.location.start === fn.location.start);
       if (existing) {
         if (rank(conf) > rank(existing.confidence)) existing.confidence = conf;
+        if (c.hasRotation && !existing.hasRotation) {
+          existing.hasRotation = true;
+          existing.evidence.push(EXTERNAL_ROTATION);
+        }
         if (!existing.evidence.includes(ev)) existing.evidence.push(ev);
         return;
       }
@@ -357,7 +364,8 @@ function analyzeFunction(
   source: string,
   callCounts: Map<string, number>,
   fnIndex: Map<string, t.Function>,
-  tableReads: Map<t.Node, TableRead> = new Map(),
+  tableReads: Map<t.Node, TableRead>,
+  rotatedReaders: Set<t.Function>,
 ): CandidateDecoder | null {
   if (!fn.name) return null;
 
@@ -380,8 +388,9 @@ function analyzeFunction(
   const hasIndexOffset = detectIndexOffset(body, fn.paramNames);
   const { hasAccess, arrayName } = detectStringArrayAccess(funcNode, fn.paramNames);
   const hasBase64 = detectBase64(body, tableReads);
-  const hasRC4 = detectRC4(body);
-  const hasRotation = detectRotation(body);
+  const hasRC4 = detectRC4(funcNode);
+  const externalRotation = rotatedReaders.has(funcNode);
+  const hasRotation = externalRotation || detectRotation(body);
   const hasReverse = detectReverseJoin(body);
   // 自己有带值的 return（notDecoderShape 已经查过；嵌套函数里的不算）
   const hasReturn = true;
@@ -421,7 +430,7 @@ function analyzeFunction(
   }
   if (hasRC4) {
     score += 1;
-    evidence.push('存在 RC4 特征（charCodeAt / % 256 / XOR）');
+    evidence.push('存在 RC4 特征（256 项置换表、charCodeAt 和异或）');
   }
   if (hasReverse) {
     score += 1;
@@ -429,7 +438,7 @@ function analyzeFunction(
   }
   if (hasRotation) {
     score += 1;
-    evidence.push('内部含有旋转逻辑（push/shift 循环）');
+    evidence.push(externalRotation ? EXTERNAL_ROTATION : '内部含有旋转逻辑（push/shift 循环）');
   }
   if (callCount >= 10) {
     score += 3;
@@ -691,30 +700,31 @@ function detectBase64(body: t.Statement[], tableReads: Map<t.Node, TableRead> = 
   return found;
 }
 
-/** 检测 RC4：charCodeAt + % 256 + XOR(^) */
-function detectRC4(body: t.Statement[]): boolean {
-  let hasCharCodeAt = false;
-  let hasModulo = false;
-  let hasXor = false;
-
-  const visitor = {
-    MemberExpression(path: any) {
-      const node = path.node as t.MemberExpression;
-      if (t.isIdentifier(node.property, { name: 'charCodeAt' })) hasCharCodeAt = true;
-    },
-    BinaryExpression(path: any) {
-      const node = path.node as t.BinaryExpression;
-      if (node.operator === '%') {
-        if (t.isNumericLiteral(node.right) && node.right.value === 256) hasModulo = true;
+/** RC4 往往写在内层辅助函数里。各项证据必须在同一个函数里凑齐，不能把普通字符异或算作 RC4。 */
+function detectRC4(fn: t.Function): boolean {
+  let found = false;
+  t.traverseFast(fn, (part) => {
+    if (found || !t.isFunction(part)) return;
+    let loop = false, permutation = false, byteIndex = false, charCode = false, xor = false;
+    walkOwn(part, (n) => {
+      if (t.isLoop(n)) loop = true;
+      else if (t.isCallExpression(n) && methodTarget(n, 'charCodeAt')) charCode = true;
+      else if (t.isBinaryExpression(n)) {
+        if (n.operator === '^') xor = true;
+        if ((n.operator === '%' && numericValue(n.right) === 256) ||
+            (n.operator === '&' && numericValue(n.right) === 255)) byteIndex = true;
+      } else if (t.isAssignmentExpression(n)) {
+        if (n.operator === '^=') xor = true;
+        // KSA 初始化 S[i] = i，或交换中的 S[i] = S[j]。
+        const { left, right } = n;
+        if (n.operator === '=' && t.isMemberExpression(left) && left.computed &&
+            ((t.isIdentifier(right) && t.isIdentifier(left.property, { name: right.name })) ||
+             (t.isMemberExpression(right) && right.computed && t.isNodesEquivalent(left.object, right.object)))) permutation = true;
       }
-      if (node.operator === '^') hasXor = true;
-    },
-    AssignmentExpression(path: any) {
-      if ((path.node as t.AssignmentExpression).operator === '^=') hasXor = true;
-    },
-  };
-  traverseBody(body, visitor);
-  return hasCharCodeAt && (hasModulo || hasXor);
+    });
+    found = loop && permutation && byteIndex && charCode && xor;
+  });
+  return found;
 }
 
 /** 检测 x.split(…).reverse().join(…)：把字符串拆开、倒序再拼回（2026-12-06 同花顺 chameleon 的 Vn） */
@@ -783,12 +793,7 @@ function detectRotation(body: t.Statement[]): boolean {
   let found = false;
   traverseBody(body, {
     CallExpression(path: any) {
-      const n = path.node as t.CallExpression;
-      for (const [put, take] of [['push', 'shift'], ['unshift', 'pop']] as const) {
-        const target = methodTarget(n, put);
-        const from = target && methodTarget(n.arguments[0], take);
-        if (target && from && t.isNodesEquivalent(target, from)) found = true;
-      }
+      if (rotationTarget(path.node)) found = true;
     },
   });
   return found;
@@ -979,20 +984,42 @@ function detectClosureVariables(funcNode: t.Node, ast: File, paramNames: string[
 // 调用统计
 // ─────────────────────────────────────────────────────────────
 
-/** 统计整个 AST 中每个函数名被调用的次数 */
-function countCallsPerName(ast: File): Map<string, number> {
+/** 一次遍历统计调用次数并定位外部旋转的字符串表。 */
+function collectCallFeatures(ast: File) {
   const counts = new Map<string, number>();
-
+  const tables = new Set<Binding>();
   traverse(ast, {
     CallExpression(path) {
       const callee = path.node.callee;
-      let name: string | null = null;
-      if (t.isIdentifier(callee)) name = callee.name;
-      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+      if (t.isIdentifier(callee)) counts.set(callee.name, (counts.get(callee.name) ?? 0) + 1);
+      else if (t.isFunctionExpression(callee) || t.isArrowFunctionExpression(callee)) {
+        const table = rotatedTable(path);
+        if (table) tables.add(table);
+      }
     },
   });
 
-  return counts;
+  // 从表沿引用走到 const m = R(); m[i]。只跟随不变的表别名，调用解码器的业务函数不继承标记。
+  const rotatedReaders = new Set<t.Function>();
+  for (const table of tables) {
+    for (const ref of table.referencePaths) {
+      let value = ref;
+      if (table.path.isFunctionDeclaration()) {
+        const call = ref.parentPath;
+        if (!call?.isCallExpression() || call.node.callee !== ref.node || call.node.arguments.length) continue;
+        value = call;
+      }
+      const use = value.parentPath;
+      if (use?.isVariableDeclarator() && use.node.init === value.node && t.isIdentifier(use.node.id)) {
+        const alias = use.scope.getBinding(use.node.id.name);
+        if (alias?.constant && alias.path.node === use.node) tables.add(alias);
+      } else if (use?.isMemberExpression() && use.node.object === value.node && use.node.computed && use.isReferenced()) {
+        const reader = use.getFunctionParent();
+        if (reader) rotatedReaders.add(reader.node);
+      }
+    }
+  }
+  return { counts, rotatedReaders };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1019,12 +1046,25 @@ function safeSlice(source: string, start: number, end: number): string {
 
 /** 数值常量（含负号）：索引偏移必须是常量；`param + 变量` 是普通运算，不是偏移 */
 function isNumericConst(node: t.Node): boolean {
-  if (t.isNumericLiteral(node)) return true;
-  if (t.isUnaryExpression(node, { operator: '-' }) || t.isUnaryExpression(node, { operator: '+' })) return isNumericConst(node.argument);
-  if (t.isParenthesizedExpression(node)) return isNumericConst(node.expression);
+  return numericValue(node) !== null;
+}
+
+function numericValue(node: t.Node): number | null {
+  if (t.isNumericLiteral(node)) return node.value;
+  if (t.isParenthesizedExpression(node)) return numericValue(node.expression);
+  if (t.isUnaryExpression(node) && (node.operator === '-' || node.operator === '+')) {
+    const v = numericValue(node.argument);
+    return v === null ? null : node.operator === '-' ? -v : v;
+  }
   // 2026-12-02 政采云湖南站：obfuscator.io 的 numbersToExpressions 把常量写成 -0x1fcc+0x72f+0x1*0x19ba，仍是常量
-  if (t.isBinaryExpression(node) && (node.operator === '+' || node.operator === '-' || node.operator === '*')) return isNumericConst(node.left) && isNumericConst(node.right);
-  return false;
+  if (t.isBinaryExpression(node) && (node.operator === '+' || node.operator === '-' || node.operator === '*')) {
+    const a = numericValue(node.left);
+    if (a === null) return null;
+    const b = numericValue(node.right);
+    if (b === null) return null;
+    return node.operator === '+' ? a + b : node.operator === '-' ? a - b : a * b;
+  }
+  return null;
 }
 
 /**

@@ -44,6 +44,8 @@ export interface FieldWriter {
    * 2026-12-04 用户（mashangpa 请求头 m）：只按名字找，把哈希库里的 this.m = 32768 也列了出来
    */
   toHeader?: boolean;
+  /** 请求头从全局属性取值时，同脚本里为它赋值的右侧表达式。只给静态位置，不是本次执行的证明。 */
+  valueSources?: { start: number; end: number; line: number; column: number; text: string }[];
   /**
    * 字段名在这一处写的是一个变量（var R = "X-Sign"; r.headers[R] = …）：变量名、声明时给的字面量、声明的位置。
    * 这个变量只在声明时给了一个字符串字面量、之后没再赋值，所以按那个字面量认（见 constString）
@@ -54,6 +56,12 @@ export interface FieldWriter {
    * join：在这里拼起来（obj.m = val2 + "丨" + val / 1000、`${a}|${b}`、[a, b].join(…)）。别的（函数调用、字面量……）不给
    */
   value?: 'read' | 'join';
+}
+
+function writtenValue(node: t.Node): t.Node | undefined {
+  if (t.isObjectProperty(node)) return node.value;
+  if (t.isAssignmentExpression(node)) return node.right;
+  if (t.isCallExpression(node)) return node.arguments[1];
 }
 
 /** 写进去的值：读现成的值、还是在这里拼起来的（见 FieldWriter.value） */
@@ -85,32 +93,126 @@ function namesIn(n: t.Node | null | undefined, at?: NodePath): string[] {
 const HEADERISH = /header/i;
 const isHeaderish = (n: t.Node | null | undefined, at?: NodePath): boolean => namesIn(n, at).some((s) => HEADERISH.test(s));
 
-/**
- * 写进去的对象是个变量，名字看不出来，可它在别处被当成请求头用了：{ headers: G }、x.headers = G、new Headers(G)、setHeaders(G)。
- * 2026-12-07 回归扫描：G["x-trace"] = …; send({ headers: G }) 原来只算「同名属性」；同一个脚本里另有一处明确写进请求头的，
- * 这两处真正的写入就被筛掉了。按作用域找这个变量的每一处引用
- */
-function usedAsHeaders(p: NodePath, obj: t.Node | null | undefined): boolean {
-  if (!t.isIdentifier(obj)) return false;
-  const b = p.scope.getBinding(obj.name);
-  if (!b) return false;
-  return b.referencePaths.some((r) => {
-    const par = r.parentPath;
-    if (!par) return false;
-    const n: any = par.node;
-    if (par.isObjectProperty() && n.value === r.node && !par.parentPath?.isObjectPattern()) { const k = keyOf(n.key, n.computed); return !!k && HEADERISH.test(k); }
-    if (par.isAssignmentExpression() && n.right === r.node) return isHeaderish(n.left, par);
-    if ((par.isCallExpression() || par.isNewExpression()) && n.arguments.includes(r.node)) return isHeaderish(n.callee, par);
-    return false;
-  });
+// 同一脚本的词法变量用声明节点区分；只有未绑定的名字和经典脚本的顶层 var 才与全局属性互通。
+// top / parent / frames 可能是别的窗口，不能和本窗口合并。
+const HEADER_GLOBALS = new Set(['window', 'globalThis', 'self']);
+type HeaderRef = t.Identifier | string;
+type HeaderDefinition = { left: t.Node; right: t.Expression; fn: t.Node | null };
+interface HeaderIndex {
+  uses: Map<HeaderRef, { node: t.Node; fn: t.Node | null }[]>;
+  definitions: Map<string, HeaderDefinition[]>;
+}
+const headerIndexes = new WeakMap<File, HeaderIndex>();
+
+function headerRef(at: NodePath, obj: t.Node | null | undefined): HeaderRef | null {
+  if (at.findParent((p) => p.isWithStatement())) return null;
+  if (t.isIdentifier(obj)) {
+    const b = at.scope.getBinding(obj.name);
+    if (!b || (b.kind === 'var' && b.scope.path.isProgram() && b.scope.path.node.sourceType === 'script')) return obj.name;
+    return b.identifier;
+  }
+  if (!(t.isMemberExpression(obj) || t.isOptionalMemberExpression(obj)) || !t.isIdentifier(obj.object) ||
+      !HEADER_GLOBALS.has(obj.object.name) || at.scope.getBinding(obj.object.name)) return null;
+  return keyOf(obj.property, obj.computed) ?? constString(at, obj.property)?.value ?? null;
+}
+
+/** 按 AST 建一次索引。每个字段只查表，不给每个同名键各扫一遍脚本，也不把 Babel 路径送到面板。 */
+function headerIndex(ast: File): HeaderIndex {
+  const cached = headerIndexes.get(ast);
+  if (cached) return cached;
+  const uses: HeaderIndex['uses'] = new Map();
+  const definitions = new Map<string, HeaderDefinition[]>();
+  const use = (p: NodePath, value: t.Node) => {
+    const ref = headerRef(p, value);
+    if (ref === null) return;
+    const list = uses.get(ref) ?? [];
+    list.push({ node: value, fn: p.getFunctionParent()?.node ?? null });
+    uses.set(ref, list);
+  };
+  const define = (p: NodePath, left: t.Node, right: t.Expression) => {
+    const ref = headerRef(p, left);
+    if (typeof ref !== 'string') return;
+    const list = definitions.get(ref) ?? [];
+    list.push({ left, right, fn: p.getFunctionParent()?.node ?? null });
+    definitions.set(ref, list);
+  };
+  const possible = (n: t.Node) => t.isIdentifier(n) || ((t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) &&
+    t.isIdentifier(n.object) && HEADER_GLOBALS.has(n.object.name));
+  const wanted = (n: t.Node): boolean => {
+    if (t.isObjectProperty(n)) return possible(n.value) && (n.computed || HEADERISH.test(keyOf(n.key, false) ?? ''));
+    if (t.isAssignmentExpression(n)) return n.operator === '=' && (possible(n.left) || possible(n.right));
+    if (t.isVariableDeclaration(n)) return n.kind === 'var';
+    return (t.isCallExpression(n) || t.isNewExpression(n)) && n.arguments.some(possible) &&
+      (isHeaderish(n.callee) || (t.isMemberExpression(n.callee) && n.callee.computed));
+  };
+  traverseWhere(ast, wanted, {
+    ObjectProperty(p: NodePath<t.ObjectProperty>) {
+      if (p.parentPath.isObjectPattern()) return;
+      const { key, computed, value } = p.node;
+      if (HEADERISH.test(keyOf(key, computed) ?? constString(p, key)?.value ?? '')) use(p, value);
+    },
+    AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+      const { left, right, operator } = p.node;
+      if (operator !== '=') return;
+      if (isHeaderish(left, p)) use(p, right);
+      if (possible(left)) define(p, left, right);
+    },
+    VariableDeclaration(p: NodePath<t.VariableDeclaration>) {
+      if (p.node.kind !== 'var' || !p.scope.path.isProgram()) return;
+      for (const d of p.node.declarations) if (d.init && t.isIdentifier(d.id)) define(p, d.id, d.init);
+    },
+    'CallExpression|NewExpression'(p: NodePath<t.CallExpression | t.NewExpression>) {
+      if (isHeaderish(p.node.callee, p)) for (const arg of p.node.arguments) use(p, arg);
+    },
+  } as any);
+  const index = { uses, definitions };
+  headerIndexes.set(ast, index);
+  return index;
+}
+
+function usedAsHeaders(p: NodePath, obj: t.Node | null | undefined, index: HeaderIndex): boolean {
+  const ref = headerRef(p, obj);
+  return ref !== null && index.uses.has(ref);
+}
+
+/** 来源行只显示表达式结构，不复制字面量或调用实参。 */
+function headerExpr(n: t.Node, depth = 0): string {
+  if (depth >= 6) return '…';
+  if (t.isIdentifier(n)) return n.name;
+  if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
+    const k = keyOf(n.property, n.computed);
+    return headerExpr(n.object, depth + 1) + (k !== null && t.isValidIdentifier(k, false) ? '.' + k : '[…]');
+  }
+  if (t.isCallExpression(n) || t.isNewExpression(n) || t.isOptionalCallExpression(n)) {
+    return (t.isNewExpression(n) ? 'new ' : '') + headerExpr(n.callee, depth + 1) + (n.arguments.length ? '(…)' : '()');
+  }
+  return '…';
+}
+
+function headerValueSources(p: NodePath, value: t.Node, index: HeaderIndex): NonNullable<FieldWriter['valueSources']> {
+  const name = headerRef(p, value);
+  if (typeof name !== 'string') return [];
+  const defs = index.definitions.get(name);
+  if (!defs) return [];
+  const fn = p.getFunctionParent()?.node ?? null;
+  const sources: NonNullable<FieldWriter['valueSources']> = [];
+  // 同一次执行中，构造对象时读取的值不可能来自后续赋值；跨函数不能按书写顺序推断执行顺序。
+  for (let i = defs.length - 1; i >= 0 && sources.length < 5; i--) {
+    const { left, right, fn: owner } = defs[i];
+    if (right.start == null || right.end == null || !right.loc || value.start == null) continue;
+    if (right.end > value.start && (owner === fn || right.start <= value.start)) continue;
+    sources.push({ start: right.start, end: right.end, line: right.loc.start.line, column: right.loc.start.column,
+      text: headerExpr(left) + ' = ' + headerExpr(right) });
+  }
+  return sources;
 }
 
 /** 这一处写入明确是写进请求头 */
-function writesHeader(kind: WriterKind, p: NodePath): boolean {
+function writesHeader(kind: WriterKind, p: NodePath, index: HeaderIndex): boolean {
   const n: any = p.node;
   if (kind === 'header') return true;
-  if (kind === 'assign') return isHeaderish(n.left.object, p) || usedAsHeaders(p, n.left.object);
-  if (kind === 'append') return isHeaderish(n.callee.object, p) || usedAsHeaders(p, n.callee.object);
+  if (kind === 'assign') return isHeaderish(n.left.object, p) || usedAsHeaders(p, n.left.object, index);
+  if (kind === 'append') return isHeaderish(n.callee.object, p) || usedAsHeaders(p, n.callee.object, index);
   if (kind !== 'object-key') return false;
   // 对象字面量的键：这个对象是 headers 的值、赋给名字带 header 的变量或属性、new Headers({…})、传给名字带 header 的函数
   const obj = p.parentPath;
@@ -118,11 +220,11 @@ function writesHeader(kind: WriterKind, p: NodePath): boolean {
   if (!obj || !host) return false;
   const h: any = host.node;
   if (host.isObjectProperty() && h.value === obj.node) { const k = keyOf(h.key, h.computed) ?? (h.computed ? constString(host, h.key)?.value ?? null : null); return !!k && HEADERISH.test(k); }
-  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left, p);
-  if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && (HEADERISH.test(h.id.name) || usedAsHeaders(host, h.id));
+  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left, p) || usedAsHeaders(host, h.left, index);
+  if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && (HEADERISH.test(h.id.name) || usedAsHeaders(host, h.id, index));
   if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
     // Object.assign(x.headers, { m: … })：看第一个参数
-    if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0], p);
+    if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0], p) || usedAsHeaders(host, h.arguments[0], index);
     return isHeaderish(h.callee, p);
   }
   return false;
@@ -239,10 +341,9 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       kind, start: node.start, end: node.end, line: node.loc?.start.line ?? 0, text: lineText(node.start),
       fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
       conds: conditionalArms(p),
-      ...(ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}),
       ...(via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}),
     };
-    const vk = valueKind(t.isObjectProperty(node) ? node.value : t.isAssignmentExpression(node) ? node.right : t.isCallExpression(node) ? node.arguments[1] as t.Node | undefined : null);
+    const vk = valueKind(writtenValue(node));
     if (vk) w.value = vk;
     writerPaths.set(w, p);
     out.push(w);
@@ -351,7 +452,19 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
   } as any);
   // 找请求头：有明确写进请求头的，只留这些（同名的普通属性 this.m = …、查询串里的 m= 与请求头无关）；
   // 一处也没有时全部留着，面板说明「只是同名属性」
-  if (ignoreCase && out.some((w) => w.toHeader)) return out.filter((w) => w.toHeader).sort((a, b) => a.start - b.start);
+  if (ignoreCase && !cookie && out.length) {
+    const index = headerIndex(ast);
+    for (const w of out) {
+      const p = writerPaths.get(w)!;
+      w.toHeader = writesHeader(w.kind, p, index);
+      if (!w.toHeader || w.value !== 'read') continue;
+      const value = writtenValue(p.node);
+      if (!value) continue;
+      const sources = headerValueSources(p, value, index);
+      if (sources.length) w.valueSources = sources;
+    }
+    if (out.some((w) => w.toHeader)) return out.filter((w) => w.toHeader).sort((a, b) => a.start - b.start);
+  }
   return out.sort((a, b) => a.start - b.start);
 }
 
@@ -642,15 +755,15 @@ function fnsOfExpr(ctx: Ctx, e: NodePath | null | undefined, depth = 0): Fn[] {
   if (!e || !e.node || depth > 4) return [];
   if (e.isFunction()) { const f = ctx.byNode.get(e.node); return f ? [{ fn: f, wrapped: false }] : []; }
   if (e.isIdentifier()) { const b = e.scope.getBinding(e.node.name); return b ? fnsOfBinding(ctx, b, depth + 1) : []; }
-  if (e.isSequenceExpression()) return fnsOfExpr(ctx, (e.get('expressions') as NodePath[]).pop(), depth + 1);
+  if (e.isSequenceExpression()) return fnsOfExpr(ctx, (e.get('expressions') as unknown as NodePath[]).pop(), depth + 1);
   if (e.isCallExpression()) {
-    const callee = e.get('callee') as NodePath;
+    const callee = e.get('callee') as unknown as NodePath;
     if (callee.isFunction() && isIife(callee as NodePath<t.Function>)) {
       // (function () { …; return function () { … }; })()
       const out: Fn[] = [];
       callee.traverse({
         Function(p: NodePath) { p.skip(); },
-        ReturnStatement(p: NodePath<t.ReturnStatement>) { out.push(...fnsOfExpr(ctx, p.get('argument') as NodePath, depth + 1)); },
+        ReturnStatement(p: NodePath<t.ReturnStatement>) { out.push(...fnsOfExpr(ctx, p.get('argument') as unknown as NodePath, depth + 1)); },
       } as any);
       return out.slice(0, 4);
     }
@@ -659,7 +772,7 @@ function fnsOfExpr(ctx: Ctx, e: NodePath | null | undefined, depth = 0): Fn[] {
     if (facs.length) return facs.flatMap((fac) => { const x = wpExportsOf(ctx, fac).get('default'); return x && 'fns' in x ? x.fns : []; }).slice(0, 4);
     // 包装(function () { … })、包装(标记(function () { … }))、包装({ "路径": function (exports, module) { … } })
     const out: Fn[] = [];
-    for (const a of e.get('arguments') as NodePath[]) {
+    for (const a of e.get('arguments') as unknown as NodePath[]) {
       if (a.isFunction()) { const f = ctx.byNode.get(a.node); if (f) out.push({ fn: f, wrapped: true }); }
       else if (a.isCallExpression()) out.push(...fnsOfExpr(ctx, a, depth + 1).map((x) => ({ fn: x.fn, wrapped: true })));
       else if (a.isObjectExpression() && a.node.properties.length === 1) {
@@ -681,11 +794,11 @@ function moduleFactories(ctx: Ctx, e: NodePath | null | undefined): FnInfo[] {
   let x: NodePath | null | undefined = e;
   for (let i = 0; x && i < 3; i++) {
     if (!x.isCallExpression()) return [];
-    const callee = x.get('callee') as NodePath;
-    const args = x.get('arguments') as NodePath[];
+    const callee = x.get('callee') as unknown as NodePath;
+    const args = x.get('arguments') as unknown as NodePath[];
     if (callee.isIdentifier() && args.length === 0) {
       const b = callee.scope.getBinding(callee.node.name);
-      if (!b || !b.path.isVariableDeclarator() || !(b.path.get('init') as NodePath).isCallExpression()) return [];
+      if (!b || !b.path.isVariableDeclarator() || !(b.path.get('init') as unknown as NodePath).isCallExpression()) return [];
       return fnsOfBinding(ctx, b).filter((y) => y.wrapped).map((y) => y.fn);
     }
     x = args.length >= 1 && args[0].isCallExpression() ? args[0] : null;
@@ -701,10 +814,10 @@ function fnsOfBinding(ctx: Ctx, b: Binding, depth = 0): Fn[] {
   ctx.byBinding.set(b, out);
   const p = b.path;
   if (p.isFunctionDeclaration()) { const f = ctx.byNode.get(p.node); if (f) out.push({ fn: f, wrapped: false }); }
-  else if (p.isVariableDeclarator() && p.node.init) out.push(...fnsOfExpr(ctx, p.get('init') as NodePath, depth));
+  else if (p.isVariableDeclarator() && p.node.init) out.push(...fnsOfExpr(ctx, p.get('init') as unknown as NodePath, depth));
   if (!out.length) {
     for (const v of b.constantViolations) {
-      if (v.isAssignmentExpression() && t.isIdentifier(v.node.left)) out.push(...fnsOfExpr(ctx, v.get('right') as NodePath, depth));
+      if (v.isAssignmentExpression() && t.isIdentifier(v.node.left)) out.push(...fnsOfExpr(ctx, v.get('right') as unknown as NodePath, depth));
       if (out.length >= 4) break;
     }
   }
@@ -736,8 +849,8 @@ function syncBodies(ctx: Ctx, fn: FnInfo): FnInfo[] {
     const b = fn.path.scope.getBinding(c.object.name);
     if (b) {
       const inits: NodePath[] = [];
-      if (b.path.isVariableDeclarator() && b.path.node.init) inits.push(b.path.get('init') as NodePath);
-      for (const v of b.constantViolations) if (v.isAssignmentExpression()) inits.push(v.get('right') as NodePath);
+      if (b.path.isVariableDeclarator() && b.path.node.init) inits.push(b.path.get('init') as unknown as NodePath);
+      for (const v of b.constantViolations) if (v.isAssignmentExpression()) inits.push(v.get('right') as unknown as NodePath);
       for (const e of inits) if (e.isCallExpression()) out.push(...fnsOfExpr(ctx, e).filter((x) => x.wrapped).map((x) => x.fn));
     }
     return out.slice(0, 4);
@@ -758,7 +871,7 @@ function isRequire(b: Binding | undefined | null): boolean {
   let got = requireLike.get(b);
   if (got === undefined) {
     got = false;
-    const fn = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && (b.path.get('init') as NodePath).isFunction() ? (b.path.get('init') as NodePath) : null;
+    const fn = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && (b.path.get('init') as unknown as NodePath).isFunction() ? (b.path.get('init') as unknown as NodePath) : null;
     if (fn) {
       fn.traverse({
         MemberExpression(p: NodePath<t.MemberExpression>) { if (keyOf(p.node.property, p.node.computed) === 'exports') { got = true; p.stop(); } },
@@ -815,10 +928,10 @@ function factoriesOf(ctx: Ctx): Map<string, FnInfo[]> {
 /** 只返回一个值的取值函数（function () { return k; }、() => k）返回的是什么 */
 function getterResult(g: NodePath): NodePath | null {
   if (!g.isFunction() || (g.node as any).params.length) return null;
-  const body = g.get('body') as NodePath;
+  const body = g.get('body') as unknown as NodePath;
   if (!body.isBlockStatement()) return body;
-  const st = body.get('body') as NodePath[];
-  return st.length === 1 && st[0].isReturnStatement() ? (st[0].get('argument') as NodePath) : null;
+  const st = body.get('body') as unknown as NodePath[];
+  return st.length === 1 && st[0].isReturnStatement() ? (st[0].get('argument') as unknown as NodePath) : null;
 }
 
 /** 一个 webpack 模块导出了什么：导出名 → 函数，或者转手导出别的模块的（y.WE，y = r(47836)） */
@@ -850,13 +963,13 @@ function wpExportsOf(ctx: Ctx, factory: FnInfo): Map<string, ExportTo> {
     Function(p: NodePath<t.Function>) { if (!isIife(p)) p.skip(); },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
-      const args = p.get('arguments') as NodePath[];
+      const args = p.get('arguments') as unknown as NodePath[];
       const k = t.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
       if (k === 'd' && args.length === 2 && args[1].isObjectExpression()) {
         // webpack 5：r.d(t, { 导出名: function () { return k; } })
-        for (const pr of args[1].get('properties') as NodePath[]) {
+        for (const pr of args[1].get('properties') as unknown as NodePath[]) {
           const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf((pr.node as any).key, (pr.node as any).computed) : null;
-          const g = pr.isObjectMethod() ? pr : pr.isObjectProperty() ? (pr.get('value') as NodePath) : null;
+          const g = pr.isObjectMethod() ? pr : pr.isObjectProperty() ? (pr.get('value') as unknown as NodePath) : null;
           const x = name !== null && g ? to(getterResult(g)) : null;
           if (x) out.set(name!, x);
         }
@@ -866,9 +979,9 @@ function wpExportsOf(ctx: Ctx, factory: FnInfo): Map<string, ExportTo> {
         if (x) out.set((args[1].node as t.StringLiteral).value, x);
       } else if (k === 'defineProperty' && args.length === 3 && args[1].isStringLiteral() && args[2].isObjectExpression()) {
         // Object.defineProperty(t, "导出名", { enumerable: true, get: function () { return k; } })
-        for (const pr of args[2].get('properties') as NodePath[]) {
+        for (const pr of args[2].get('properties') as unknown as NodePath[]) {
           if (!(pr.isObjectProperty() || pr.isObjectMethod()) || keyOf((pr.node as any).key, (pr.node as any).computed) !== 'get') continue;
-          const x = to(getterResult(pr.isObjectMethod() ? pr : (pr.get('value') as NodePath)));
+          const x = to(getterResult(pr.isObjectMethod() ? pr : (pr.get('value') as unknown as NodePath)));
           if (x) out.set((args[1].node as t.StringLiteral).value, x);
         }
       }
@@ -877,14 +990,14 @@ function wpExportsOf(ctx: Ctx, factory: FnInfo): Map<string, ExportTo> {
       const l = p.node.left;
       if (!t.isMemberExpression(l)) return;
       const k = keyOf(l.property, l.computed);
-      const right = p.get('right') as NodePath;
+      const right = p.get('right') as unknown as NodePath;
       if (k !== null && k !== 'exports' && isExports(l.object)) { const x = to(right); if (x) out.set(k, x); return; }
       // n.exports = { 导出名: k, … }；n.exports = k
       if (k === 'exports' && isModule(l.object)) {
         if (right.isObjectExpression()) {
-          for (const pr of right.get('properties') as NodePath[]) {
+          for (const pr of right.get('properties') as unknown as NodePath[]) {
             const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf((pr.node as any).key, (pr.node as any).computed) : null;
-            const x = name === null ? null : pr.isObjectMethod() ? to(pr) : to(pr.get('value') as NodePath);
+            const x = name === null ? null : pr.isObjectMethod() ? to(pr) : to(pr.get('value') as unknown as NodePath);
             if (x) out.set(name!, x);
           }
         } else { const x = to(right); if (x) out.set('default', x); }
@@ -902,10 +1015,10 @@ function esmExportsOf(ctx: Ctx): Map<string, ExportTo> {
   const prog = programOf(ctx);
   if (!prog) return m;
   const fnsOfName = (scope: any, name: string): Fn[] => { const b = scope.getBinding(name); return b ? fnsOfBinding(ctx, b) : []; };
-  for (const st of prog.get('body') as NodePath[]) {
+  for (const st of prog.get('body') as unknown as NodePath[]) {
     if (st.isExportAllDeclaration()) { ctx.esmStars.push(st.node.source.value); continue; }
     if (st.isExportDefaultDeclaration()) {
-      const d = st.get('declaration') as NodePath;
+      const d = st.get('declaration') as unknown as NodePath;
       const fns = fnsOfExpr(ctx, d);
       if (fns.length) m.set('default', { fns });
       continue;
@@ -1158,7 +1271,7 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
         wanted.set('i:' + src, { kind: 'import', source: src });
         return { targets: byName(name, false), name };
       }
-      const init = b?.path.isVariableDeclarator() ? (b.path.get('init') as NodePath) : null;
+      const init = b?.path.isVariableDeclarator() ? (b.path.get('init') as unknown as NodePath) : null;
       // var s = 转换(F()); s.makeSign(…)：F 是打包工具给 CommonJS 模块包的一层，按那个模块的导出名对
       const facs = init ? moduleFactories(c, init) : [];
       if (facs.length) {
@@ -1170,8 +1283,8 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
       else if (init?.isNewExpression() && t.isIdentifier(init.node.callee)) {
         // var s = new Signer(); s.sign(…)：类的方法，或 Signer.prototype.sign = function
         const cb = init.scope.getBinding(init.node.callee.name);
-        const cls = cb?.path.isClassDeclaration() ? cb.path : cb?.path.isVariableDeclarator() && (cb.path.get('init') as NodePath).isClassExpression() ? (cb.path.get('init') as NodePath) : null;
-        const fns = cls ? memberFn(c, cls.get('body') as NodePath, name) : [];
+        const cls = cb?.path.isClassDeclaration() ? cb.path : cb?.path.isVariableDeclarator() && (cb.path.get('init') as unknown as NodePath).isClassExpression() ? (cb.path.get('init') as unknown as NodePath) : null;
+        const fns = cls ? memberFn(c, cls.get('body') as unknown as NodePath, name) : [];
         if (fns.length) return { targets: local(fns), name };
         const pr = protoOf(c).get(init.node.callee.name + '.prototype.' + name) ?? [];
         if (pr.length) return { targets: local(pr, false), name };
@@ -1297,19 +1410,22 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
       if (obj) {
         let best: { frame: number; via: string } | null = null;
         const take = (frame: number, via: string): void => { if (!best || frame < best.frame) best = { frame, via }; };
+        const considerUse = (n: t.Node, up: t.Node | null) => {
+          if (n.start == null || n.end == null) return;
+          const rf = up ? c.byNode.get(up) ?? null : null;
+          const rh = hostOf(c, rf);
+          if (rh === host) return;
+          for (const f of frames) if (f.ctx === c && f.host === rh && before(f, n.start, n.end)) take(f.frame, f.fn ? displayName(c, f.fn) : '');
+          const rr = (rf && reach.get(rf)) || (rh && reach.get(rh));
+          if (rr) take(rr.frame, rr.caller);
+        };
         if (obj.binding) {
-          for (const ref of [...obj.binding.referencePaths, ...obj.binding.constantViolations]) {
-            const n = ref.node;
-            if (n.start == null || n.end == null) continue;
-            const up = ref.getFunctionParent();
-            const rf = up ? c.byNode.get(up.node) ?? null : null;
-            const rh = hostOf(c, rf);
-            if (rh === host) continue;
-            for (const f of frames) if (f.ctx === c && f.host === rh && before(f, n.start, n.end)) take(f.frame, f.fn ? displayName(c, f.fn) : '');
-            const rr = (rf && reach.get(rf)) || (rh && reach.get(rh));
-            if (rr) take(rr.frame, rr.caller);
-          }
+          for (const ref of [...obj.binding.referencePaths, ...obj.binding.constantViolations]) considerUse(ref.node, ref.getFunctionParent()?.node ?? null);
         } else {
+          // 全局属性没有 referencePaths，按已核对作用域的 headers 使用点对齐发请求的函数。
+          if (w.toHeader) {
+            for (const use of headerIndexes.get(c.s.ast)?.uses.get(obj.name) ?? []) considerUse(use.node, use.fn);
+          }
           for (const f of frames) {
             if (f.ctx === c && f.host === host) continue;
             if (scanOf(f.ctx, f.host).globals.some((g) => g.name === obj.name && before(f, g.start, g.end))) take(f.frame, f.fn ? displayName(f.ctx, f.fn) : '');
@@ -1385,6 +1501,10 @@ function writtenObject(w: FieldWriter): { binding: Binding | null; name: string 
       if (par.isStatement() || par.isFunction()) break;
       q = par;
     }
+  }
+  if (w.toHeader) {
+    const ref = headerRef(p, target);
+    if (typeof ref === 'string') return { name: ref, binding: null };
   }
   while (target && (t.isMemberExpression(target) || t.isOptionalMemberExpression(target))) target = target.object;
   if (!target || !t.isIdentifier(target)) return null;

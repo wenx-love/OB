@@ -60,7 +60,7 @@
 import { parseCode } from './parser.js';
 import { ROUND_FILE as F, scriptFileName, STAGE2_MAX_SCRIPTS, STAGE2_MAX_BYTES, STAGE2_WINDOW_MS, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES, PAGE_CAP_COUNT, PAGE_CAP_BYTES, ONE_PAGE } from './round-target.js';
 import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
-import { lastEntryCall } from './challenge-page.js';
+import { lastEntryCall, lastSsEntryCall } from './challenge-page.js';
 import { htmlTags, rmScriptSrcs, noHash } from './html-tags.js';
 import type { ObservedRequest } from './observed-request.js';
 import { pickSamples, notWhole, SAMPLE_MAX, type RoundSample, type SamplePick } from './round-samples.js';
@@ -114,6 +114,8 @@ export interface RoundExtras {
    * 「跨次禁止拼」管的是两段的 HTML、脚本、Cookie；样例只用来认字段和编码，说明.md 里写明是另一次打开里发的
    */
   opened?: { id: string; loaderId: string; sample: RoundSample | null } | null;
+  /** 点开的请求实际带上的请求头（名字 + 值）。值只进 round.secret.json 的 clickedRequestHeaders，不进 round.json/说明.md */
+  clickedHeaders?: { name: string; value: string }[] | null;
 }
 export interface RoundBundle { url: string; loaderId?: string | null; source: string; truncated?: boolean }
 
@@ -226,15 +228,21 @@ export function decodeJsString(raw: string): string {
 /** 浏览器会执行的脚本类型（type 不写、空的、module、JS 的 MIME 类型） */
 const JS_TYPES = /^(module|(application|text)\/(x-)?(ecma|java)script|text\/javascript1\.[0-5]|text\/(jscript|livescript))$/i;
 
-/** 用语法树取 $_ts.nsd = 数、$_ts.cd = 字符串（注释、别的字符串里的不算；字符串的值按 JS 规则还原）。解析不了返回 false */
-function tsByAst(code: string, module: boolean, nsds: Set<number>, cds: Set<string>): boolean {
+/** 用语法树取 $_ts / $_ss 的 nsd = 数、cd = 字符串（注释、别的字符串里的不算；字符串的值按 JS 规则还原）。解析不了返回 false */
+function tsByAst(code: string, module: boolean, nsds: Set<number>, cds: Set<string>, used = new Set<string>()): boolean {
   let ast: any;
   try { ast = parseCode(code, { sourceType: module ? 'module' : 'script', errorRecovery: true }); } catch { return false; }
   const skip = new Set(['loc', 'start', 'end', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'tokens', 'errors']);
   const keyOf = (m: any): string | null => !m.computed && m.property?.type === 'Identifier' ? m.property.name : m.computed && m.property?.type === 'StringLiteral' ? m.property.value : null;
-  // $_ts，或者全局对象上的 $_ts：window.$_ts、self.$_ts、globalThis.$_ts、window['$_ts']（cf 新发现 10：原来只认 $_ts 这个名字）
-  const isTs = (o: any): boolean => (o?.type === 'Identifier' && o.name === '$_ts')
-    || (o?.type === 'MemberExpression' && o.object?.type === 'Identifier' && ['window', 'self', 'globalThis', 'top', 'parent'].includes(o.object.name) && keyOf(o) === '$_ts');
+  // $_ts / $_ss，或者全局对象上的：window.$_ts、self.$_ss、globalThis['$_ss'] 等
+  const tsNameOf = (o: any): '$_ts' | '$_ss' | null => {
+    if (o?.type === 'Identifier' && (o.name === '$_ts' || o.name === '$_ss')) return o.name;
+    if (o?.type === 'MemberExpression' && o.object?.type === 'Identifier' && ['window', 'self', 'globalThis', 'top', 'parent'].includes(o.object.name)) {
+      const k = keyOf(o);
+      if (k === '$_ts' || k === '$_ss') return k;
+    }
+    return null;
+  };
   // 字符串常量：字面量、字面量用 + 拼起来的、没有插值的模板字符串。a+b+c 是往左嵌套的，沿左边循环展开（拼得再长也不递归）
   const constString = (n: any): string | null => {
     const parts: any[] = [];
@@ -259,13 +267,17 @@ function tsByAst(code: string, module: boolean, nsds: Set<number>, cds: Set<stri
     const node = stack.pop();
     if (!node || typeof node !== 'object') continue;
     if (Array.isArray(node)) { for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]); continue; }
-    if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'MemberExpression' && isTs(node.left.object)) {
-      const key = keyOf(node.left);
-      const r = node.right;
-      if (key === 'nsd') {
-        const v = r?.type === 'NumericLiteral' ? r.value : r?.type === 'UnaryExpression' && r.operator === '-' && r.argument?.type === 'NumericLiteral' ? -r.argument.value : null;
-        if (v !== null) nsds.add(v);
-      } else if (key === 'cd') { const s = constString(r); if (s !== null) cds.add(s); }
+    if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'MemberExpression') {
+      const objName = tsNameOf(node.left.object);
+      if (objName) {
+        used.add(objName);
+        const key = keyOf(node.left);
+        const r = node.right;
+        if (key === 'nsd') {
+          const v = r?.type === 'NumericLiteral' ? r.value : r?.type === 'UnaryExpression' && r.operator === '-' && r.argument?.type === 'NumericLiteral' ? -r.argument.value : null;
+          if (v !== null) nsds.add(v);
+        } else if (key === 'cd') { const s = constString(r); if (s !== null) cds.add(s); }
+      }
     }
     for (const k of Object.keys(node)) if (!skip.has(k)) stack.push(node[k]);
   }
@@ -273,22 +285,28 @@ function tsByAst(code: string, module: boolean, nsds: Set<number>, cds: Set<stri
 }
 
 /**
- * 内联脚本给 $_ts.nsd、$_ts.cd 赋的值；几处赋了不同的值时给出原因。按语法树取：JS 注释里留着的一份旧赋值不算
+ * 内联脚本给 $_ts（或新版瑞数 $_ss）的 nsd、cd 赋的值；几处赋了不同的值时给出原因。按语法树取：JS 注释里留着的一份旧赋值不算
  * （cf 低 13：原来按正则扫，注释里的也算进来，报「赋了 2 个不同的值」）；解析不了的脚本照原来按正则扫
  */
-export function tsValues(html: string): { nsd: number | null; cd: string | null; conflict: string | null } {
-  const nsds = new Set<number>();
-  const cds = new Set<string>();
+export function tsValues(html: string): { nsd: number | null; cd: string | null; conflict: string | null; varName?: '$_ss' } {
+  const nsds = new Set<number>(), cds = new Set<string>(), used = new Set<string>();
   for (const t of htmlTags(html)) {
     if (t.name !== 'script' || t.attrs.src !== undefined || t.text === undefined) continue;
     const type = (t.attrs.type ?? '').trim();
     if (type && !JS_TYPES.test(type)) continue;
-    if (tsByAst(t.text, type.toLowerCase() === 'module', nsds, cds)) continue;
-    for (const x of t.text.matchAll(/\$_ts\.nsd\s*=\s*(-?\d+)/g)) nsds.add(Number(x[1]));
-    for (const x of t.text.matchAll(/\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g)) cds.add(decodeJsString(x[2]));
+    if (tsByAst(t.text, type.toLowerCase() === 'module', nsds, cds, used)) continue;
+    for (const name of ['$_ts', '$_ss'] as const) {
+      const esc = '\\' + name;
+      const nsdRe = new RegExp(esc + '\\.nsd\\s*=\\s*(-?\\d+)', 'g');
+      for (const x of t.text.matchAll(nsdRe)) { used.add(name); nsds.add(Number(x[1])); }
+      const cdRe = new RegExp(esc + '\\.cd\\s*=\\s*(["\'])((?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*)\\1', 'g');
+      for (const x of t.text.matchAll(cdRe)) { used.add(name); cds.add(decodeJsString(x[2])); }
+    }
   }
-  const conflict = nsds.size > 1 ? '$_ts.nsd 赋了 ' + nsds.size + ' 个不同的值' : cds.size > 1 ? '$_ts.cd 赋了 ' + cds.size + ' 个不同的值' : null;
-  return { nsd: nsds.size ? [...nsds][0] : null, cd: cds.size ? [...cds][0] : null, conflict };
+  const ssOnly = used.has('$_ss') && !used.has('$_ts');
+  const label = ssOnly ? '$_ss' : used.has('$_ss') ? '$_ts/$_ss' : '$_ts';
+  const conflict = nsds.size > 1 ? label + '.nsd 赋了 ' + nsds.size + ' 个不同的值' : cds.size > 1 ? label + '.cd 赋了 ' + cds.size + ' 个不同的值' : null;
+  return { nsd: nsds.size ? [...nsds][0] : null, cd: cds.size ? [...cds][0] : null, conflict, ...(ssOnly ? { varName: '$_ss' as const } : {}) };
 }
 
 /** 响应体里 r='m' 的 meta（按出现的先后；注释、脚本里的不算）：id、content 的长度（字符引用按浏览器还原之后） */
@@ -641,6 +659,36 @@ function stage2Of(meta: ChallengeRoundMeta, seeds: Seed[], s: RoundStage2 | null
   return { missing: null, url: d.url || s.url, html: d.html, meta: m2, scripts, dropped, truncated, setCookies, newCookies, others, requests: s.requests.map(cleanRequest), via: (s.via ?? []).map((u) => u.replace(/[?#;].*$/s, '')) };
 }
 
+const CLICKED_HEADERS_MAX = 100;
+const CLICKED_HEADER_VALUE_MAX = 16 * 1024;
+const CLICKED_HEADER_TYPES = new Set(['xhr', 'fetch', 'ping', 'eventsource']);
+/**
+ * 浏览器自己加的标准请求头（不是站点凭据）。2026-12-22 EMS：点开的 getNews 带 accept: application/json, text/plain，
+ * round.json 里某处（脚本名/文本）有 "applicat" 这 8 个字符，结果整轮被当「请求头值泄漏」拒绝导出。
+ * 这些头不含凭据，不参加防泄漏核对；带 Authorization、Cookie、USER-SIGN 这类站点自己加的头照旧核对。
+ */
+const PUBLIC_CLICKED_HEADERS = new Set([
+  'accept', 'accept-charset', 'accept-encoding', 'accept-language', 'access-control-request-headers', 'access-control-request-method',
+  'cache-control', 'connection', 'content-encoding', 'content-language', 'content-length', 'content-type', 'dnt', 'expect', 'host',
+  'if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'keep-alive', 'origin', 'pragma', 'priority',
+  'range', 'referer', 'sec-ch-ua', 'sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-full-version', 'sec-ch-ua-full-version-list',
+  'sec-ch-ua-mobile', 'sec-ch-ua-model', 'sec-ch-ua-platform', 'sec-ch-ua-platform-version', 'sec-ch-ua-wow64',
+  'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'sec-purpose', 'purpose', 'te', 'trailer',
+  'transfer-encoding', 'upgrade', 'upgrade-insecure-requests', 'user-agent', 'via', 'warning', 'x-requested-with',
+]);
+/** 点开的请求的请求头（只放 secret）：去掉空的、HTTP/2 伪头、超过 16KB 的值；最多 100 条，值不截断、不打码 */
+function clickedHeadersOf(list: { name: string; value: string }[] | null | undefined): { name: string; value: string }[] {
+  const out: { name: string; value: string }[] = [];
+  for (const h of Array.isArray(list) ? list : []) {
+    if (!h || typeof h.name !== 'string' || typeof h.value !== 'string') continue;
+    const name = h.name.trim();
+    if (!name || name.startsWith(':') || h.value.length > CLICKED_HEADER_VALUE_MAX) continue;
+    out.push({ name, value: h.value });
+    if (out.length >= CLICKED_HEADERS_MAX) break;
+  }
+  return out;
+}
+
 /** 只留名字（防后台交来多余的字段）；路径里「;」带的路径参数去掉（;jsessionid=… 这种是值） */
 function cleanRequest(r: ObservedRequest): ObservedRequest {
   return {
@@ -673,7 +721,7 @@ function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { 
 }
 
 /** 说明.md：给人看的，没有 Cookie 原值（导出前和别的文件一样查一遍） */
-function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppedRequests: number, samples: string[]): string {
+function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppedRequests: number, samples: string[], hasClickedHeaders = false): string {
   const L: string[] = [];
   // 412 的那一轮照旧；不是 412 的（2026-12-17）：叫「这一页」，第 1 段多列它自己加载的脚本
   const is412 = json.status.stage1 === 412;
@@ -723,6 +771,7 @@ function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppe
   L.push('', '## 接口样例', '', ...samples);
   L.push('', '## 含凭据的文件', '');
   L.push(files.filter((f) => f.secret).map((f) => f.name).join('、') + ' 含 Cookie 的原值（凭据），别随目录一起分享。');
+  if (hasClickedHeaders) L.push(F.secret + ' 里新增了 clickedRequestHeaders：导出时点开的请求的实际请求头（含请求头凭据，明文保存在 secret），别整包分享。');
   if (notes.length) {
     L.push('', '## 导出时的提示', '');
     for (const n of notes) L.push('- ' + n);
@@ -768,15 +817,18 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   if (bundle.truncated) return { ok: false, why: guardJs + (plain ? '' : ' ') + '太长，只存了前面一段，导出的 ' + bundleFile + ' 会不完整' };
   if (!bundle.source.trim()) return { ok: false, why: '这一轮的' + guardJs + '（' + challengeJs + '）抓到的是空的' + retry };
   const ts = tsValues(seed.html);
+  const tsVar = ts.varName ?? '$_ts';
   if (ts.conflict) return { ok: false, why: inHtml + '的内联脚本里' + ts.conflict + '，分不清用哪个' };
-  // 两个都没有的是老版本（$_ts 的内容由保护脚本自己算）：照样导出；只缺一个，多半没抓全
-  if ((ts.nsd === null) !== (ts.cd === null)) return { ok: false, why: inHtml + '的内联脚本里没有找到 ' + (ts.nsd === null ? '$_ts.nsd' : '$_ts.cd') + ' 的赋值' };
+  // 两个都没有的是老版本（$_ts/$_ss 的内容由保护脚本自己算）：照样导出；只缺一个，多半没抓全
+  if ((ts.nsd === null) !== (ts.cd === null)) return { ok: false, why: inHtml + '的内联脚本里没有找到 ' + (ts.nsd === null ? tsVar + '.nsd' : tsVar + '.cd') + ' 的赋值' };
 
   const notes: string[] = [];
-  if (ts.nsd === null) notes.push('这一页没有给 $_ts.nsd、$_ts.cd 赋值（老版本的瑞数这样）：' + F.meta + ' 的 ts 写 null');
+  if (ts.nsd === null) notes.push('这一页没有给 ' + tsVar + '.nsd、' + tsVar + '.cd 赋值（老版本的瑞数这样）：' + F.meta + ' 的 ts 写 null');
   const ua = meta.userAgent || fallbackUa || '';
   if (!meta.userAgent) notes.push(ua ? '请求挑战页时的 User-Agent 没记下，' + F.meta + ' 里写的是这个浏览器的 navigator.userAgent' : '没有 User-Agent：iv8 要它，' + F.meta + ' 里写的是空字符串');
   let entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
+  if (!entry) entry = htmlTags(seed.html).filter((x) => x.name === 'script' && x.attrs.r === 'm' && x.attrs.src === undefined && x.text)
+    .map((x) => lastSsEntryCall(x.text!)).filter((x): x is string => !!x).pop() ?? null;
   // 不是 412 的：HTML 里没有调用入口的，是保护脚本自己启动（直接返回 200 的页面都这样），不提示；入口照 HTML 里调用的写
   if (!entry && !is412) {
     entry = htmlTags(seed.html).filter((x) => x.name === 'script' && x.attrs.r === 'm' && x.attrs.src === undefined && x.text)
@@ -829,6 +881,11 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const clean = <T>(x: T | null | undefined): x is T => !!x && !hasAnyFragment(JSON.stringify(x), guard);
   const clicked = extras?.clicked && cleanRequest(extras.clicked);
   const names = (extras?.addedParams ?? []).map(String), added = names.filter(clean);
+  // 只有真正的接口请求（XHR/Fetch/Ping/EventSource）才记请求头值；Document、JSONP 等脚本请求都不记。
+  // 名字和保护脚本每次现加的地址参数相同的头（如瑞数动态头）也不静态保存，避免采集时重放过期值。
+  const dynamicAdded = new Set(added.map((x) => x.toLowerCase()));
+  const clickedHeaders = clicked && CLICKED_HEADER_TYPES.has(clicked.type.toLowerCase())
+    ? clickedHeadersOf(extras?.clickedHeaders).filter((h) => !dynamicAdded.has(h.name.toLowerCase())) : [];
 
   const json: RoundJson = {
     url: addr(seed.url),
@@ -862,13 +919,16 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value。
   // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）也只在这里。接口样例取自 observedRequests 的那一段，值也只在这里（2026-12-17）
   const part = s2.missing === null ? { loaderId: stage2?.loaderId, samples: stage2?.samples } : { loaderId: meta.loaderId, samples: own?.samples };
-  const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], clicked, opened?.sample, names), isOpened = !!opened && pick.clicked === opened.id;
+  // clickedRequest 是 Document（页面文档本身就是业务数据）时，不拿它挑 observedSamples：样例仍只按返回 JSON 的接口收集
+  const sampleClicked = clicked?.type === 'Document' ? null : clicked;
+  const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], sampleClicked, opened?.sample, names), isOpened = !!opened && pick.clicked === opened.id;
   // 不是点开的那一次要说：下游照样例里的值生成（搜的什么、第几页）
   if (opened && pick.clicked !== null && !isOpened) notes.push('点开的那一次请求返回的不是 JSON，或者没取到：接口样例里放的是同一个接口最先的那一次');
   const secretText = JSON.stringify({
     seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })),
     ...(s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {}),
     ...(pick.samples.length ? { observedSamples: pick.samples } : {}),
+    ...(clickedHeaders.length ? { clickedRequestHeaders: clickedHeaders } : {}),
   }, null, 2) + '\n';
   // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的、第 2 段的）只能在 round.secret.json 里
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
@@ -883,6 +943,43 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const headerLeak = leak(HEADER1, header);
   if (headerLeak) return { ok: false, why: headerLeak };
   if (hasAnyFragment(roundText, guard)) return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
+  // 点开的请求头值只许在 round.secret.json；round.json / 说明.md / 返回头文件里出现了（除去 URL、UA、请求元数据里本来就有的段）就不导出
+  const publicMeta = [
+    seed.url, ua,
+    clean(clicked) ? JSON.stringify(clean(clicked)) : '',
+    JSON.stringify(observed),
+    String(meta.headersText ?? ''), JSON.stringify(meta.headers ?? []),
+    ...(s2.missing === null ? [s2.url, String(s2.meta.headersText ?? ''), JSON.stringify(s2.meta.headers ?? [])] : []),
+    // 2026-12-22：round.json 里本来就会写的公开元数据（挑战脚本/脚本地址和文件名、文件名的编号、Cookie 名字等）
+    // 也要算「公共」，否则点开的请求头值里碰巧含这一段（例如脚本文件名、Cookie 名字）会被误判成泄漏、整轮导不出。
+    JSON.stringify({
+      challengeJs, entry, metas: rmMetas(seed.html), bundle: bundleFile, html1: HTML1, header1: HEADER1,
+      seedNames: list.map((c) => c.name), cookiePair: pair, warnings: json.warnings.map((w) => w.text),
+      stage1: [challengeJs, bundleFile, ...(own1?.scripts ?? []).flatMap((x) => [x.url, x.file])],
+      stage2: s2.missing === null ? {
+        url: s2.url, html: F.html2, header: F.header2, scripts: s2.scripts.flatMap((x) => [x.url, x.file]),
+        dropped: s2.dropped.map((x) => x.url), via: s2.via, setCookies: s2.setCookies.map((c) => c.name), newCookies: s2.newCookies.map((c) => c.name),
+      } : null,
+    }),
+  ].join('\n');
+  const clickedHeaderWindows = new Set<string>();
+  for (const h of clickedHeaders) {
+    const lower = h.name.toLowerCase();
+    if (PUBLIC_CLICKED_HEADERS.has(lower) || lower.startsWith('sec-ch-') || lower.startsWith('sec-fetch-')) continue;
+    if (h.value.length < 8 || publicMeta.includes(h.value)) continue;
+    const win = fragmentWindows([h.value]);
+    // 值里有一段本来就在 URL/UA/请求元数据/公开元信息里（例如 Origin、Sec-Fetch-* 这类公共头），不拿它当凭据防泄漏
+    if (hasAnyFragment(publicMeta, win)) continue;
+    for (const w of win) clickedHeaderWindows.add(w);
+  }
+  const headerValueLeak = (name: string, text: string): string | null => {
+    if (!hasAnyFragment(text, clickedHeaderWindows)) return null;
+    const hit = [...clickedHeaderWindows].find((w) => text.includes(w)) ?? '';
+    const h = hit ? clickedHeaders.find((x) => x.value.includes(hit)) : undefined;
+    return name + ' 里出现了点开的请求头值的一段（8 个字符以上' + (h ? '：请求头 ' + h.name + ' 的 ' + JSON.stringify(hit) : '') + '），不导出';
+  };
+  const headerValueLeak1 = headerValueLeak(F.meta, roundText) ?? headerValueLeak(HEADER1, header);
+  if (headerValueLeak1) return { ok: false, why: headerValueLeak1 };
   // 412.html、001 的挑战 JS 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；挑战 JS 是 cf 新发现 5）
   const seedWindows = fragmentWindows(list.map((c) => c.value));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
@@ -917,14 +1014,18 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     if (unmasked2.length) return { ok: false, why: F.header2 + ' 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked2.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
     const header2Leak = leak(F.header2, header2);
     if (header2Leak) return { ok: false, why: header2Leak };
+    const header2ValueLeak = headerValueLeak(F.header2, header2);
+    if (header2ValueLeak) return { ok: false, why: header2ValueLeak };
     if (hasAnyFragment(s2.html, guard)) return { ok: false, why: F.html2 + ' 里出现了 Cookie 原值里的一段（8 个字符以上；200 的 HTML 是原样的，改不了），不导出' };
     files.push(await file(F.html2, s2.html), await file(F.header2, header2));
     await pageScripts(s2.scripts);
   }
   files.push(await file(F.meta, roundText), await file(F.secret, secretText, true));
   const more = left.length ? ['没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：' + [...new Set(left)].join('、')] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && clicked ? { path: clicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null, added));
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && sampleClicked ? { path: sampleClicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null, added), clickedHeaders.length > 0);
   if (hasAnyFragment(readme, guard)) return { ok: false, why: F.readme + ' 里出现了 Cookie 原值里的一段（8 个字符以上），不导出' };
+  const readmeValueLeak = headerValueLeak(F.readme, readme);
+  if (readmeValueLeak) return { ok: false, why: readmeValueLeak };
   files.push(await file(F.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join('、') + ' 是空的，不导出' };

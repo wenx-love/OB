@@ -159,14 +159,14 @@ export const noHash = (u: string): string => { const i = u.indexOf('#'); return 
 const RM_ATTR = /[\s"'/]r\s*=\s*["']?m["'\s/>]/i;
 /**
  * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」。这一页是不是瑞数的：响应体里有 r="m" 的外链脚本，另外还要有一处独立的标志——
- * 内联脚本里有 $_ts，或者有 r="m" 的内联脚本、meta。不看状态码（第一次打开返回 412、202、404、200 的都有），不看是哪个网站。
+ * 内联脚本里有 $_ts 或 $_ss，或者有 r="m" 的内联脚本、meta。不看状态码（第一次打开返回 412、202、404、200 的都有），不看是哪个网站。
  * 标签要从响应体里找：解析时保护脚本就把它们从 DOM 里删了。
  * 是：返回 r="m" 外链的地址（按文档的基准地址补全）；不是：null
  */
 export function riverPage(html: string, base: string): string[] | null {
   if (!RM_ATTR.test(html)) return null;
   const tags = htmlTags(html);
-  const mark = tags.some((t) => (t.name === 'script' && t.attrs.src === undefined && (t.attrs.r === 'm' || /\$_ts\b/.test(t.text ?? ''))) || (t.name === 'meta' && t.attrs.r === 'm'));
+  const mark = tags.some((t) => (t.name === 'script' && t.attrs.src === undefined && (t.attrs.r === 'm' || /\$(?:_ts|_ss)\b/.test(t.text ?? ''))) || (t.name === 'meta' && t.attrs.r === 'm'));
   if (!mark) return null;
   const srcs = rmSrcsOf(tags, base);
   return srcs.length ? srcs : null;

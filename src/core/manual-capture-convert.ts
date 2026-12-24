@@ -14,7 +14,7 @@
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { CdpPosition } from './capture-plan.js';
-import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-types.js';
+import type { DecoderCapture, RuntimeValue } from './capture-types.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
 import { resolveCalleeIdentity, isSelfReplacingWrapper, isSelfReplacementOf, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, argsCallee, type WrapperArg, type CalleeIdentity } from './callee-identity.js';

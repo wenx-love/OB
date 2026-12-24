@@ -160,7 +160,7 @@ function layoutOf(st: St[], letters: UuidLayout['letters'], needVersion: boolean
 
 /** chars：for (i = 0; i < 32; i++) s[i] = 随机的十六进制字符；s[14] = "4"; s[19] = … & 3 | 8; s[8] = s[13] = …；return s.join("") */
 function charsGen(fp: NodePath<t.Function>): UuidGen | null {
-  const body = fp.get('body') as NodePath;
+  const body = fp.get('body') as unknown as NodePath;
   if (!body.isBlockStatement()) return null;
   let arr: string | null = null, random: string | null = null, letters: UuidLayout['letters'] = 'any', bad = false, joined = false;
   let st: St[] = [];
@@ -192,13 +192,13 @@ function charsGen(fp: NodePath<t.Function>): UuidGen | null {
       const i = test.left.name, n = test.right.value;
       if (n < 32 || n > 40) return;
       let fill: { a: string; rnd: string; letters: UuidLayout['letters'] } | null = null;
-      (p.get('body') as NodePath).traverse({
+      (p.get('body') as unknown as NodePath).traverse({
         Function(q: NodePath) { q.skip(); },
         AssignmentExpression(q: NodePath<t.AssignmentExpression>) {
           const l = q.node.left;
           if (fill || q.node.operator !== '=' || !t.isMemberExpression(l) || !l.computed || !t.isIdentifier(l.property, { name: i }) || !t.isIdentifier(l.object)) return;
           const rnd = randomIn(q.node.right);
-          if (rnd) fill = { a: l.object.name, rnd, letters: lettersIn(q.get('right') as NodePath) };
+          if (rnd) fill = { a: l.object.name, rnd, letters: lettersIn(q.get('right') as unknown as NodePath) };
         },
       } as any);
       if (!fill) return;
@@ -213,7 +213,7 @@ function charsGen(fp: NodePath<t.Function>): UuidGen | null {
       let q: NodePath = p;
       while (q.isAssignmentExpression() && q.node.operator === '=' && arrOf(q.node.left) === arr && idxOf(q.node.left) !== null) {
         targets.push(idxOf(q.node.left)!);
-        q = q.get('right') as NodePath;
+        q = q.get('right') as unknown as NodePath;
       }
       if (targets.length) apply(targets.reverse(), q);
     },
@@ -256,7 +256,7 @@ function segmentsGen(fp: NodePath<t.Function>): UuidGen | null {
   const ret = singleReturn(fp);
   if (!ret || !t.isBinaryExpression(ret.node) || ret.node.operator !== '+') return null;
   const parts: NodePath[] = [];
-  const flat = (p: NodePath): void => { if (p.isBinaryExpression() && p.node.operator === '+') { flat(p.get('left') as NodePath); flat(p.get('right') as NodePath); } else parts.push(p); };
+  const flat = (p: NodePath): void => { if (p.isBinaryExpression() && p.node.operator === '+') { flat(p.get('left') as unknown as NodePath); flat(p.get('right') as unknown as NodePath); } else parts.push(p); };
   flat(ret);
   const st: St[] = [];
   const widths: number[] = [];
@@ -278,19 +278,19 @@ function segmentsGen(fp: NodePath<t.Function>): UuidGen | null {
 
 /** 函数里唯一的 return 的值（不算里面嵌套的函数）；箭头函数的表达式体也算 */
 export function singleReturn(fp: NodePath<t.Function>): NodePath | null {
-  const body = fp.get('body') as NodePath;
+  const body = fp.get('body') as unknown as NodePath;
   if (!body.isBlockStatement()) return body.isExpression() ? body : null;
   const rets: NodePath<t.ReturnStatement>[] = [];
   body.traverse({ Function(p: NodePath) { p.skip(); }, ReturnStatement(p: NodePath<t.ReturnStatement>) { rets.push(p); } } as any);
   if (rets.length !== 1 || !rets[0].node.argument) return null;
-  return rets[0].get('argument') as NodePath;
+  return rets[0].get('argument') as unknown as NodePath;
 }
 
 /** 绑定就是一个函数（函数声明、只赋值一次的变量的初始值是函数） */
 function fnOfBinding(b: Binding | undefined): NodePath<t.Function> | null {
   if (!b || b.constantViolations.length) return null;
   if (b.path.isFunctionDeclaration()) return b.path as NodePath<t.Function>;
-  if (b.path.isVariableDeclarator() && isFn(b.path.node.init)) return b.path.get('init') as NodePath<t.Function>;
+  if (b.path.isVariableDeclarator() && isFn(b.path.node.init)) return b.path.get('init') as unknown as NodePath<t.Function>;
   return null;
 }
 
@@ -308,7 +308,7 @@ function callGen(cp: NodePath<t.CallExpression>): UuidGen | null {
   if (!m) return null;
   const chars = [...m[1]];
   let text: string | null = t.isStringLiteral(c.object) ? c.object.value : null;
-  if (text === null) { const ev = (cp.get('callee.object') as NodePath).evaluate(); if (ev.confident && typeof ev.value === 'string') text = ev.value; }
+  if (text === null) { const ev = (cp.get('callee.object') as unknown as NodePath).evaluate(); if (ev.confident && typeof ev.value === 'string') text = ev.value; }
   if (text === null || !/^[0-9a-zA-Z-]{32,40}$/.test(text)) return null;
   // 回调：写在这里的函数，或同一作用域里的函数名
   let cbNode: t.Node | null = isFn(cb) ? cb : null;
@@ -363,11 +363,11 @@ export function resolveCallee(p: NodePath<t.CallExpression>): { fp: NodePath<t.F
     const b = p.scope.getBinding(c.object.name);
     if (!b) unresolved = BUILTINS.has(c.object.name) ? null : prop;
     else if (b.path.isVariableDeclarator() && t.isObjectExpression(b.path.node.init)) {
-      const props = (b.path.get('init.properties') as NodePath[]);
+      const props = (b.path.get('init.properties') as unknown as NodePath[]);
       const hit = props.find((x) => (x.isObjectProperty() || x.isObjectMethod()) && keyName((x.node as any).key, (x.node as any).computed) === prop);
       if (hit?.isObjectMethod()) fp = hit as unknown as NodePath<t.Function>;
       else if (hit?.isObjectProperty()) {
-        const v = hit.get('value') as NodePath;
+        const v = hit.get('value') as unknown as NodePath;
         if (v.isFunction()) fp = v as NodePath<t.Function>;
         else if (v.isIdentifier()) fp = fnOfBinding(v.scope.getBinding(v.node.name));
       }
@@ -389,11 +389,11 @@ const hashAlgo = (name: string | null): string | null => (name ? HASHES.find(([r
 /** 从写入的值往回找：变量的初始值、函数调用的返回值，直到认出生成 UUID 的写法。hashed：外面已经取过一层摘要（只认一层） */
 function traceValue(p: NodePath, steps: string[], tr: UuidTransform[], code: string, depth: number, hashed = false): Traced | null {
   if (depth > 6) return null;
-  if (p.isSequenceExpression()) { const es = p.get('expressions') as NodePath[]; return traceValue(es[es.length - 1], steps, tr, code, depth + 1, hashed); }
+  if (p.isSequenceExpression()) { const es = p.get('expressions') as unknown as NodePath[]; return traceValue(es[es.length - 1], steps, tr, code, depth + 1, hashed); }
   if (p.isCallExpression()) {
     const c = p.node.callee;
     const prop = t.isMemberExpression(c) ? keyName(c.property, c.computed) : null;
-    const obj = (): NodePath => p.get('callee.object') as NodePath;
+    const obj = (): NodePath => p.get('callee.object') as unknown as NodePath;
     // 转大小写、去掉连字符：还是同一个 UUID
     if ((prop === 'toUpperCase' || prop === 'toLowerCase') && p.node.arguments.length === 0) { tr.unshift(prop === 'toUpperCase' ? 'upper' : 'lower'); return traceValue(obj(), steps, tr, code, depth + 1, hashed); }
     if (prop === 'replace' && t.isRegExpLiteral(p.node.arguments[0]) && /^\\?-$/.test((p.node.arguments[0] as t.RegExpLiteral).pattern) && (p.node.arguments[0] as t.RegExpLiteral).flags.includes('g')
@@ -405,7 +405,7 @@ function traceValue(p: NodePath, steps: string[], tr: UuidTransform[], code: str
     const hashName = t.isIdentifier(c) ? c.name : prop;
     const algo = hashAlgo(hashName);
     if (algo && p.node.arguments.length >= 1) {
-      const a0 = (p.get('arguments') as NodePath[])[0];
+      const a0 = (p.get('arguments') as unknown as NodePath[])[0];
       if (hashed || p.node.arguments.length !== 1 || !a0.isExpression()) return null;
       const innerTr: UuidTransform[] = [];
       const inner = traceValue(a0, steps, innerTr, code, depth + 1, true);
@@ -438,10 +438,10 @@ export function valueOf(id: NodePath<t.Identifier>): NodePath | null {
   if (!b || b.kind === 'param' || b.kind === 'module' || !b.path.isVariableDeclarator()) return null;
   const vals: NodePath[] = [];
   let plain = true;
-  if (b.path.node.init) vals.push(b.path.get('init') as NodePath);
+  if (b.path.node.init) vals.push(b.path.get('init') as unknown as NodePath);
   for (const v of b.constantViolations) {
     if (!v.isAssignmentExpression() || v.node.operator !== '=') { plain = false; break; }
-    vals.push(v.get('right') as NodePath);
+    vals.push(v.get('right') as unknown as NodePath);
   }
   if (plain && vals.length <= 1) return vals[0] ?? null;
   return reachingDef(id, b);
@@ -497,10 +497,10 @@ function reachingDef(use: NodePath<t.Identifier>, b: Binding): NodePath | null {
       const decl = d.parentPath;
       if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.key === 'left') return false;
       // 没有初始值的重复声明（var n;）不改变值
-      if (d.node.init) defs.push({ path: d, value: d.get('init') as NodePath });
+      if (d.node.init) defs.push({ path: d, value: d.get('init') as unknown as NodePath });
       return true;
     }
-    if (d.isAssignmentExpression() && d.node.operator === '=' && t.isIdentifier(d.node.left, { name })) { defs.push({ path: d, value: d.get('right') as NodePath }); return true; }
+    if (d.isAssignmentExpression() && d.node.operator === '=' && t.isIdentifier(d.node.left, { name })) { defs.push({ path: d, value: d.get('right') as unknown as NodePath }); return true; }
     return false;
   };
   if (!add(b.path)) return null;
@@ -577,7 +577,7 @@ function cookieReadOf(w: NodePath): NonNullable<UuidSource['cookieRead']> | null
         hit = ok(n, v);
       }
     };
-    const test = par.get('test') as NodePath;
+    const test = par.get('test') as unknown as NodePath;
     look(test);
     test.traverse({ Function(q: NodePath) { q.skip(); }, CallExpression: look, Identifier: look } as any);
     const tn = test.node;
@@ -588,9 +588,9 @@ function cookieReadOf(w: NodePath): NonNullable<UuidSource['cookieRead']> | null
 
 /** 写入位置写进去的值（setRequestHeader("x", 值)、{ x: 值 }、a.x = 值、headers.set("x", 值)） */
 function writtenValue(p: NodePath): NodePath | null {
-  if (p.isObjectProperty()) return p.get('value') as NodePath;
-  if (p.isAssignmentExpression()) return p.get('right') as NodePath;
-  if (p.isCallExpression() && p.node.arguments.length >= 2) return p.get('arguments.1') as NodePath;
+  if (p.isObjectProperty()) return p.get('value') as unknown as NodePath;
+  if (p.isAssignmentExpression()) return p.get('right') as unknown as NodePath;
+  if (p.isCallExpression() && p.node.arguments.length >= 2) return p.get('arguments.1') as unknown as NodePath;
   return null;
 }
 

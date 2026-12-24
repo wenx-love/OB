@@ -73,6 +73,22 @@ export interface KeyMaterial {
 
 const KEY_LENS = new Set([8, 12, 16, 24, 32]);
 
+/**
+ * 每两位十进制数字是一个字符码的写法（2026-12-22 观鸟记录：aes.util.js 的 getMapping 把 "6756…" 逐两位用
+ * String.fromCharCode("67") 变成 "C8…"；decodeURI 那种 %XX 是十六进制，这里是十进制、没有分隔符）。
+ * 只认全部是数字、偶数位、每两位落在可见 ASCII（32–126）的，否则 null
+ */
+export function digitPairText(text: string): string | null {
+  if (text.length < 2 || text.length % 2 !== 0 || !/^[0-9]+$/.test(text)) return null;
+  let out = '';
+  for (let i = 0; i < text.length; i += 2) {
+    const c = Number(text.slice(i, i + 2));
+    if (c < 0x20 || c > 0x7e) return null;
+    out += String.fromCharCode(c);
+  }
+  return out;
+}
+
 /** 来源 → 可以当密钥 / IV 的字节串（一个字符串可能有不止一种读法：按 UTF-8、按十六进制、按 Base64）；近的排前面 */
 export function keyMaterial(sources: SecretSource[]): KeyMaterial[] {
   const out: KeyMaterial[] = [];
@@ -88,12 +104,26 @@ export function keyMaterial(sources: SecretSource[]): KeyMaterial[] {
   };
   for (const s of sources) {
     if (s.bytes) add(Uint8Array.from(s.bytes), '字节', s);
-    if (typeof s.text !== 'string' || s.text.length < 8 || s.text.length > 64) continue;
+    // 上限 128：32 字节密钥写成 64 个十六进制字符、再套一层 Base64 是 88 个字符（2026-12-22 观鸟记录，下面会再按十六进制解一次）
+    if (typeof s.text !== 'string' || s.text.length < 8 || s.text.length > 128) continue;
     add(utf8Bytes(s.text), 'UTF-8 文本', s);
     const h = hexBytes(s.text);
     if (h) add(h, '十六进制', s);
+    const dp = digitPairText(s.text);
+    if (dp) add(utf8Bytes(dp), 'UTF-8 文本', { ...s, from: s.from + '（每两位数字是一个字符码）', text: dp, derived: true });
     const b = s.text.length >= 11 && /[A-Za-z]/.test(s.text) ? base64Bytes(s.text) : null;
-    if (b) add(b, 'Base64', s);
+    if (b) {
+      add(b, 'Base64', s);
+      // 2026-12-22 观鸟记录：混淆器把密钥 / IV 的数字串先按十六进制写成字符串（"675669…"），再套一层 Base64（"Njc1NjY5…"）。
+      // Base64 解出来是纯十六进制文本就按十六进制再读一次；是「每两位十进制一个字符码」的写法就按字符码读（页面的 getMapping）。
+      const t = utf8Text(b);
+      if (t && t.length >= 8 && t.length <= 256 && t.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(t)) {
+        const inner = hexBytes(t);
+        if (inner) add(inner, '十六进制', { ...s, from: s.from + ' 的 Base64 解码结果（十六进制）', text: t, derived: true });
+      }
+      const dp2 = t ? digitPairText(t) : null;
+      if (dp2) add(utf8Bytes(dp2), 'UTF-8 文本', { ...s, from: s.from + ' 的 Base64 解码结果（每两位数字是一个字符码）', text: dp2, derived: true });
+    }
   }
   // 密钥不一定直接写着（Skill：可能是切出来、摘要出来的）：附近的字符串再按常见的做法各变一次。
   // 这些同样只是候选，解不出明文就不算

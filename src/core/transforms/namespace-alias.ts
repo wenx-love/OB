@@ -20,7 +20,8 @@ type Risk = { scope: Scope | null; names: Set<string> | null; reason: string };
 type Read = { member: t.MemberExpression; target: string };
 type Applied = { id: t.Identifier; init: Init; global: boolean; reads: Read[] };
 
-const HOSTS = new Set(['window', 'globalThis', 'self', 'top', 'parent', 'frames']);
+const CURRENT_HOSTS = new Set(['window', 'globalThis', 'self', 'frames']);
+const HOSTS = new Set([...CURRENT_HOSTS, 'top', 'parent']);
 const CODE = new Set(['eval', 'Function', 'setTimeout', 'setInterval']);
 const identity = (scope: Scope, name: string): SymbolKey => scope.getBinding(name) ?? name;
 const global = (s: SymbolKey) => typeof s === 'string' || s.scope.path.isProgram();
@@ -30,8 +31,24 @@ const empty = (n: t.Node | null | undefined): n is t.ObjectExpression => t.isObj
 const namespace = (n: t.Node | null | undefined): n is t.ObjectExpression => t.isObjectExpression(n) &&
   (!n.properties.length || n.properties.some((p) => t.isObjectProperty(p) && t.isIdentifier(p.value)));
 
+/** 旧式初始化 IIFE 只声明函数并把函数挂到当前窗口时，函数体此时没有执行。
+ * 不接受实参、默认参数、计算键或其他可执行语句，它们可能提前调用后面的提升函数。 */
+function installsFunctionsOnly(p: NodePath<t.CallExpression>): boolean {
+  const { callee, arguments: args } = p.node;
+  if (args.length || !t.isFunctionExpression(callee) || callee.async || callee.generator || !callee.params.every(x => t.isIdentifier(x))) return false;
+  const scope = p.get('callee').scope;
+  return callee.body.body.every(s => {
+    if (t.isFunctionDeclaration(s) || t.isEmptyStatement(s)) return true;
+    if (!t.isExpressionStatement(s) || !t.isAssignmentExpression(s.expression, { operator: '=' })) return false;
+    const { left, right } = s.expression;
+    return t.isMemberExpression(left, { computed: false }) && t.isIdentifier(left.property) && left.property.name !== '__proto__' &&
+      t.isIdentifier(left.object) && CURRENT_HOSTS.has(left.object.name) && !scope.getBinding(left.object.name) &&
+      (t.isFunctionExpression(right) || t.isArrowFunctionExpression(right));
+  });
+}
+
 /** 只拆语句列表里的逗号项和声明项，不把分支、短路、循环内的表达式当作无条件执行。 */
-function executionOrder(body: Body) {
+function executionOrder(body: Body, initializers: ReadonlySet<t.Node>) {
   const items: t.Node[] = [];
   const append = (n: t.Node): void => {
     if (t.isExpressionStatement(n)) append(n.expression);
@@ -45,7 +62,7 @@ function executionOrder(body: Body) {
   const inert = (x: t.Node | null | undefined) => !x || t.isIdentifier(x) || t.isFunctionExpression(x) ||
     t.isArrowFunctionExpression(x) || (t.isLiteral(x) && !t.isTemplateLiteral(x));
   const firstEffect = items.findIndex((n) => {
-    if (t.isFunctionDeclaration(n) || t.isEmptyStatement(n)) return false;
+    if (t.isFunctionDeclaration(n) || t.isEmptyStatement(n) || initializers.has(n)) return false;
     const v = t.isVariableDeclarator(n) && t.isIdentifier(n.id) ? n.init :
       t.isAssignmentExpression(n, { operator: '=' }) && t.isIdentifier(n.left) ? n.right : n;
     return !inert(v) && !(t.isObjectExpression(v) && v.properties.every((p) => t.isObjectProperty(p) && !p.computed && inert(p.value)));
@@ -109,10 +126,24 @@ function dynamicCode(p: NodePath, name: string, risks: Risk[]) {
   risks.push({ scope, names, reason: name + ' 的字符串引用了相关名字' });
 }
 
+/** 旧式脚本常以 window = this, … 开头。只豁免顶层独立语句里的宿主自赋值；
+ * foo(window = this) 和 g = window = this 仍然传出了赋值结果。 */
+function hostSelfAssignment(a: NodePath<t.AssignmentExpression>): boolean {
+  const { left, right } = a.node;
+  if (!t.isIdentifier(left) || !HOSTS.has(left.name) || a.scope.getBinding(left.name)) return false;
+  // 嵌套窗口里的 parent 和 top 不一定是当前窗口。
+  const sameHost = t.isThisExpression(right) ? CURRENT_HOSTS.has(left.name) : t.isIdentifier(right, { name: left.name });
+  if (!sameHost) return false;
+  let stmt: NodePath | null = a.parentPath;
+  while (stmt?.isSequenceExpression()) stmt = stmt.parentPath;
+  return !!stmt?.isExpressionStatement() && stmt.parentPath.isProgram({ sourceType: 'script' });
+}
+
 /** window.location 与 window.mm 无关。只记下真正取用的全局属性；计算不出的键按未知处理。 */
 function hostUse(p: NodePath, risks: Risk[], properties: Map<string, string>) {
   const up = p.parentPath;
   if (!up) return;
+  if (up.isSequenceExpression() && up.node.expressions.at(-1) === p.node) return hostUse(up, risks, properties);
   const unknown = () => { risks.push({ scope: null, names: null, reason: '全局对象被传出或使用了动态键' }); };
   if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === p.node) {
     const key = keyOf(up.node);
@@ -155,9 +186,10 @@ export function inlineNamespaceAlias(ast: t.File, globals: ImplicitGlobalAssignm
   const unsafeReceivers = new Set<t.Node>();
   const risks: Risk[] = [];
   const properties = new Map<string, string>();
+  const initializers = new Set<t.Node>();
   const orders = new Map<Body, ReturnType<typeof executionOrder>>();
   function orderOf(body: Body) {
-    if (!orders.has(body)) orders.set(body, executionOrder(body));
+    if (!orders.has(body)) orders.set(body, executionOrder(body, initializers));
     return orders.get(body)!;
   }
   // var 的声明提升，但初值不提升。对象可能保存了 undefined；读取时名字却已经有新值。
@@ -187,11 +219,21 @@ export function inlineNamespaceAlias(ast: t.File, globals: ImplicitGlobalAssignm
     (names.has(n.name) || targets.has(n.name) || HOSTS.has(n.name) || CODE.has(n.name) || n.name === 'arguments'));
   traverseWhere(ast, wanted, {
     VariableDeclarator(p: NodePath<t.VariableDeclarator>) { collect(p, p.node.id, p.node.init); },
-    AssignmentExpression(p: NodePath<t.AssignmentExpression>) { if (p.node.operator === '=') collect(p, p.node.left, p.node.right); },
+    AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+      if (p.node.operator !== '=') return;
+      if (hostSelfAssignment(p)) initializers.add(p.node);
+      else collect(p, p.node.left, p.node.right);
+    },
+    CallExpression(p: NodePath<t.CallExpression>) {
+      if (t.isFunctionExpression(p.node.callee) && p.scope.path.isProgram() && installsFunctionsOnly(p)) initializers.add(p.node);
+    },
     WithStatement(p: NodePath) { risks.push({ scope: p.scope, names: null, reason: 'with 使名字解析不确定' }); },
     ThisExpression(p: NodePath) {
       const owner = p.findParent((x) => (x.isFunction() && !x.isArrowFunctionExpression()) || x.isClass());
-      if (!owner) { hostUse(p, risks, properties); return; }
+      if (!owner) {
+        if (!initializers.has(p.parent)) hostUse(p, risks, properties);
+        return;
+      }
       const m = p.parentPath;
       // 普通 this.label 不影响别名。方法可写入或传出 this 时，不能把调用后的值当成初值。
       if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== p.node) {
@@ -214,7 +256,7 @@ export function inlineNamespaceAlias(ast: t.File, globals: ImplicitGlobalAssignm
         writes.get(s)!.push(n);
       }
       if (!p.isReferencedIdentifier()) return;
-      if (!b && HOSTS.has(name)) hostUse(p, risks, properties);
+      if (!b && HOSTS.has(name) && !initializers.has(p.parent)) hostUse(p, risks, properties);
       if (!b && CODE.has(name)) dynamicCode(p, name, risks);
       if (!b && name === 'arguments') {
         const fn = p.findParent((x) => x.isFunction() && !x.isArrowFunctionExpression());

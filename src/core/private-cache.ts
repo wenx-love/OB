@@ -287,7 +287,7 @@ function helperReturnedArray(hp: NodePath<t.FunctionDeclaration>): NodePath | nu
   let returns = 0;
   hp.get('body').traverse({ Function(p) { p.skip(); }, ReturnStatement() { returns++; } });
   if (returns !== 1) return null;
-  const arg = last.get('argument') as NodePath;
+  const arg = last.get('argument') as unknown as NodePath;
   if (arg.node && provablyArrayNode(arg.node)) return arg;
   const name = hp.node.id?.name;
   if (!name || !arg.isCallExpression() || !t.isIdentifier(arg.node.callee, { name }) || arg.node.arguments.length > 0) return null;
@@ -299,10 +299,10 @@ function helperReturnedArray(hp: NodePath<t.FunctionDeclaration>): NodePath | nu
   if (inner.length !== 1 || !t.isReturnStatement(inner[0]) || !t.isIdentifier(inner[0].argument)) return null;
   // K 行第七轮：内层函数的形参或局部变量可能遮蔽外层的 X（function (X) { return X; } 返回的是实参）：在内层函数的作用域里解析
   if (assign.right.params.length > 0) return null;
-  const innerFn = hb.constantViolations[0].get('right') as NodePath;
+  const innerFn = hb.constantViolations[0].get('right') as unknown as NodePath;
   const xb = innerFn.scope.getBinding(inner[0].argument.name);
   if (!xb || xb.scope !== hp.scope || xb.constantViolations.length > 0 || !xb.path.isVariableDeclarator()) return null;
-  const init = xb.path.get('init') as NodePath;
+  const init = xb.path.get('init') as unknown as NodePath;
   return init.node && provablyArrayNode(init.node) ? init : null;
 }
 
@@ -576,7 +576,7 @@ export function cacheShapeRecipe(entryFn: NodePath<t.Function>): CacheKeyRecipe 
     if (!b || b.path.node !== entryFn.node || b.constantViolations.length !== 1) return null;
     const v = b.constantViolations[0];
     if (!v.isAssignmentExpression({ operator: '=' }) || !isWithin(v, entryFn)) return null;
-    const right = v.get('right') as NodePath;
+    const right = v.get('right') as unknown as NodePath;
     if (!right.isFunctionExpression()) return null;
     fn = right as unknown as NodePath<t.Function>;
     root = b;

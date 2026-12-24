@@ -163,7 +163,17 @@ const exactUrl = (url: string): string => '^' + url.replace(/[.*+?^${}()|[\]\\/]
 interface Nest { key: string; scriptId: string; calls: { fn: any; end: any; call: any }[] }
 /** 停住的一帧的函数在源码的哪里（见 headOf）；set：参数在里面会不会改（见 mayAssign）；ahead：停在各处时，往后还有没有 return 一个值的（见 returnsAhead） */
 interface Head { text: ScriptText; src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean>; ahead: Map<number, Ahead | null> }
-interface Ahead { text: ScriptText; own: OwnReturns; at: number; from: number; value: boolean }
+interface Ahead { text: ScriptText; own: OwnReturns; at: number; from: number; end: number; value: boolean }
+
+/** 只接受当前脚本、当前调用者函数体内的位置。表达式箭头的隐式返回可以在末尾之后一列。 */
+function callerLocations(look: Ahead, scriptId: string, locations: unknown): any[] {
+  if (!Array.isArray(locations)) return [];
+  return locations.filter((loc) => {
+    if (!loc || (loc.scriptId != null && String(loc.scriptId) !== scriptId) || !Number.isInteger(loc.lineNumber)) return false;
+    const offset = scriptOffset(look.text, loc);
+    return offset >= look.from && offset <= look.end;
+  });
+}
 /** 一帧里记下的字符串：arguments 里的（已经读好，或者要读的是 lists 里第几个），局部、块作用域里的字符串和要读的数组（lists 里第几个），按原来的先后 */
 interface FrameScan { index: number; args: string[] | { list: number }; steps: ({ name: string; s: string } | { name: string; list: number })[]; lists: string[] }
 
@@ -228,7 +238,8 @@ const NOT_BYTES = new Set(['promise', 'node', 'regexp', 'date', 'map', 'set', 'w
  * 改成看页面本身（见 watchStall）：停在猜的函数上以后，发一个只等页面「这段脚本执行完」的探测；探测发出 STALL_MS 还没答复、
  * 这期间又停了 STALL_PAUSES 次以上，页面卡在一段长脚本里、记录的断点在里面一再停下：这段时间里停了 STALL_POINT_HITS 次以上的猜的函数都撤掉
  */
-const STALL_MS = 3000;
+// 2026-12-18 lark 真实页面：et_f 在一段 1.6 秒的执行里停了 147 次，三秒才撤赶不上。一秒：读值慢的页面上停 8 次就要半秒，再短会撤掉一次加密里正常停的几个
+const STALL_MS = 1000;
 const STALL_PAUSES = 8;
 const STALL_POINT_HITS = 4;
 /**
@@ -496,19 +507,24 @@ const unless = (press: boolean, input = false): string => '(() => { try { const 
  * UNLESS_INPUT：在 UNLESS_PRESS 的基础上，用户按键、输入、按下、换焦点、移动鼠标的那段处理里也不停（页面脚本自己造的事件照样停）。
  * 给猜的函数和与这次请求无关的脚本里的函数用（见 CallRecordPoint.far）；写字段的函数、有关的脚本里认出的加密函数照旧（按回车登录的页面在按键的处理里加密）
  */
-const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'focus', 'focusin', 'blur', 'focusout', 'mousemove', 'pointermove', 'touchmove'];
+// 2026-12-18 a0 在真实 lark 页面上（dist-new2）：点账号框，松开以后 3 毫秒起 et_f 在 mouseup 的处理里连着停了 147 次、1.6 秒，这期间打的 11 个键全丢了，
+// click 也拖到 1.6 秒以后。松开（mouseup、pointerup、touchend）、抬起按键（keyup）的处理里也不停：用户接着就要打字、再按
+const INPUT_EVENTS = ['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'focus', 'focusin', 'blur', 'focusout', 'mousemove', 'pointermove', 'touchmove', 'mouseup', 'pointerup', 'touchend'];
 /**
  * 2026-12-18 a0 在 lark 复现页上接着量（dist-new2）：点击都送到了，每遍还丢一个按键，账号或密码就错了。丢的那一下页面不在处理输入事件：安全脚本的定时器
  * 上报（xreplay 每 3 秒、fl 每 5 秒），一串停在 open、setRequestHeader 和十来个编码函数上，前后二三十毫秒，按键正好落在里面。
- * USER_IDLE：用户最近在用页面（userActivation.isActive：五秒内按过键、点过）时，只在处理用户的一个动作做完的事件（点击、松开、抬起按键、提交……）
+ * USER_IDLE：用户最近在用页面（userActivation.isActive：五秒内按过键、点过）时，只在处理用户的一个动作做完的事件（点击、提交、改了选项……；松开、抬键不算，见 INPUT_EVENTS）
  * 和页面脚本自己造的事件里停，定时器、网络回调、别的事件里不停；用户没在用页面时照旧都停。点击处理里排进去的 Promise 回调还在这个事件里，照样停。
  * 给猜的函数、无关脚本里的函数（UNLESS_INPUT）和盯着的浏览器自带的 open、fetch、setRequestHeader、Cookie 写入（这次请求的地址照样停）用；
  * 写字段的函数、有关的脚本里认出的加密函数照旧（点登录以后 await 了再加密的页面也记得到）
+ * 2026-12-18 a0 lark 复现页 v4：用户还没按过键、点过（只移动了鼠标）时 isActive 是 false，第一次按下落在一个 50 毫秒定时器里的停顿上，被丢了，输入框没拿到焦点，
+ * 打的字全落在页面上。鼠标停在页面上（documentElement 处在 :hover，只读）也算用户在用：马上就要按。鼠标在开发者工具里、在窗口外时照旧都停
  */
-const DONE_EVENTS = ['click', 'auxclick', 'dblclick', 'contextmenu', 'mouseup', 'pointerup', 'touchend', 'keyup', 'submit', 'change', 'reset', 'paste', 'cut', 'copy', 'drop'];
+const DONE_EVENTS = ['click', 'auxclick', 'dblclick', 'contextmenu', 'submit', 'change', 'reset', 'paste', 'cut', 'copy', 'drop'];
 export const USER_IDLE = '(() => { try { const g = globalThis; if (!g.document) return true;'
   + ' const act = (w) => { try { return w.navigator.userActivation.isActive === true } catch { return false } };'
-  + ' if (!act(g) && !(g.top !== g && act(g.top))) return true;'
+  + ' const over = (w) => { try { const d = w.document.documentElement; return !!d && d.matches(":hover") } catch { return false } };'
+  + ' if (!act(g) && !(g.top !== g && act(g.top)) && !over(g) && !(g.top !== g && over(g.top))) return true;'
   + ' const done = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.isTrusted !== true || ' + JSON.stringify(DONE_EVENTS) + '.indexOf(e.type) >= 0) } catch { return false } };'
   + ' if (done(g) || (g.parent !== g && done(g.parent)) || (g.top !== g.parent && done(g.top))) return true;'
   + ' for (let i = 0; i < g.length && i < 8; i++) if (done(g[i])) return true;'
@@ -2328,7 +2344,7 @@ export class CallRecorder {
     this.stallPauses++;
     for (const i of points) this.stallHits.set(i, (this.stallHits.get(i) ?? 0) + 1);
     if (now - this.probe.sent < STALL_MS || this.stallPauses < STALL_PAUSES) return;
-    const sec = Math.round((now - this.probe.sent) / 1000);
+    const sec = ((now - this.probe.sent) / 1000).toFixed(1);
     const off = [...this.stallHits].filter(([i, n]) => n >= STALL_POINT_HITS && !this.muted.has(i)).map(([i]) => i);
     // 在途的那次探测不再理会：下一次停下时重新开始数
     this.probe = null;
@@ -3730,26 +3746,29 @@ export class CallRecorder {
       const loc = fr?.location;
       const url = String(fr?.url ?? '');
       if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
+      // HTML 事件属性每次重建都可能换 scriptId。先跳过，不能让它占用调用者名额或命中同 URL 的旧点。
+      if (/^on[a-z]+$/.test(fr.functionName ?? '')) continue;
       const fl = fr.functionLocation;
+      if (!fl || (fl.scriptId != null && fl.scriptId !== loc.scriptId)) continue;
       const key = climbKey(fr);
       let index = this.climbedAt.get(key);
+      if (index === undefined && (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX)) continue;
+      if (index !== undefined && this.muted.has(index)) continue;
+      // 内联事件的源码可能只有几条语句，没有参数表和函数体。即使同一地址曾经有点也要核对当前帧。
+      const look = await this.returnsAhead(fr);
+      if (!this.active || this.past(gen) || doc !== this.docs) break;
+      if (!look?.value) continue;
       if (index === undefined) {
-        // 第一次见到这个调用者：问它里面能停的地方，在返回处下断点
-        if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX) continue;
-        const look = await this.returnsAhead(fr);
-        if (!this.active || this.past(gen)) break;
-        // 从这里往后没有 return 一个值的：给不出返回值，不下。下次停在它里面别的地方时再看
-        if (look && !look.value) continue;
-        this.climbed.add(key);
         try {
           const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
-          const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...(look && look.from < look.at ? placeAt(look.text, look.from) : at) }, restrictToFunction: true });
-          const locs: any[] = Array.isArray(got?.locations) ? got.locations : [];
-          const pick = look ? pickReturns(look.text.src, look.own, look.at, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l?.type === 'return' })), RETURNS_MAX) : null;
-          const rets: any[] = pick ? pick.main.map((i) => locs[i]) : capReturns(locs), extra: any[] = pick ? pick.extra.map((i) => locs[i]) : [];
-          if (!this.active || this.past(gen)) break;
+          const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...(look.from < look.at ? placeAt(look.text, look.from) : at) }, restrictToFunction: true });
+          if (!this.active || this.past(gen) || doc !== this.docs) break;
+          const locs = callerLocations(look, String(loc.scriptId), got?.locations);
+          const pick = pickReturns(look.text.src, look.own, look.at, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l.type === 'return' })), RETURNS_MAX);
+          const rets = pick.main.map((i) => locs[i]), extra = pick.extra.map((i) => locs[i]);
           // V8 说这里往后没有返回处（执行不到的、try … finally 里的）：停在别的地方时再看
-          if (!rets.length && !extra.length) { if (look) { look.value = false; this.climbed.delete(key); } continue; }
+          if (!rets.length && !extra.length) { look.value = false; continue; }
+          this.climbed.add(key);
           const idx = plan.points.length;
           const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
           const point: CallRecordPoint = { label, kind: 'traced', what: 'fn', scriptId: String(loc.scriptId), ...(/^https?:/.test(url) ? { url } : {}), start: at, end: at };
@@ -3757,9 +3776,8 @@ export class CallRecorder {
           this.climbs++;
           // 返回处正好是它结束的地方：不带大括号的箭头函数（见 Late）
           const end = (Array.isArray(fr.scopeChain) ? fr.scopeChain : []).find((x: any) => x?.type === 'local')?.endLocation;
-          const t = point.url ? await this.sourceOf(point.scriptId) : null;
-          const s = rets.some((r) => !!end && samePlace(r, end)) ? t ?? await this.sourceOf(point.scriptId) : null;
-          const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at), locs);
+          const t = point.url ? look.text : null;
+          const tail = rets.some((r) => !!end && samePlace(r, end)) && await this.endsInArrow(point.scriptId, look.text, look.at, locs);
           let ok = false;
           this.climbedIdx.add(idx);
           // 先看它会不会停在半路：下断点时要用（见 stopWhen）
@@ -3771,7 +3789,7 @@ export class CallRecorder {
           index = idx;
           this.climbedAt.set(key, idx);
           this.climbedFn.set(idx, fnPlace(fr));
-          if (look) this.climbedFrom.set(idx, look.from);
+          this.climbedFrom.set(idx, look.from);
           const calls = point.url ? null : this.nestOf(frames, i);
           if (calls) this.nests.set(idx, { key, scriptId: point.scriptId, calls });
           added.push({ index: idx, label, scriptId: point.scriptId, url, ...at, ...(fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {}) });
@@ -3779,8 +3797,8 @@ export class CallRecorder {
           // 没下完网页就换了：到新网页里停下时再找、再下
           if (this.past(gen)) this.climbed.delete(key);
         }
-      } else if (!this.muted.has(index)) {
-        await this.moreReturns(index, fr);
+      } else {
+        await this.moreReturns(index, fr, look);
         if (!this.active || this.past(gen)) break;
       }
       if (this.muted.has(index)) continue;
@@ -3814,22 +3832,28 @@ export class CallRecorder {
   }
 
   /**
-   * 往上找到的调用者（fr 是它那一帧，停在一次调用上）从这里往后，有没有 return 一个值的（value），从源码的哪里问 V8 不漏（from，见 returnsFrom）。看不出来的 null，
-   * 照停着的那一处往后问。2026-12-16 7b 在 V8 里核对：代码顺序打乱的函数（while (true) switch），return 写在这次调用前面的，原来记成没等到返回，for (;;) switch 的
-   * 干脆没有记，加密位置会标到它外面一层。不带大括号的箭头函数、派生类的构造函数（不写 return 也返回 this）不看
+   * 只在能核对函数体和调用位置时查询返回处。循环可能回到前面的 return（见 returnsFrom）；
+   * 有完整函数头和作用域范围的表达式箭头、构造函数还可能隐式返回。
    */
   private async returnsAhead(fr: any): Promise<Ahead | null> {
+    const end = fr.scopeChain?.find?.((s: any) => s?.type === 'local')?.endLocation;
+    if (!end || (end.scriptId != null && end.scriptId !== fr.location.scriptId)) return null;
     const h = await this.headOf(fr).catch(() => null), at = h ? scriptOffset(h.text, fr.location) : -1;
-    if (!h || at < h.body || at >= h.end) return null;
+    if (!h || at < h.body || at >= h.end || scriptOffset(h.text, end) !== h.end) return null;
     const had = h.ahead.get(at);
     if (had !== undefined) return had;
     const hash = this.hashOf(String(fr.functionLocation?.scriptId ?? fr.location?.scriptId ?? '')), key = hash + ' ' + h.fn;
     let own = hash ? this.owns.get(key) : undefined;
     if (own === undefined) {
-      own = /(?<![\w$.])constructor\s*$/.test(h.src.slice(Math.max(0, h.fn - 40), h.fn)) ? null : ownReturns(h.src, h.body, h.end);
+      own = ownReturns(h.src, h.body, h.end);
       if (hash) this.owns.set(key, own);
     }
-    const got = own ? { text: h.text, own, at, ...returnsFrom(h.src, own, at) } : null;
+    const arrow = !own && bareArrow(h.src, h.body, h.fn) >= 0;
+    const ctor = own && /(?<![\w$.])constructor\s*$/.test(h.src.slice(Math.max(0, h.fn - 40), h.fn));
+    const got = own || arrow ? {
+      text: h.text, own: own ?? { returns: [], loops: [] }, at, end: h.end,
+      ...(own && !ctor ? returnsFrom(h.src, own, at) : { from: at, value: true }),
+    } : null;
     h.ahead.set(at, got);
     return got;
   }
@@ -3838,14 +3862,14 @@ export class CallRecorder {
    * 以前找到过的调用者，这次停在它里面更前面的地方（if (a) return f(x); return g(x); 先停在后一处的）：这里到那里之间的返回处还没下，现在下。不下的话这一次返回时不停，
    * 开着的那一条会当成后一次调用的，别处调用的都算到它里面去
    */
-  private async moreReturns(index: number, fr: any): Promise<void> {
-    const p = this.plan?.points[index], to = this.climbedFrom.get(index), look = p && to !== undefined ? await this.returnsAhead(fr) : null, doc = this.docs;
-    if (!p || to === undefined || !look || look.from >= to) return;
+  private async moreReturns(index: number, fr: any, look: Ahead): Promise<void> {
+    const p = this.plan?.points[index], to = this.climbedFrom.get(index), doc = this.docs;
+    if (!p || to === undefined || look.from >= to) return;
     if (!look.own.returns.some((r) => r.end < to && (r.at >= look.from || r.end >= look.at))) return;
     const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, look.from) }, end: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, to) }, restrictToFunction: true }).catch(() => null);
     if (!Array.isArray(got?.locations) || doc !== this.docs) return;
     this.climbedFrom.set(index, look.from);
-    const locs: any[] = got.locations, pick = pickReturns(look.text.src, look.own, to, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l?.type === 'return' })), RETURNS_MAX);
+    const locs = callerLocations(look, String(fr.location.scriptId), got.locations), pick = pickReturns(look.text.src, look.own, to, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l.type === 'return' })), RETURNS_MAX);
     for (const i of pick.extra) await this.setReturn(index, { ...p, scriptId: String(fr.location.scriptId), doc }, locs[i], false, !!p.url && /\s/.test(look.text.src[scriptOffset(look.text, locs[i])] ?? ''), true);
   }
 

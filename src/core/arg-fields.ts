@@ -85,22 +85,22 @@ export function argFields(ast: File, code: string, at: number, asks: ArgAsk[], a
     const hit = new Set<string>();
     const take = (k: string | null, n: t.Node | null | undefined, p: NodePath): void => { if (k && names.has(k) && same(n, p)) hit.add(k); };
     scopeAt.traverse({
-      ObjectProperty(p: NodePath<t.ObjectProperty>) { take(keyName(p.node.key, p.node.computed), p.node.value, p.get('value') as NodePath); },
+      ObjectProperty(p: NodePath<t.ObjectProperty>) { take(keyName(p.node.key, p.node.computed), p.node.value, p.get('value') as unknown as NodePath); },
       AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
         const l = p.node.left;
-        if (p.node.operator === '=' && (t.isMemberExpression(l) || t.isOptionalMemberExpression(l))) take(keyName(l.property, l.computed), p.node.right, p.get('right') as NodePath);
+        if (p.node.operator === '=' && (t.isMemberExpression(l) || t.isOptionalMemberExpression(l))) take(keyName(l.property, l.computed), p.node.right, p.get('right') as unknown as NodePath);
       },
       CallExpression(p: NodePath<t.CallExpression>) {
         const cal = p.node.callee;
         if (!t.isMemberExpression(cal) || !/^(?:append|set)$/.test(keyName(cal.property, cal.computed) ?? '')) return;
         const [a0, a1] = p.node.arguments;
-        if (t.isStringLiteral(a0) && a1) take(a0.value, a1, p.get('arguments.1') as NodePath);
+        if (t.isStringLiteral(a0) && a1) take(a0.value, a1, p.get('arguments.1') as unknown as NodePath);
       },
       BinaryExpression(p: NodePath<t.BinaryExpression>) {
-        if (p.node.operator === '+') take(nameBeforeEq(tailText(p.node.left)), p.node.right, p.get('right') as NodePath);
+        if (p.node.operator === '+') take(nameBeforeEq(tailText(p.node.left)), p.node.right, p.get('right') as unknown as NodePath);
       },
       TemplateLiteral(p: NodePath<t.TemplateLiteral>) {
-        p.node.expressions.forEach((e, i) => take(nameBeforeEq(p.node.quasis[i]?.value.cooked), e, p.get('expressions.' + i) as NodePath));
+        p.node.expressions.forEach((e, i) => take(nameBeforeEq(p.node.quasis[i]?.value.cooked), e, p.get('expressions.' + i) as unknown as NodePath));
       },
     } as any);
     return hit.size === 1 ? [...hit][0] : null;

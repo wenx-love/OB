@@ -323,7 +323,7 @@ function wrapperPrefixProblem(outer: NodePath<t.FunctionDeclaration>, fn: NodePa
       const hp = functionOfBinding(hb);
       if (!hb || !hp || hp.node === outer.node || hp.node === fn.node) return `委托之前调用的 ${helperName} 无法解析为另一个函数声明`;
       if (reassignedOutside(hb, hp)) return `委托之前调用的 ${helperName} 在函数外被重新赋值`;
-      const dyn = dynamicScopeProblem((init as NodePath<t.CallExpression>).get('callee') as NodePath, hb, helperName, 'binding-reassigned');
+      const dyn = dynamicScopeProblem((init as NodePath<t.CallExpression>).get('callee') as unknown as NodePath, hb, helperName, 'binding-reassigned');
       if (dyn) return `委托之前调用的 ${helperName}：${dyn.message}`;
       if (hp.node.async || hp.node.generator) return `委托之前调用的 ${helperName} 是 async 或生成器函数`;
       const impure = pureHelperProblem(hp, hb, helperName);
@@ -588,7 +588,7 @@ export function resolveCalleeIdentity(
   const first = callPath.scope.getBinding(callee.name);
   if (!first) return { ok: false, code: 'callee-binding-unresolved', message: `${callee.name} 在该调用点的作用域里无法解析` };
   let binding: Binding = first;
-  let ref: NodePath = callPath.get('callee') as NodePath;
+  let ref: NodePath = callPath.get('callee') as unknown as NodePath;
   const chain = [callee.name];
   const seen = new Set<Binding>();
   let runtime: string | null = null;
@@ -638,7 +638,7 @@ export function resolveCalleeIdentity(
     const nb: Binding | undefined = p.scope.getBinding(next);
     if (!nb) return { ok: false, code: 'callee-binding-unresolved', message: `别名链 ${chain.join(' → ')} → ${next}：${next} 无法解析` };
     chain.push(next);
-    ref = p.get('init') as NodePath;
+    ref = p.get('init') as unknown as NodePath;
     binding = nb;
   }
   return { ok: false, code: 'callee-alias-too-deep', message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(' → ')} …` };
@@ -730,7 +730,7 @@ function wrapperFunctionOf(callPath: NodePath<t.CallExpression>): { fn: NodePath
   if (!b || b.constantViolations.length > 0) return null;
   let fn: NodePath | null = null;
   if (b.path.isFunctionDeclaration()) fn = b.path;
-  else if (b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init)) fn = b.path.get('init') as NodePath;
+  else if (b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init)) fn = b.path.get('init') as unknown as NodePath;
   if (!fn || !fn.isFunction()) return null;
   return { fn: fn as NodePath<t.Function>, name: callee.name, binding: b };
 }
@@ -749,7 +749,7 @@ export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: Nod
   for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
     const w = wrapperFunctionOf(call);
     if (!w) return { ok: false, code: 'wrapper-not-function', message: '被调用者不是可证明的包装函数（函数声明或未改写的函数表达式变量）' };
-    const dyn = dynamicScopeProblem(call.get('callee') as NodePath, w.binding, w.name, 'callee-alias-reassigned');
+    const dyn = dynamicScopeProblem(call.get('callee') as unknown as NodePath, w.binding, w.name, 'callee-alias-reassigned');
     if (dyn) return { ok: false, ...dyn };
     if (w.fn.node === fn.node) return { ok: false, code: 'wrapper-is-root', message: '被调用者就是解码函数本身' };
     const inner = wrapperInnerCall(w.fn);
@@ -877,7 +877,7 @@ function readArgPositions(fn: NodePath<t.Function>): Set<number> | 'all' {
         const prop = m.node.property;
         let k: unknown = t.isNumericLiteral(prop) ? prop.value : undefined;
         if (k === undefined) {
-          const r = tableReadAt(m.get('property') as NodePath);
+          const r = tableReadAt(m.get('property') as unknown as NodePath);
           if (r && r.element.kind === 'literal') k = r.element.value;
         }
         if (typeof k !== 'number' || !Number.isInteger(k) || k < 0) { all = true; return; }
@@ -933,7 +933,7 @@ function inertArg(a: NodePath): boolean {
  */
 export function callArgValues(callPath: NodePath<t.CallExpression>, fn?: NodePath<t.Function>): WrapperArg[] | null {
   const out: WrapperArg[] = [];
-  const args = callPath.get('arguments') as NodePath[];
+  const args = callPath.get('arguments') as unknown as NodePath[];
   let read: Set<number> | 'all' | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

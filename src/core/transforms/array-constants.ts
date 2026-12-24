@@ -16,7 +16,7 @@ import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
 import { arrayTableReads, itemMayYield, reflectiveIn, type TableValue } from '../array-tables.js';
 import { freshScopes, someNode } from '../quick-walk.js';
-import type { SourceRange } from './control-flow-recovery.js';
+import type { SourceRange } from './_common.js';
 
 export interface ArrayConstantRecord {
   /** 参数名与下标 */

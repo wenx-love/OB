@@ -811,17 +811,17 @@ export function valueFlow(ast: File, code: string, offset: number): ValueFlow | 
   const leafOf = (p: NodePath | null | undefined, depth = 0): void => {
     if (!p?.node || depth > 6 || leaves.length >= 6) return;
     const n = p.node;
-    if (t.isParenthesizedExpression(n)) return leafOf(p.get('expression') as NodePath, depth + 1);
-    if (t.isAwaitExpression(n)) return leafOf(p.get('argument') as NodePath, depth + 1);
-    if (t.isSequenceExpression(n)) { const es = p.get('expressions') as NodePath[]; return leafOf(es[es.length - 1], depth + 1); }
-    if (t.isConditionalExpression(n)) { leafOf(p.get('consequent') as NodePath, depth + 1); leafOf(p.get('alternate') as NodePath, depth + 1); return; }
-    if (t.isLogicalExpression(n)) { leafOf(p.get('left') as NodePath, depth + 1); leafOf(p.get('right') as NodePath, depth + 1); return; }
+    if (t.isParenthesizedExpression(n)) return leafOf(p.get('expression') as unknown as NodePath, depth + 1);
+    if (t.isAwaitExpression(n)) return leafOf(p.get('argument') as unknown as NodePath, depth + 1);
+    if (t.isSequenceExpression(n)) { const es = p.get('expressions') as unknown as NodePath[]; return leafOf(es[es.length - 1], depth + 1); }
+    if (t.isConditionalExpression(n)) { leafOf(p.get('consequent') as unknown as NodePath, depth + 1); leafOf(p.get('alternate') as unknown as NodePath, depth + 1); return; }
+    if (t.isLogicalExpression(n)) { leafOf(p.get('left') as unknown as NodePath, depth + 1); leafOf(p.get('right') as unknown as NodePath, depth + 1); return; }
     if (n.start != null && n.end != null) leaves.push(p);
   };
-  if (!t.isBlockStatement(fn.node.body)) leafOf(fn.get('body') as NodePath);
+  if (!t.isBlockStatement(fn.node.body)) leafOf(fn.get('body') as unknown as NodePath);
   fn.traverse({
     Function(p: NodePath) { p.skip(); },
-    ReturnStatement(p: NodePath<t.ReturnStatement>) { if (p.node.argument) leafOf(p.get('argument') as NodePath); },
+    ReturnStatement(p: NodePath<t.ReturnStatement>) { if (p.node.argument) leafOf(p.get('argument') as unknown as NodePath); },
   } as any);
   const returns: ValueReturn[] = [];
   const passes: ValuePass[] = [];
@@ -831,7 +831,7 @@ export function valueFlow(ast: File, code: string, offset: number): ValueFlow | 
     if (t.isCallExpression(n)) {
       const callee = readableCallee(n.callee);
       const args: string[] = [];
-      (p.get('arguments') as NodePath[]).forEach((a) => {
+      (p.get('arguments') as unknown as NodePath[]).forEach((a) => {
         if (args.length >= 3 || !t.isIdentifier(a.node)) return;
         const b = own(a, a.node.name);
         const src = b ? assignsOf(b).find((x) => x.rhs && t.isCallExpression(x.rhs)) : undefined;

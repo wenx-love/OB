@@ -20,7 +20,7 @@ import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
-import type { SourceRange } from './control-flow-recovery.js';
+import type { SourceRange } from './_common.js';
 import { Definitions, ignoresThis } from '../callee-definition.js';
 import { strip, subs } from '../run-order.js';
 import { freshScopes, someNode } from '../quick-walk.js';
@@ -115,7 +115,7 @@ export function unwrapSafeCallees(ast: File): ValueSequenceRecord[] {
     CallExpression(p) {
       const x = target(p.node.callee);
       if (!x || t.isIdentifier(x, { name: 'eval' }) || insideWith(p)) return;
-      const callee = strip(p.get('callee') as NodePath), fn = defs.resolve(subs(callee, 'expressions')[1]);
+      const callee = strip(p.get('callee') as unknown as NodePath), fn = defs.resolve(subs(callee, 'expressions')[1]);
       if (!fn) return;
       let safe = known.get(fn.node);
       if (safe === undefined) { safe = ignoresThis(fn.node); known.set(fn.node, safe); }

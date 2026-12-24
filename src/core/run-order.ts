@@ -15,7 +15,7 @@ import type { NodePath, Binding } from '@babel/traverse';
 import { evalMayWrite } from './api-roles.js';
 
 /** 取子路径。连着写 p.isXxx() 收窄路径的类型，tsc 会慢到几分钟：一律按 p.node 判断，用这两个取子路径 */
-export const sub = (p: NodePath, k: string): NodePath => (p as NodePath<any>).get(k) as NodePath;
+export const sub = (p: NodePath, k: string): NodePath => (p as NodePath<any>).get(k) as unknown as NodePath;
 export const subs = (p: NodePath, k: string): NodePath[] => (p as NodePath<any>).get(k) as unknown as NodePath[];
 /** 去掉外面的括号 */
 export const strip = (p: NodePath): NodePath => { let x = p; while (t.isParenthesizedExpression(x.node)) x = sub(x, 'expression'); return x; };

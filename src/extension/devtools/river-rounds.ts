@@ -104,14 +104,14 @@ const RIVER_STEPS: RiverStep[] = [
     kind: 'open',
     title: '挑战页：服务器先返回 412',
     what: '第一次打开页面时，服务器先不给业务页面，返回 412 的挑战页，同时用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）。'
-      + '挑战页的 HTML 很短：内联脚本给 $_ts（nsd、cd）赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS。有的网站第一次就返回 200，$_ts 和保护脚本直接写在这一页里',
-    how: '看页面文档那次请求的状态码和 Set-Cookie 发的 Cookie；点开下面 412 返回的 HTML，找 $_ts 的赋值和 r="m" 脚本的地址'
+      + '挑战页的 HTML 很短：内联脚本给 $_ts / $_ss（nsd、cd）赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS。有的网站第一次就返回 200，$_ts / $_ss 和保护脚本直接写在这一页里',
+    how: '看页面文档那次请求的状态码和 Set-Cookie 发的 Cookie；点开下面 412 返回的 HTML，找 $_ts / $_ss 的赋值和 r="m" 脚本的地址'
       + '（这个地址每一轮可能不同，要从当次的 HTML 里取）；点挑战 JS 那一行，在「文件」里打开它',
   },
   {
     kind: 'cookie',
     title: '挑战 JS 算出配对的 Cookie',
-    what: '挑战 JS 在浏览器里执行，读 $_ts，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；'
+    what: '挑战 JS 在浏览器里执行，读 $_ts / $_ss，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；'
       + '服务器凭这一对确认挑战确实在浏览器里执行过，这一对必须是同一轮的',
     how: '看挑战页之后的请求带的 Cookie：服务器没有用 Set-Cookie 设过、名字和种子 Cookie 只差最后一个字符的那个，就是挑战 JS 算出来的；'
       + '点上面「加密字段」里的它，看每次的值怎么变',
@@ -120,7 +120,7 @@ const RIVER_STEPS: RiverStep[] = [
     kind: 'again',
     title: '带上这对 Cookie 重新打开页面',
     what: '页面带上这对 Cookie 重新请求同一个地址（地址后面多了一个毫秒时间戳的参数），这次返回 200 的业务页面。'
-      + '业务页面里也有 $_ts 和第二段保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts',
+      + '业务页面里也有 $_ts / $_ss 和第二段保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts / $_ss',
     how: '在「请求」里找挑战页之后的那次页面文档请求，看它的状态码、地址里多出的参数和带的 Cookie；点这一页的保护脚本，在「文件」里打开它',
   },
   {
@@ -144,20 +144,20 @@ export function riverSteps(status: number | null, again: boolean): RiverStep[] {
     return [
       { ...open, title: '挑战页：服务器先返回 ' + status,
         what: '第一次打开页面时，服务器先不给业务页面，返回 ' + status + ' 的挑战页，同时用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）。'
-          + '挑战页的 HTML 很短：内联脚本给 $_ts 赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS',
+          + '挑战页的 HTML 很短：内联脚本给 $_ts / $_ss 赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS',
         how: open.how.replace('412', String(status)) },
       cookie,
-      { ...reopen, what: '页面带上这对 Cookie 重新打开，这次返回 200 的业务页面。业务页面里也有 $_ts 和保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts',
+      { ...reopen, what: '页面带上这对 Cookie 重新打开，这次返回 200 的业务页面。业务页面里也有 $_ts / $_ss 和保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts / $_ss',
         how: '在「请求」里找挑战页之后的那次页面文档请求，看它的状态码和带的 Cookie；点这一页的保护脚本，在「文件」里打开它' },
       api,
     ];
   }
   return [
     { kind: 'open', title: '打开页面：直接返回 200',
-      what: '服务器这次没有先返回挑战页，直接给了业务页面：内联脚本给 $_ts 赋值，再加载一个 r="m" 的外链脚本，就是保护脚本。服务器另外用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）',
-      how: '点开下面这一页的 HTML，找 $_ts 的赋值和 r="m" 脚本的地址（这个地址可能会换，要从当次的 HTML 里取）；点保护脚本那一行，在「文件」里打开它' },
+      what: '服务器这次没有先返回挑战页，直接给了业务页面：内联脚本给 $_ts / $_ss 赋值，再加载一个 r="m" 的外链脚本，就是保护脚本。服务器另外用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）',
+      how: '点开下面这一页的 HTML，找 $_ts / $_ss 的赋值和 r="m" 脚本的地址（这个地址可能会换，要从当次的 HTML 里取）；点保护脚本那一行，在「文件」里打开它' },
     { kind: 'cookie', title: '保护脚本算出配对的 Cookie',
-      what: '保护脚本在浏览器里执行，读 $_ts，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；服务器凭这一对确认保护脚本确实在浏览器里执行过',
+      what: '保护脚本在浏览器里执行，读 $_ts / $_ss，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；服务器凭这一对确认保护脚本确实在浏览器里执行过',
       how: '看这一页发的请求带的 Cookie：服务器没有用 Set-Cookie 设过、名字和种子 Cookie 只差最后一个字符的那个，就是保护脚本算出来的；点上面「加密字段」里的它，看每次的值怎么变' },
     ...(again ? [{ kind: 'again' as const, title: '带上这对 Cookie 打开下一页', what: '页面接着自己打开了下面这个地址，请求带上了这对 Cookie', how: '在「请求」里找那次页面文档请求，看它的地址和带的 Cookie' }] : []),
     { ...api, title: '保护脚本给每个接口请求现算参数', what: api.what.replace('第二段保护脚本', '保护脚本') },

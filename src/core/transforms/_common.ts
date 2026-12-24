@@ -8,6 +8,12 @@ import type { TransformRecord } from '../../types/index.js';
 export const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 export const generate = (typeof _generate === 'function' ? _generate : (_generate as any).default) as typeof _generate;
 
+/** 节点在输入源码中的偏移区间；节点由前一步生成、没有位置时为 null */
+export interface SourceRange {
+  start: number | null;
+  end: number | null;
+}
+
 export function rec(node: t.Node, original: string, replaced: string): TransformRecord {
   return {
     line: node.loc?.start.line ?? 0,

@@ -258,7 +258,7 @@ export interface ArrayTable {
 type ProvenTable = ArrayTable;
 
 function proveCall(call: NodePath<t.CallExpression>, tables: ProvenTable[]): void {
-  const fn = call.get('callee') as NodePath<t.FunctionExpression | t.ArrowFunctionExpression>;
+  const fn = call.get('callee') as unknown as NodePath<t.FunctionExpression | t.ArrowFunctionExpression>;
   const args = call.node.arguments;
   if (args.some((a) => t.isSpreadElement(a) || t.isArgumentPlaceholder(a))) return;
   const params = fn.node.params;

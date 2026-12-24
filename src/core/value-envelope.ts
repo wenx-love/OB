@@ -179,6 +179,8 @@ export function envelopeFieldShape(f: EnvelopeField, near?: number): string {
   if (unit) return f.value.length + ' 位数字，' + unit + '时间戳（和发这个请求的时间差不到一天）';
   if (f.type === 'number') return '数字';
   const shape = valueShape(f.value, near);
+  // 和返回内容的格式提示一致，20 字节本身不提供算法证据。
+  if (shape.bytes?.length === 20) return shape.text;
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
   return shape.text + (sized.length ? '（' + sized.join('、') + ' 的输出是这么长，只凭长度定不了）' : '');
 }

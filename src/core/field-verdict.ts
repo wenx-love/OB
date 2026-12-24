@@ -327,6 +327,29 @@ export function keyLike(salts: Atom[]): Atom[] {
 }
 const SALT_SEPS = ['', '&', '|', ':', '_'];
 
+/** 只有 %s 占位、各占位之间是同一个分隔符的格式模板（如 %s-%s-%s-%s-%s-%s-%s） */
+function sprintfTemplateOf(text: string): { places: number; sep: string } | null {
+  if (text.length > 120 || !text.includes('%s')) return null;
+  const parts = text.split('%s');
+  const places = parts.length - 1;
+  if (places < 2 || places > 12 || parts[0] || parts[parts.length - 1]) return null;
+  const sep = parts[1];
+  if (!sep || sep.length > 4 || parts.slice(1, -1).some((x) => x !== sep)) return null;
+  return { places, sep };
+}
+
+/** 保序子集（按原子原来的先后，不重排）：从 items 里挑 1..maxLen 个 */
+function orderedSubsets<T>(items: T[], maxLen: number): T[][] {
+  const out: T[][] = [];
+  const walk = (start: number, cur: T[]): void => {
+    if (cur.length) out.push([...cur]);
+    if (cur.length >= maxLen) return;
+    for (let i = start; i < items.length; i++) { cur.push(items[i]); walk(i + 1, cur); cur.pop(); }
+  };
+  walk(0, []);
+  return out;
+}
+
 /**
  * 用 atoms（请求里的值、参数拼出来的串、脚本里的字面量）按常见的拼法重算，找出与 value 完全相同的一种。
  * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试
@@ -441,6 +464,53 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
     for (const sep of SEPS) { if ((m = tryParts(sep ? [a, { sep }, b] : [a, b]))) return done(m); }
     if (late()) return done(null);
   }
+  // ④a 2026-12-23 waimaoxia 登录接口 sign（Go WASM 的 sign(username, fingerprint, captchaKey, "", "", "")）：
+  // HMAC-SHA256(密钥 = "waimaoxia.net-" + 请求字段 username + "-" + token + "-" + captcha_key + "---"，消息 = "waimaoxia")。
+  // 密钥是「字面量模板 + 若干请求字段按顺序拼起来、缺的参数留空分隔符」，消息是另一个字面量。
+  // WASM 数据里的常量统一作为 salt 传进来；模板（%s-%s-…）如果也在，就直接按占位符个数算尾部空参数。
+  const compositeFields = small.filter((a) => a.kind === 'field' && (a.where === 'body' || a.where === 'form' || a.where === 'query') && a.text.length >= 1 && a.text.length <= 256).slice(0, 6);
+  const literalSalts = salts.filter((a) => a.text.length >= 2 && a.text.length <= 128 && !a.text.includes('%') && !/[\s\x00-\x1f]/.test(a.text));
+  const compositeTemplates: { places: number; sep: string }[] = [];
+  for (const a of salts) {
+    const tpl = sprintfTemplateOf(a.text);
+    if (tpl && !compositeTemplates.some((x) => x.places === tpl.places && x.sep === tpl.sep)) compositeTemplates.push(tpl);
+  }
+  // 有关联的字面量对优先（Go 会把相同前缀共享：waimaoxia 与 waimaoxia.net；或域名与首段）
+  const literalPairs: [Atom, Atom][] = [];
+  for (const prefix of literalSalts) for (const message of literalSalts) {
+    if (prefix === message || message.text.length > 64) continue;
+    if (prefix.text.includes(message.text) || message.text.includes(prefix.text)) literalPairs.push([prefix, message]);
+  }
+  const compositeSubsets = orderedSubsets(compositeFields, Math.min(4, compositeFields.length));
+  const tryCompositeHmac = (): DigestMatch | null => {
+    if (!literalPairs.length || !compositeSubsets.length) return null;
+    const attempt = (prefix: Atom, message: Atom, sep: string, trailing: number, fs: Atom[]): DigestMatch | null => {
+      const keyText = prefix.text + sep + fs.map((f) => f.text).join(sep) + (sep ? sep.repeat(trailing) : '');
+      const qsep = JSON.stringify(sep);
+      const keyLabel = prefix.label + ' + ' + qsep + ' + ' + fs.map((f) => f.label).join(' + ' + qsep + ' + ') + (trailing && sep ? ' + ' + JSON.stringify(sep.repeat(trailing)) : '');
+      const keyAtom: Atom = { label: keyLabel, text: keyText, kind: 'canon' };
+      return tryMsg([message], B(message), keyAtom);
+    };
+    if (compositeTemplates.length) {
+      for (const [prefix, message] of literalPairs) for (const tpl of compositeTemplates) for (const fs of compositeSubsets) {
+        if (fs.length > tpl.places - 1) continue;
+        const hit = attempt(prefix, message, tpl.sep, tpl.places - 1 - fs.length, fs);
+        if (hit) return hit;
+        if (late()) return null;
+      }
+      return null;
+    }
+    for (const [prefix, message] of literalPairs) for (const sep of ['-', '_', ':', '|', '.', '&', '']) for (const fs of compositeSubsets) {
+      for (let trailing = 0; trailing <= 4; trailing++) {
+        if (!sep && trailing) continue;
+        const hit = attempt(prefix, message, sep, trailing, fs);
+        if (hit) return hit;
+        if (late()) return null;
+      }
+    }
+    return null;
+  };
+  if ((m = tryCompositeHmac())) return done(m);
   // ④ HMAC：密钥是脚本里的字面量或请求里的短值
   const hmacParts = [...small, ...wholes];
   for (const key of [...salts.slice(0, 80), ...small.filter((a) => a.text.length >= 6 && a.text.length <= 128)]) {

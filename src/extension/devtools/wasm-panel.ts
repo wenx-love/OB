@@ -175,7 +175,8 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
           const d = await crypto.subtle.digest('SHA-256', bytes);
           m.sha256 = Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, '0')).join('');
           // 同一个模块（字节相同）实例化多次时，调试器每次都报一次：只列一次，写实例化了几次
-          for (const o of mods.values()) if (o.sha256 === m.sha256 && !o.sameAs) { m.sameAs = o; break; }
+          // 同一 scriptId 重复上报时不能把旧项当成另一份模块，否则新项会被标成 sameAs 并覆盖旧项，modules() 反而为空
+          for (const o of mods.values()) if (o.scriptId !== m.scriptId && o.sha256 === m.sha256 && !o.sameAs) { m.sameAs = o; break; }
           m.info = inspectWasm(bytes);
         } catch (e: any) {
           m.error = '读结构失败：' + String(e?.message ?? e);

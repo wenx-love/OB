@@ -340,6 +340,12 @@ function runJob(j: LocalJob): LocalResult {
       const sites = withText(decryptSites(ast as any, j.kind), j.code);
       let literals: SecretSource[] = [];
       if (sites.length) { try { literals = secretLiterals(ast as any, nearRanges(ast as any, sites.slice(0, 8)), ''); } catch { literals = []; } }
+      // 2026-12-22 观鸟记录：解码函数（decode）里的解密调用属性名被混淆成计算成员，decryptSites 认不出来、
+      // 找不到调用点，但函数本身被 decryptCandidates 认出来了。它的密钥、IV 字面量仍可能藏在脚本里（字符串表里），
+      // 把整份脚本的字面量也交给本地标准算法试一次。只在解密方向、且确实认出了名字像解密的函数时做
+      else if (j.kind === 'decrypt') {
+        try { if (decryptCandidates(ast as any).length) literals = secretLiterals(ast as any, [], ''); } catch { literals = []; }
+      }
       // 调用里写明的 iv（带着 mode、padding）：cipher-search 先用它解 CBC 的第一个分组
       literals.push(...declaredSources(sites));
       return { sites, literals };

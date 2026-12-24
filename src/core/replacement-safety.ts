@@ -1,6 +1,6 @@
 import type { Binding, NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import type { RuntimeValue } from '../extension/debugger/capture-types.js';
+import type { RuntimeValue } from './capture-types.js';
 import { analyzeFunctionFeatures, MUTATING_METHODS } from './function-features.js';
 import { tryStaticEval } from './deterministic.js';
 
@@ -73,7 +73,7 @@ export function functionOfBinding(binding: Binding | undefined): NodePath<t.Func
   const p: NodePath<any> = binding.path;
   if (p.isFunctionDeclaration()) return p as NodePath<t.Function>;
   if (p.isVariableDeclarator()) {
-    const init = p.get('init') as NodePath<any>;
+    const init = p.get('init') as unknown as NodePath<any>;
     if (init && init.node && init.isFunction()) return init as NodePath<t.Function>;
   }
   return null;

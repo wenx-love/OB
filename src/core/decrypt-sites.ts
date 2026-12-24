@@ -166,7 +166,7 @@ function fnParams(b: Binding): number {
 function fnBodyPath(b: Binding): NodePath<t.Function> | null {
   const p = b.path;
   if (p.isFunctionDeclaration()) return p as NodePath<t.Function>;
-  if (p.isVariableDeclarator()) { const i = p.get('init') as NodePath; if (i.isFunctionExpression() || i.isArrowFunctionExpression()) return i as NodePath<t.Function>; }
+  if (p.isVariableDeclarator()) { const i = p.get('init') as unknown as NodePath; if (i.isFunctionExpression() || i.isArrowFunctionExpression()) return i as NodePath<t.Function>; }
   return null;
 }
 
@@ -671,7 +671,7 @@ const callOf = (c: NodePath | null | undefined, callee: t.Node): c is NodePath<t
 function ctorEscapes(q: NodePath, callsOnly = false): boolean {
   const up = q.parentPath;
   if (!up) return false;
-  const args = (c: NodePath<t.CallExpression | t.OptionalCallExpression | t.NewExpression>): NodePath[] => c.get('arguments') as NodePath[];
+  const args = (c: NodePath<t.CallExpression | t.OptionalCallExpression | t.NewExpression>): NodePath[] => c.get('arguments') as unknown as NodePath[];
   if (callOf(up, q.node)) return callsOnly ? args(up).some(codeArg) : !(up.node.arguments as t.Node[]).every(inertArg);
   if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === q.node) {
     if (written(up)) return false;
@@ -682,7 +682,7 @@ function ctorEscapes(q: NodePath, callsOnly = false): boolean {
       if (!callOf(c, up.node)) return false;
       const rest = args(c).slice(1);
       // x[k].apply(null, ["…"])
-      return m === 'apply' ? rest.some((a) => a.isArrayExpression() && (a.get('elements') as NodePath[]).some((e) => !!e.node && codeArg(e))) : rest.some(codeArg);
+      return m === 'apply' ? rest.some((a) => a.isArrayExpression() && (a.get('elements') as unknown as NodePath[]).some((e) => !!e.node && codeArg(e))) : rest.some(codeArg);
     }
     return !callsOnly && !(m !== null && /^(prototype|name|length)$/.test(m));
   }
@@ -873,8 +873,8 @@ function factsOf(p: NodePath): ProgramFacts {
 
   /** 对象、数组字面量里的各个值（套着的字面量往里拆） */
   const literalValues = (lit: NodePath, out: NodePath[]): void => {
-    const kids = lit.isObjectExpression() ? (lit.get('properties') as NodePath[]).filter((x) => x.isObjectProperty()).map((x) => x.get('value') as NodePath)
-      : lit.isArrayExpression() ? (lit.get('elements') as NodePath[]).filter((x) => !!x.node) : [];
+    const kids = lit.isObjectExpression() ? (lit.get('properties') as unknown as NodePath[]).filter((x) => x.isObjectProperty()).map((x) => x.get('value') as unknown as NodePath)
+      : lit.isArrayExpression() ? (lit.get('elements') as unknown as NodePath[]).filter((x) => !!x.node) : [];
     for (const k of kids) if (k.isObjectExpression() || k.isArrayExpression()) literalValues(k, out); else out.push(k);
   };
   /** 形参在看得见的调用处收到的实参：立即调用的 (function (g) {…})(this)、.call(x, …)，有名字的函数按名字直接调的 */
@@ -894,14 +894,14 @@ function factsOf(p: NodePath): ProgramFacts {
       const c = r.parentPath;
       if (c?.isCallExpression() && c.node.callee === r.node) calls.push({ c, at: idx });
     }
-    return calls.map(({ c, at }) => (c.get('arguments') as NodePath[])[at]).filter((a): a is NodePath => !!a?.node && !a.isSpreadElement());
+    return calls.map(({ c, at }) => (c.get('arguments') as unknown as NodePath[])[at]).filter((a): a is NodePath => !!a?.node && !a.isSpreadElement());
   };
   /** 变量看得见的取值：声明时的初值（解构字面量的，字面量里的各个值）、后来 = 的、重复声明的初值，形参看 argsFor */
   const valuesOf = (b: Binding): NodePath[] => {
     const out: NodePath[] = [];
     const decl = (d: NodePath): void => {
       if (!d.isVariableDeclarator()) return;
-      const init = d.get('init') as NodePath;
+      const init = d.get('init') as unknown as NodePath;
       if (!init.node) return;
       if (t.isIdentifier(d.node.id)) out.push(init);
       else if (init.isObjectExpression() || init.isArrayExpression()) literalValues(init, out);
@@ -909,7 +909,7 @@ function factsOf(p: NodePath): ProgramFacts {
     decl(b.path);
     if (b.kind === 'param') out.push(...argsFor(b));
     for (const c of b.constantViolations) {
-      if (c.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(c.node.left)) out.push(c.get('right') as NodePath);
+      if (c.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(c.node.left)) out.push(c.get('right') as unknown as NodePath);
       else decl(c);
     }
     return out;
@@ -1003,12 +1003,12 @@ function factsOf(p: NodePath): ProgramFacts {
   /** 函数 return 出来的（不进里面套的函数；箭头函数的表达式体就是它）：有一个是库对象就算 */
   const returnsRoot = (fn: NodePath, depth: number): string => {
     if (!fn.isFunction()) return '';
-    const body = fn.get('body') as NodePath;
+    const body = fn.get('body') as unknown as NodePath;
     if (!body.isBlockStatement()) return libRoot(body, depth);
     let r = '';
     body.traverse({
       Function(x: NodePath) { x.skip(); },
-      ReturnStatement(x: NodePath<t.ReturnStatement>) { if (!r) r = libRoot(x.get('argument') as NodePath, depth); },
+      ReturnStatement(x: NodePath<t.ReturnStatement>) { if (!r) r = libRoot(x.get('argument') as unknown as NodePath, depth); },
     });
     return r;
   };
@@ -1024,29 +1024,29 @@ function factsOf(p: NodePath): ProgramFacts {
     if (p.isLogicalExpression()) return libRoot(p.get('left'), depth + 1) || libRoot(p.get('right'), depth + 1);
     if (p.isConditionalExpression()) return libRoot(p.get('consequent'), depth + 1) || libRoot(p.get('alternate'), depth + 1);
     if (p.isSequenceExpression()) { const xs = p.get('expressions'); return libRoot(xs[xs.length - 1], depth + 1); }
-    if (p.isAssignmentExpression({ operator: '=' })) return libRoot(p.get('right') as NodePath, depth + 1);
+    if (p.isAssignmentExpression({ operator: '=' })) return libRoot(p.get('right') as unknown as NodePath, depth + 1);
     if (p.isCallExpression()) {
-      const c = p.get('callee') as NodePath;
+      const c = p.get('callee') as unknown as NodePath;
       let fn: NodePath | null = c.isFunctionExpression() || c.isArrowFunctionExpression() ? c : null;
       if (!fn && c.isIdentifier()) {
         const b = c.scope.getBinding(c.node.name);
         if (b?.constant && b.path.isFunctionDeclaration()) fn = b.path;
-        else if (b?.constant && b.path.isVariableDeclarator()) { const i = b.path.get('init') as NodePath; if (i.isFunctionExpression() || i.isArrowFunctionExpression()) fn = i; }
+        else if (b?.constant && b.path.isVariableDeclarator()) { const i = b.path.get('init') as unknown as NodePath; if (i.isFunctionExpression() || i.isArrowFunctionExpression()) fn = i; }
       }
       return fn ? returnsRoot(fn, depth + 1) : '';
     }
     if (p.isMemberExpression() || p.isOptionalMemberExpression()) {
       const m = n as t.MemberExpression;
-      const o = p.get('object') as NodePath;
+      const o = p.get('object') as unknown as NodePath;
       const k = memberName(m);
       if (isGlobalObj(p, m.object)) return k !== null && LIB_ROOTS.has(k) ? k : '';
       if (o.isArrayExpression()) {
-        const el = t.isNumericLiteral(m.property) ? (o.get('elements') as NodePath[])[m.property.value] : undefined;
+        const el = t.isNumericLiteral(m.property) ? (o.get('elements') as unknown as NodePath[])[m.property.value] : undefined;
         return el?.node && !el.isSpreadElement() ? libRoot(el, depth + 1) : '';
       }
       if (o.isObjectExpression()) {
-        const pr = (o.get('properties') as NodePath[]).find((x) => x.isObjectProperty() && !x.node.computed && (t.isIdentifier(x.node.key, { name: k ?? '' }) || t.isStringLiteral(x.node.key, { value: k ?? '' })));
-        return pr ? libRoot(pr.get('value') as NodePath, depth + 1) : '';
+        const pr = (o.get('properties') as unknown as NodePath[]).find((x) => x.isObjectProperty() && !x.node.computed && (t.isIdentifier(x.node.key, { name: k ?? '' }) || t.isStringLiteral(x.node.key, { value: k ?? '' })));
+        return pr ? libRoot(pr.get('value') as unknown as NodePath, depth + 1) : '';
       }
       const r = libRoot(o, depth + 1);
       if (r || (k !== 'enc' && !ENCODERS.has(k ?? ''))) return r;
@@ -1066,7 +1066,7 @@ function factsOf(p: NodePath): ProgramFacts {
     }
     const d = b.path;
     if (!b.constant || !d.isVariableDeclarator() || !d.node.init) return '';
-    const init = d.get('init') as NodePath;
+    const init = d.get('init') as unknown as NodePath;
     if (t.isIdentifier(d.node.id)) return libRoot(init, depth + 1);
     const top = patternKey(d.node.id, name);
     if (top === undefined) return '';
@@ -1295,27 +1295,27 @@ function factsOf(p: NodePath): ProgramFacts {
     if (t.isTemplateLiteral(n)) {
       let acc: Pre[] | null = [{ s: n.quasis[0].value.cooked ?? '', done: true }];
       for (let i = 0; i < n.expressions.length && acc; i++) {
-        acc = joinPre(acc, prefixes(p.get(`expressions.${i}`) as NodePath, depth + 1) ?? [{ s: '', done: false }]);
+        acc = joinPre(acc, prefixes(p.get(`expressions.${i}`) as unknown as NodePath, depth + 1) ?? [{ s: '', done: false }]);
         if (acc) acc = joinPre(acc, [{ s: n.quasis[i + 1].value.cooked ?? '', done: true }]);
       }
       return acc;
     }
     if (t.isBinaryExpression(n, { operator: '+' })) {
-      const l = prefixes(p.get('left') as NodePath, depth + 1);
-      return l && joinPre(l, prefixes(p.get('right') as NodePath, depth + 1) ?? [{ s: '', done: false }]);
+      const l = prefixes(p.get('left') as unknown as NodePath, depth + 1);
+      return l && joinPre(l, prefixes(p.get('right') as unknown as NodePath, depth + 1) ?? [{ s: '', done: false }]);
     }
     if (t.isConditionalExpression(n) || t.isLogicalExpression(n)) {
       const two = t.isConditionalExpression(n) ? ['consequent', 'alternate'] : ['left', 'right'];
-      const a = prefixes(p.get(two[0]) as NodePath, depth + 1);
-      const b = a && prefixes(p.get(two[1]) as NodePath, depth + 1);
+      const a = prefixes(p.get(two[0]) as unknown as NodePath, depth + 1);
+      const b = a && prefixes(p.get(two[1]) as unknown as NodePath, depth + 1);
       return a && b ? [...a, ...b] : null;
     }
-    if (t.isSequenceExpression(n)) return prefixes(p.get(`expressions.${n.expressions.length - 1}`) as NodePath, depth + 1);
+    if (t.isSequenceExpression(n)) return prefixes(p.get(`expressions.${n.expressions.length - 1}`) as unknown as NodePath, depth + 1);
     if (t.isIdentifier(n)) {
       const b = p.scope.getBinding(n.name);
       if (!b?.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id) || !b.path.node.init) return null;
       if (!F.module && b.kind === 'var' && b.scope.path.isProgram()) return null;
-      return prefixes(b.path.get('init') as NodePath, depth + 1);
+      return prefixes(b.path.get('init') as unknown as NodePath, depth + 1);
     }
     return null;
   };
@@ -1347,32 +1347,32 @@ function factsOf(p: NodePath): ProgramFacts {
   const connected = (p: NodePath, names: string[], vars: string[], depth = 0): boolean => {
     const n = p.node;
     if (!n || depth > 6) return false;
-    if (t.isLogicalExpression(n)) return connected(p.get('left') as NodePath, names, vars, depth + 1) && connected(p.get('right') as NodePath, names, vars, depth + 1);
-    if (t.isConditionalExpression(n)) return connected(p.get('consequent') as NodePath, names, vars, depth + 1) && connected(p.get('alternate') as NodePath, names, vars, depth + 1);
+    if (t.isLogicalExpression(n)) return connected(p.get('left') as unknown as NodePath, names, vars, depth + 1) && connected(p.get('right') as unknown as NodePath, names, vars, depth + 1);
+    if (t.isConditionalExpression(n)) return connected(p.get('consequent') as unknown as NodePath, names, vars, depth + 1) && connected(p.get('alternate') as unknown as NodePath, names, vars, depth + 1);
     if (t.isIdentifier(n)) {
       const b = p.scope.getBinding(n.name);
       if (!b?.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id) || !b.path.node.init) return false;
       if (!F.module && b.kind === 'var' && b.scope.path.isProgram()) vars.push(n.name);
-      return connected(b.path.get('init') as NodePath, names, vars, depth + 1);
+      return connected(b.path.get('init') as unknown as NodePath, names, vars, depth + 1);
     }
     if (t.isMemberExpression(n)) {
       const k = memberName(n);
-      const o = p.get('object') as NodePath;
+      const o = p.get('object') as unknown as NodePath;
       if (k !== null && DOC_PARTS.has(k) && isDoc(o)) { names.push(k); return true; }
       if ((k === 'parentNode' || k === 'parentElement') && connected(o, names, vars, depth + 1)) { names.push(k); return true; }
       if (n.computed && t.isNumericLiteral(n.property)) {
         const on = o.node;
         if (t.isCallExpression(on) && t.isMemberExpression(on.callee)) {
           const fn = memberName(on.callee);
-          if (fn !== null && DOC_LISTS.has(fn) && isDoc(o.get('callee.object') as NodePath)) { names.push(fn); return true; }
+          if (fn !== null && DOC_LISTS.has(fn) && isDoc(o.get('callee.object') as unknown as NodePath)) { names.push(fn); return true; }
         }
-        if (t.isMemberExpression(on) && memberName(on) === 'scripts' && isDoc(o.get('object') as NodePath)) { names.push('scripts'); return true; }
+        if (t.isMemberExpression(on) && memberName(on) === 'scripts' && isDoc(o.get('object') as unknown as NodePath)) { names.push('scripts'); return true; }
       }
       return false;
     }
     if (t.isCallExpression(n) && t.isMemberExpression(n.callee)) {
       const fn = memberName(n.callee);
-      if (fn !== null && DOC_FINDS.has(fn) && isDoc(p.get('callee.object') as NodePath)) { names.push(fn); return true; }
+      if (fn !== null && DOC_FINDS.has(fn) && isDoc(p.get('callee.object') as unknown as NodePath)) { names.push(fn); return true; }
     }
     return false;
   };
@@ -1397,13 +1397,13 @@ function factsOf(p: NodePath): ProgramFacts {
   type ElUse = { kind: 'ok' | 'src' | 'insert'; at?: NodePath } | null;
   /** script 元素的成员：s.src = 地址、s.type = …、s.async = …、s.setAttribute(…)、读 s.parentNode……（见 scriptEl） */
   const elMember = (mp: NodePath<t.MemberExpression>): ElUse => {
-    const k = mp.node.computed ? strOf(mp.get('property') as NodePath) : memberName(mp.node);
+    const k = mp.node.computed ? strOf(mp.get('property') as unknown as NodePath) : memberName(mp.node);
     const a = mp.parentPath;
     if (k === null || !a) return null;
     const ok: ElUse = { kind: 'ok' };
     if (a.isAssignmentExpression() && a.node.left === mp.node) {
       const eq = a.node.operator === '=';
-      const v = a.get('right') as NodePath;
+      const v = a.get('right') as unknown as NodePath;
       if (CODE_PROPS.has(k) || k === 'language' || k === '__proto__') return null;
       if (k === 'src') return eq && safeUrl(v) ? { kind: 'src', at: a } : null;
       if (k === 'type') return eq && jsType(v) ? ok : null;
@@ -1414,10 +1414,10 @@ function factsOf(p: NodePath): ProgramFacts {
     if (a.isCallExpression() && a.node.callee === mp.node) {
       if (EL_SAFE_CALLS.has(k)) return ok;
       if (k !== 'setAttribute' && k !== 'removeAttribute') return null;
-      const name = strOf(a.get('arguments.0') as NodePath)?.toLowerCase() ?? null;
+      const name = strOf(a.get('arguments.0') as unknown as NodePath)?.toLowerCase() ?? null;
       if (name === null) return null;
       if (k === 'removeAttribute') return name === 'src' ? null : ok;
-      const v = a.get('arguments.1') as NodePath;
+      const v = a.get('arguments.1') as unknown as NodePath;
       if (name === 'src') return safeUrl(v) ? { kind: 'src', at: a } : null;
       if (name === 'type') return jsType(v) ? ok : null;
       return name === 'language' || name.startsWith('on') ? null : ok;
@@ -1441,7 +1441,7 @@ function factsOf(p: NodePath): ProgramFacts {
       if (m !== null && (EL_INSERT.has(m) || m === 'removeChild') && discarded(up)) {
         names.push(m);
         if (m === 'removeChild') return ok;
-        return connected(up.get('callee.object') as NodePath, names, vars) ? { kind: 'insert' } : null;
+        return connected(up.get('callee.object') as unknown as NodePath, names, vars) ? { kind: 'insert' } : null;
       }
     }
     return null;
@@ -1504,10 +1504,10 @@ function factsOf(p: NodePath): ProgramFacts {
     if (t.isUnaryExpression(n)) return /^[-+~]$/.test(n.operator);
     if (t.isBinaryExpression(n)) {
       if (n.operator !== '+') return /^(?:-|\*|\/|%|\*\*|<<|>>|>>>|&|\||\^)$/.test(n.operator);
-      return numKey(p.get('left') as NodePath, seen, depth + 1) && numKey(p.get('right') as NodePath, seen, depth + 1);
+      return numKey(p.get('left') as unknown as NodePath, seen, depth + 1) && numKey(p.get('right') as unknown as NodePath, seen, depth + 1);
     }
-    if (t.isConditionalExpression(n)) return numKey(p.get('consequent') as NodePath, seen, depth + 1) && numKey(p.get('alternate') as NodePath, seen, depth + 1);
-    if (t.isSequenceExpression(n)) return numKey(p.get(`expressions.${n.expressions.length - 1}`) as NodePath, seen, depth + 1);
+    if (t.isConditionalExpression(n)) return numKey(p.get('consequent') as unknown as NodePath, seen, depth + 1) && numKey(p.get('alternate') as unknown as NodePath, seen, depth + 1);
+    if (t.isSequenceExpression(n)) return numKey(p.get(`expressions.${n.expressions.length - 1}`) as unknown as NodePath, seen, depth + 1);
     if (!t.isIdentifier(n)) return false;
     const b = p.scope.getBinding(n.name);
     if (!b || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id)) return false;
@@ -1516,11 +1516,11 @@ function factsOf(p: NodePath): ProgramFacts {
     if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.parentPath.node.left === decl.node) return false;
     if (seen.has(b)) return true;
     seen.add(b);
-    const init = b.path.get('init') as NodePath;
+    const init = b.path.get('init') as unknown as NodePath;
     if (init.node && !numKey(init, seen, depth + 1)) return false;
     return b.constantViolations.every((c) => c.isUpdateExpression() || (c.isAssignmentExpression() && t.isIdentifier(c.node.left)
       && /^(?:=|\+=|-=|\*=|\/=|%=|<<=|>>=|>>>=|&=|\|=|\^=|\*\*=)$/.test(c.node.operator)
-      && ((c.node.operator !== '=' && c.node.operator !== '+=') || numKey(c.get('right') as NodePath, seen, depth + 1))));
+      && ((c.node.operator !== '=' && c.node.operator !== '+=') || numKey(c.get('right') as unknown as NodePath, seen, depth + 1))));
   };
   /** 没声明的名字 name 在 q 这样用，封闭脚本里可以：见 ProgramFacts.closed ① */
   const closedGlobal = (q: NodePath, name: string): boolean => {
@@ -1544,11 +1544,11 @@ function factsOf(p: NodePath): ProgramFacts {
     const k = memberName(n);
     const w = written(q);
     if (w && printTarget(q, n.object)) F.printReplaced = true;
-    const kk = k ?? (n.computed ? strOf(q.get('property') as NodePath) : null);
+    const kk = k ?? (n.computed ? strOf(q.get('property') as unknown as NodePath) : null);
     // 封闭脚本：成员名不在 CLOSED_DENY_NAMES 里；算出来的名字求得出、一定是数、是 Symbol.X；内置构造函数的 prototype 只读一个成员
     if (!open) {
       if (kk !== null) { if (CLOSED_DENY_NAMES.has(kk)) open = true; }
-      else if (n.computed && !numKey(q.get('property') as NodePath)
+      else if (n.computed && !numKey(q.get('property') as unknown as NodePath)
         && !(t.isMemberExpression(n.property) && !n.property.computed && t.isIdentifier(n.property.object, { name: 'Symbol' }) && unbound(q, 'Symbol'))) open = true;
       if (kk === 'prototype' && t.isIdentifier(n.object) && unbound(q, n.object.name)) {
         const up = q.parentPath;
@@ -1582,7 +1582,7 @@ function factsOf(p: NodePath): ProgramFacts {
     }
     if (k === null) {
       if (t.isNumericLiteral(n.property)) return;
-      if (w) { sensitiveWrite(q, n.object, q.get('property') as NodePath); libWrite(q.get('object') as NodePath, null); }
+      if (w) { sensitiveWrite(q, n.object, q.get('property') as unknown as NodePath); libWrite(q.get('object') as unknown as NodePath, null); }
       if (!w && ctorEscapes(q)) ctorKeys.push({ q, n: n.property });
       if (isGlobalObj(q, n.object)) {
         if (w || !harmlessRead(q)) keys.push({ q, n: n.property, write: w, fn: w && fnValue(q) });
@@ -1616,7 +1616,7 @@ function factsOf(p: NodePath): ProgramFacts {
     }
     if (w) {
       F.written.add(k);
-      libWrite(q.get('object') as NodePath, k);
+      libWrite(q.get('object') as unknown as NodePath, k);
     } else if (!harmlessRead(q)) F.read.add(k);
   };
   const call = (q: NodePath<t.CallExpression | t.NewExpression>): void => {
@@ -1636,14 +1636,14 @@ function factsOf(p: NodePath): ProgramFacts {
     if ((m === 'createElement' || m === 'createElementNS') && args.length >= 1) {
       const ns = m === 'createElementNS';
       const tag = args[ns ? 1 : 0];
-      if (!t.isStringLiteral(tag)) { const v = strOf(q.get(`arguments.${ns ? 1 : 0}`) as NodePath); if (v === null || v.toLowerCase() === 'script') F.signs = true; }
+      if (!t.isStringLiteral(tag)) { const v = strOf(q.get(`arguments.${ns ? 1 : 0}`) as unknown as NodePath); if (v === null || v.toLowerCase() === 'script') F.signs = true; }
       else if (tag.value.toLowerCase() === 'script') {
-        const ok = args.length === (ns ? 2 : 1) && (!ns || strOf(q.get('arguments.0') as NodePath) === XHTML_NS) && scriptEl(q);
+        const ok = args.length === (ns ? 2 : 1) && (!ns || strOf(q.get('arguments.0') as unknown as NodePath) === XHTML_NS) && scriptEl(q);
         if (!ok) F.signs = true;
       }
     }
     if ((m === 'write' || m === 'writeln') && t.isMemberExpression(c) && (t.isIdentifier(c.object, { name: 'document' }) || (t.isMemberExpression(c.object) && memberName(c.object) === 'document'))) {
-      if (!args.every((_, i) => safeHtml(q.get(`arguments.${i}`) as NodePath))) F.signs = true;
+      if (!args.every((_, i) => safeHtml(q.get(`arguments.${i}`) as unknown as NodePath))) F.signs = true;
     }
     // Object.getPrototypeOf(…)、Reflect.getPrototypeOf(…)：拿到原型去改、存、传
     if (m === 'getPrototypeOf' && !protoHarmless(q)) {
@@ -1679,17 +1679,17 @@ function factsOf(p: NodePath): ProgramFacts {
     if (!/^(defineProperty|defineProperties|set|assign|extend|merge)$/.test(m) || args.length < 2 || (m === 'set' && args.length < 3)) return;
     if (printTarget(q, a0)) F.printReplaced = true;
     const global = isGlobalObj(q, a0);
-    libWrite((q.get('arguments') as NodePath[])[0], null);
+    libWrite((q.get('arguments') as unknown as NodePath[])[0], null);
     const effects = (global: boolean, shared: boolean, root: string): void => {
       const unknownKey = (): void => {
         if (global) wp(''); else if (shared) F.memberPrefixes.push({ root, prefix: '' }); else unknownWrite(q, a0);
       };
       const named = (k: string): void => {
         F.written.add(k);
-        libWrite((q.get('arguments') as NodePath[])[0], k);
+        libWrite((q.get('arguments') as unknown as NodePath[])[0], k);
       };
       if (m === 'defineProperty' || m === 'set') {
-        sensitiveWrite(q, a0, (q.get('arguments') as NodePath[])[1]);
+        sensitiveWrite(q, a0, (q.get('arguments') as unknown as NodePath[])[1]);
         if (t.isStringLiteral(args[1])) named(args[1].value);
         else if (global) keys.push({ q, n: args[1], write: true });
         else if (shared) memberKeys.push({ q, n: args[1], root });
@@ -1701,8 +1701,8 @@ function factsOf(p: NodePath): ProgramFacts {
         for (const x of a.properties) {
           const k = t.isSpreadElement(x) ? null : t.isStringLiteral(x.key) ? x.key.value : !x.computed && t.isIdentifier(x.key) ? x.key.name : null;
           if (k === null && !t.isSpreadElement(x) && x.computed) {
-            const kp = (q.get('arguments') as NodePath[]).flatMap((ap) => (ap.isObjectExpression() ? (ap.get('properties') as NodePath[]) : [])).find((pp) => pp.node === x);
-            sensitiveWrite(q, a0, kp?.get('key') as NodePath | undefined);
+            const kp = (q.get('arguments') as unknown as NodePath[]).flatMap((ap) => (ap.isObjectExpression() ? (ap.get('properties') as unknown as NodePath[]) : [])).find((pp) => pp.node === x);
+            sensitiveWrite(q, a0, kp?.get('key') as unknown as NodePath | undefined);
           }
           if (k !== null) named(k); else unknownKey();
         }
@@ -1723,8 +1723,8 @@ function factsOf(p: NodePath): ProgramFacts {
     // 封闭脚本：键名不在 CLOSED_DENY_NAMES 里（类的 constructor 方法除外）；解构里算出来的键同成员名
     if (!open && k !== null && CLOSED_DENY_NAMES.has(k) && !(t.isClassMethod(q.node) && q.node.kind === 'constructor')) open = true;
     if (!open && q.isObjectProperty() && q.node.computed && q.parentPath?.isObjectPattern()) {
-      const key = strOf(q.get('key') as NodePath);
-      if (key === null ? !numKey(q.get('key') as NodePath) : CLOSED_DENY_NAMES.has(key)) open = true;
+      const key = strOf(q.get('key') as unknown as NodePath);
+      if (key === null ? !numKey(q.get('key') as unknown as NodePath) : CLOSED_DENY_NAMES.has(key)) open = true;
     }
     if (k === 'style') styleKey = true;
     if (k === 'toString') toStringKey = true;
@@ -2073,7 +2073,7 @@ function constInit(p: NodePath, steps: string[], ro = true): NodePath | null {
     const b = cur.scope.getBinding(cur.node.name);
     if (!b || !stableBinding(b, cur)) return null;
     markSteps(steps, topLabel(b));
-    const init = b.path.get('init') as NodePath;
+    const init = b.path.get('init') as unknown as NodePath;
     if (!init.node) return null;
     if (ro && !primitiveInit(init.node) && !onlyReadByCrypto(b)) return null;
     steps.push(cur.node.name + ' = ' + show(init.node));
@@ -2093,7 +2093,7 @@ function memberValue(q: NodePath<t.MemberExpression | t.OptionalMemberExpression
     const k = memberName(cur.node as t.MemberExpression);
     if (k === null || names.length >= 4) return null;
     names.unshift(k);
-    cur = cur.get('object') as NodePath;
+    cur = cur.get('object') as unknown as NodePath;
   }
   if (!cur.isIdentifier()) return null;
   const b = cur.scope.getBinding(cur.node.name);
@@ -2115,11 +2115,11 @@ function memberValue(q: NodePath<t.MemberExpression | t.OptionalMemberExpression
 
 /** 配置对象的字面量：var cfg = { … }，或者 Object.freeze({ … })（本脚本没换过 Object.freeze 才算冻上了） */
 function literalOf(b: Binding): { obj: NodePath<t.ObjectExpression>; frozen: boolean } | null {
-  const init = b.path.get('init') as NodePath;
+  const init = b.path.get('init') as unknown as NodePath;
   if (init.isObjectExpression()) return { obj: init, frozen: false };
   if (!init.isCallExpression() || init.node.arguments.length !== 1) return null;
   const c = init.node.callee;
-  const a = init.get('arguments.0') as NodePath;
+  const a = init.get('arguments.0') as unknown as NodePath;
   if (!t.isMemberExpression(c) || !t.isIdentifier(c.object, { name: 'Object' }) || memberName(c) !== 'freeze' || init.scope.hasBinding('Object', { noGlobals: true }) || !a.isObjectExpression()) return null;
   return { obj: a, frozen: !replacedMember(factsOf(init), 'Object', 'freeze') };
 }
@@ -2198,9 +2198,9 @@ function constAtom(p: NodePath, steps: string[], depth: number): string | number
   if (t.isStringLiteral(n) || t.isNumericLiteral(n)) return n.value;
   if (t.isTemplateLiteral(n)) return n.expressions.length === 0 ? n.quasis[0].value.cooked ?? null : null;
   if (t.isBinaryExpression(n) && n.operator === '+') {
-    const l = constAtom(q.get('left') as NodePath, steps, depth + 1);
+    const l = constAtom(q.get('left') as unknown as NodePath, steps, depth + 1);
     if (l === null) return null;
-    const r = constAtom(q.get('right') as NodePath, steps, depth + 1);
+    const r = constAtom(q.get('right') as unknown as NodePath, steps, depth + 1);
     if (r === null) return null;
     return typeof l === 'number' && typeof r === 'number' ? l + r : String(l) + String(r);
   }
@@ -2233,13 +2233,13 @@ function ownObject(p: NodePath, _steps: string[]): boolean {
 function encoderParse(q: NodePath, steps: string[]): IvReading | null {
   const n = q.node;
   if (!t.isCallExpression(n) || !t.isMemberExpression(n.callee) || memberName(n.callee) !== 'parse' || n.arguments.length < 1) return null;
-  const ep = constInit(q.get('callee.object') as NodePath, steps, false);
+  const ep = constInit(q.get('callee.object') as unknown as NodePath, steps, false);
   if (!ep?.isMemberExpression()) return null;
   const enc = memberName(ep.node);
   if (!enc || !ENCODERS.has(enc)) return null;
-  const encObj = constInit(ep.get('object') as NodePath, steps, false);
-  if (!encObj?.isMemberExpression() || memberName(encObj.node) !== 'enc' || ownObject(encObj.get('object') as NodePath, steps)) return null;
-  const s = constString(q.get('arguments.0') as NodePath, steps);
+  const encObj = constInit(ep.get('object') as unknown as NodePath, steps, false);
+  if (!encObj?.isMemberExpression() || memberName(encObj.node) !== 'enc' || ownObject(encObj.get('object') as unknown as NodePath, steps)) return null;
+  const s = constString(q.get('arguments.0') as unknown as NodePath, steps);
   if (s === null) return null;
   if (enc === 'Utf8') return { bytes: [...utf8Bytes(s)], text: s };
   if (enc === 'Latin1') return [...s].every((c) => c.charCodeAt(0) < 256) ? { bytes: [...s].map((c) => c.charCodeAt(0)) } : null;
@@ -2254,13 +2254,13 @@ function bytesValue(q: NodePath, steps: string[]): IvReading | null {
   const n = q.node;
   if (t.isArrayExpression(n)) { const b = byteArray(n); return b ? { bytes: b } : null; }
   if ((t.isNewExpression(n) || t.isCallExpression(n)) && /(^|\.)Uint8Array(\.from)?$/.test(show(n.callee as t.Node)) && n.arguments.length === 1) {
-    const a = constInit(q.get('arguments.0') as NodePath, steps);
+    const a = constInit(q.get('arguments.0') as unknown as NodePath, steps);
     const b = a && a.isArrayExpression() ? byteArray(a.node) : null;
     return b ? { bytes: b } : null;
   }
   if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && memberName(n.callee) === 'encode' && t.isNewExpression(n.callee.object)
     && t.isIdentifier(n.callee.object.callee, { name: 'TextEncoder' }) && n.arguments.length === 1) {
-    const s = constString(q.get('arguments.0') as NodePath, steps);
+    const s = constString(q.get('arguments.0') as unknown as NodePath, steps);
     return s === null ? null : { bytes: [...utf8Bytes(s)], text: s };
   }
   return null;
@@ -2310,7 +2310,7 @@ function modeOf(w: string | null): CipherMode | 'GCM' | undefined {
  * 运行时用的是后面那个；没写 undefined（写了展开的，键可能在展开的对象里：null）
  */
 function lastProp(o: NodePath<t.ObjectExpression>, name: string): NodePath | null | undefined {
-  const ps = o.get('properties') as NodePath[];
+  const ps = o.get('properties') as unknown as NodePath[];
   for (let i = ps.length - 1; i >= 0; i--) {
     const x = ps[i];
     if (x.isSpreadElement()) return null;
@@ -2322,7 +2322,7 @@ function lastProp(o: NodePath<t.ObjectExpression>, name: string): NodePath | nul
     if (!x.isObjectProperty()) continue;
     const k = keyName(x as NodePath<t.ObjectProperty>);
     if (k === null) return null;
-    if (k === name) return x.get('value') as NodePath;
+    if (k === name) return x.get('value') as unknown as NodePath;
   }
   return undefined;
 }
@@ -2337,7 +2337,7 @@ function lastProp(o: NodePath<t.ObjectExpression>, name: string): NodePath | nul
 function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undefined {
   const lib = cryptoCall(p.node);
   if (!lib) return undefined;
-  const args = p.get('arguments') as NodePath[];
+  const args = p.get('arguments') as unknown as NodePath[];
   const key = keyValue(lib.lib, lib.lib === 'WebCrypto' ? undefined : args[1]);
   if (key === 'passphrase') return undefined;
   const out: DeclaredOptions = { call: show(p.node.callee as t.Node), lib: lib.lib, ...(lib.alg ? { alg: lib.alg } : {}), ...(key ? { key } : {}) };

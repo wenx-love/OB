@@ -68,34 +68,34 @@ function exprSource(p: NodePath, cache: Map<Binding, ValueSource>): ValueSource 
     if (!b) return PURE_GLOBAL_VALUES.has(n.name) ? { kind: 'code' } : page(n);
     return valueSourceOf(b, cache);
   }
-  if (t.isUnaryExpression(n)) return n.operator === 'delete' ? page(n) : exprSource(p.get('argument') as NodePath, cache);
-  if (t.isBinaryExpression(n) || t.isLogicalExpression(n)) return all([p.get('left') as NodePath, p.get('right') as NodePath]);
-  if (t.isConditionalExpression(n)) return all([p.get('test') as NodePath, p.get('consequent') as NodePath, p.get('alternate') as NodePath]);
+  if (t.isUnaryExpression(n)) return n.operator === 'delete' ? page(n) : exprSource(p.get('argument') as unknown as NodePath, cache);
+  if (t.isBinaryExpression(n) || t.isLogicalExpression(n)) return all([p.get('left') as unknown as NodePath, p.get('right') as unknown as NodePath]);
+  if (t.isConditionalExpression(n)) return all([p.get('test') as unknown as NodePath, p.get('consequent') as unknown as NodePath, p.get('alternate') as unknown as NodePath]);
   if (t.isSequenceExpression(n)) return all((p as any).get('expressions'));
-  if (t.isParenthesizedExpression(n)) return exprSource(p.get('expression') as NodePath, cache);
-  if (t.isArrayExpression(n)) return all(((p as any).get('elements') as NodePath[]).filter((q) => q.node));
+  if (t.isParenthesizedExpression(n)) return exprSource(p.get('expression') as unknown as NodePath, cache);
+  if (t.isArrayExpression(n)) return all(((p as any).get('elements') as unknown as NodePath[]).filter((q) => q.node));
   if (t.isObjectExpression(n)) {
     const parts: NodePath[] = [];
-    for (const q of (p as any).get('properties') as NodePath[]) {
+    for (const q of (p as any).get('properties') as unknown as NodePath[]) {
       if (!q.isObjectProperty() || (q.node.computed && !t.isStringLiteral(q.node.key))) return page(n);
-      parts.push(q.get('value') as NodePath);
+      parts.push(q.get('value') as unknown as NodePath);
     }
     return all(parts);
   }
   if (t.isMemberExpression(n)) {
     // 读代码值的成员（"a|b".split("|")[1]、[…][0]、"s".length）；读全局对象（window.x、document.cookie、location）是运行时输入
-    const obj = exprSource(p.get('object') as NodePath, cache);
+    const obj = exprSource(p.get('object') as unknown as NodePath, cache);
     if (obj.kind === 'page') return t.isIdentifier(n.object) && !p.scope.getBinding(n.object.name) ? page(n) : obj;
-    return n.computed ? exprSource(p.get('property') as NodePath, cache) : { kind: 'code' };
+    return n.computed ? exprSource(p.get('property') as unknown as NodePath, cache) : { kind: 'code' };
   }
   if (t.isCallExpression(n)) {
     const callee = n.callee;
-    const args = (p as any).get('arguments') as NodePath[];
+    const args = (p as any).get('arguments') as unknown as NodePath[];
     if (t.isIdentifier(callee) && !p.scope.getBinding(callee.name) && PURE_GLOBAL_FUNCTIONS.has(callee.name)) return all(args);
     if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property)) {
       const m = callee.property.name;
       if (t.isIdentifier(callee.object) && !p.scope.getBinding(callee.object.name) && PURE_STATIC[callee.object.name]?.has(m)) return all(args);
-      if (PURE_STRING_METHODS.has(m)) return all([p.get('callee.object') as NodePath, ...args]);
+      if (PURE_STRING_METHODS.has(m)) return all([p.get('callee.object') as unknown as NodePath, ...args]);
     }
     return page(n);
   }

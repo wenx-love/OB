@@ -23,9 +23,10 @@ import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse } from './transforms/_common.js';
 import { parseCode } from './parser.js';
-import type { RuntimeValue } from '../extension/debugger/capture-types.js';
+import type { RuntimeValue } from './capture-types.js';
 import { arrayTables, arrayTableReads, tableElementText, type ArrayTable, type TableRead } from './array-tables.js';
 import { GLOBAL_IDIOM_NAMES, globalIdiomRefs } from './global-object-idiom.js';
+import { rotatedTable } from './string-rotation.js';
 
 /** 沙箱里允许引用的全局名字：只有确定性的内置对象与函数（没有 Date、Math.random 以外的随机源也不行——Math 整体放行，但运行时核对会兜底） */
 export const SANDBOX_SAFE_GLOBALS = new Set([
@@ -136,10 +137,10 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
     },
     // 赋值目标里的标识符（x = …、x++）也算引用
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
-      if (t.isIdentifier(p.node.left)) visit(p.get('left') as NodePath);
+      if (t.isIdentifier(p.node.left)) visit(p.get('left') as unknown as NodePath);
     },
     UpdateExpression(p: NodePath<t.UpdateExpression>) {
-      if (t.isIdentifier(p.node.argument)) visit(p.get('argument') as NodePath);
+      if (t.isIdentifier(p.node.argument)) visit(p.get('argument') as unknown as NodePath);
     },
     WithStatement() { out.evalOrWith = true; },
     CallExpression(p: NodePath<t.CallExpression>) {
@@ -160,6 +161,51 @@ function declaredNames(n: t.Statement): string[] {
   if (t.isFunctionDeclaration(n) && n.id) return [n.id.name];
   if (t.isVariableDeclaration(n)) return n.declarations.flatMap((d) => (t.isIdentifier(d.id) ? [d.id.name] : []));
   return [];
+}
+
+/** 旋转语句可能同时调用多个入口。只补同一作用域内的函数声明（可自替换），
+ * 并反向检查每个新增函数都能到达正在旋转的表；只有自引用或互相引用不算。 */
+function rotationSiblings(table: string, refs: StmtRefs, names: Set<string>, body: NodePath<t.Statement>[],
+  owner: Map<string, number>, refsAt: (i: number) => StmtRefs): Set<number> | SandboxReject {
+  const extra = new Set<number>();
+  const pending = new Set([...refs.top].filter(n => !names.has(n)));
+  if (!pending.size) return extra;
+  const users = new Map<string, string[]>();
+  const reject = (name: string): SandboxReject => ({ ok: false, code: 'unsafe-global',
+    message: `不能证明旋转语句引用的 ${name} 只依赖同一张字符串表 ${table}` });
+  // Set 迭代会访问新加的项，重复声明和依赖环不会造成无限递归。
+  for (const name of pending) {
+    const i = owner.get(name);
+    if (i === undefined || !body[i].isFunctionDeclaration()) return reject(name);
+    const binding = body[i].parentPath?.scope.getBinding(name);
+    if (!binding || binding.path.node !== body[i].node || binding.constantViolations.some(v =>
+      !v.isAssignmentExpression({ operator: '=' }) || !t.isFunction(v.node.right) || v.getFunctionParent()?.node !== body[i].node)) return reject(name);
+    const r = refsAt(i);
+    if (r.evalOrWith) return { ok: false, code: 'eval-or-with', message: `旋转依赖 ${name} 里有 eval 或 with` };
+    for (const g of r.globals) if (r.bound.has(g) || !SANDBOX_SAFE_GLOBALS.has(g)) {
+      return { ok: false, code: 'unsafe-global', message: `旋转依赖 ${name} 引用了页面环境：${g}` };
+    }
+    if (!names.has(name)) {
+      // 只写表、调用解码器而不返回结果的业务函数不是兄弟入口。嵌套函数的 return 不算。
+      let returnsValue = false;
+      body[i].traverse({
+        Function(p) { p.skip(); },
+        ReturnStatement(p) { if (p.node.argument) { returnsValue = true; p.stop(); } },
+      });
+      if (!returnsValue) return reject(name);
+      extra.add(i);
+    }
+    for (const dep of r.top) {
+      if (dep !== table) pending.add(dep);
+      const list = users.get(dep) ?? [];
+      list.push(name);
+      users.set(dep, list);
+    }
+  }
+  const linked = new Set([table]);
+  for (const name of linked) for (const user of users.get(name) ?? []) linked.add(user);
+  for (const name of pending) if (!linked.has(name)) return reject(name);
+  return extra;
 }
 
 /**
@@ -213,7 +259,7 @@ function locateDecoder(source: string, rootName: string, at?: number): DecoderCo
   // 2026-12-01 政采云：解码函数声明在函数体里（整段 OB 包在 (function(){ … })() 里）。不在脚本顶层时，按解码函数的位置 at
   // 找到它所在的函数体，把那个函数体当作「程序」切出依赖（外层函数的变量算外部引用，照样拒绝）
   let container: { body: NodePath<t.Statement>[]; scope: any; strict: boolean } = {
-    body: programPath0.get('body') as NodePath<t.Statement>[], scope: programPath0.scope,
+    body: programPath0.get('body') as unknown as NodePath<t.Statement>[], scope: programPath0.scope,
     strict: programPath0.node.sourceType === 'module' || (programPath0.node.directives ?? []).some((d) => d.value.value === 'use strict'),
   };
   const ownerOf = (body: NodePath<t.Statement>[]) => { const m = new Map<string, number>(); body.forEach((s, i) => { for (const n of declaredNames(s.node)) if (!m.has(n)) m.set(n, i); }); return m; };
@@ -232,7 +278,7 @@ function locateDecoder(source: string, rootName: string, at?: number): DecoderCo
       const fnBlock = block as NodePath<t.BlockStatement>;
       const strictHere = (fnBlock.node.directives ?? []).some((d) => d.value.value === 'use strict')
         || !!fnBlock.findParent((q) => (q.isFunction() && t.isBlockStatement((q.node as any).body) && ((q.node as any).body.directives ?? []).some((d: t.Directive) => d.value.value === 'use strict')) || (q.isProgram() && container.strict));
-      container = { body: fnBlock.get('body') as NodePath<t.Statement>[], scope: fnBlock.parentPath!.scope, strict: strictHere };
+      container = { body: fnBlock.get('body') as unknown as NodePath<t.Statement>[], scope: fnBlock.parentPath!.scope, strict: strictHere };
       owner = ownerOf(container.body);
     }
   }
@@ -289,54 +335,72 @@ function planFromContainer(source: string, rootName: string, programPath0: NodeP
   // 从第一条依赖声明往后扫，过了最后一条依赖声明之后，遇到第一条既不是依赖、也不是这种语句的顶层语句，就是业务代码开始的地方，到此为止。
   // 否则业务代码里「只引用这些名字」的语句（例如 arr[0] = "X"，DeepSeek 复核问题 1）会被切进沙箱，算出页面断点时并不存在的状态。
   // 依赖声明之前的语句（例如页面配置 window.xxx = …）不在这一段里，跳过但不终止
+  // 扩展闭包只为旋转服务。普通表达式仍按原来的名字和声明区间判断，避免把后面的业务调用带进来。
   const included = new Set(closure);
   const refsQualify = (r: StmtRefs): boolean => {
     if (r.evalOrWith || r.top.size === 0) return false;
     if (![...r.top].every((n) => closureNames.has(n))) return false;
     return [...r.globals].every((g) => SANDBOX_SAFE_GLOBALS.has(g));
   };
-  const qualifies = (i: number): boolean => t.isExpressionStatement(body[i].node) && refsQualify(refsAt(i));
+  const qualifyRotation = (expr: NodePath<t.Expression>, r: StmtRefs): boolean | SandboxReject => {
+    let call: NodePath = expr;
+    while (call.isUnaryExpression() || call.isParenthesizedExpression()) call = call.isUnaryExpression() ? call.get('argument') : call.get('expression');
+    if (!call.isCallExpression()) return false;
+    const table = rotatedTable(call);
+    if (!table || table.scope !== programPath.scope || !closureNames.has(table.identifier.name)) return false;
+    if (r.evalOrWith) return { ok: false, code: 'eval-or-with', message: '旋转字符串数组的代码里有 eval 或 with' };
+    for (const g of r.globals) if (r.bound.has(g) || !SANDBOX_SAFE_GLOBALS.has(g)) {
+      return { ok: false, code: 'unsafe-global', message: `旋转字符串数组的代码引用了页面环境：${g}` };
+    }
+    const add = rotationSiblings(table.identifier.name, r, closureNames, body, owner, refsAt);
+    if (!(add instanceof Set)) return add;
+    for (const i of add) included.add(i);
+    return true;
+  };
   // 2026-11-30 nhsa：旋转数组的立即执行函数与业务代码（webpack 启动代码）写在同一条逗号表达式里：
   // (function(arr, n){ …旋转… }(a4_0x3c18, 0xe0555)), !function(e){ …webpack… }(…)。整条语句引用了页面环境而被拒，
   // 旋转跟着丢了，沙箱用没旋转的数组算出的值全错（被运行时核对拦下，沙箱值作废）。逗号表达式改为逐项看：
   // 开头只碰解码函数与数组的几项算解码代码（单独切进沙箱，也只有这几项算「解码代码本身」），遇到第一项不满足的就是业务代码开始
   const partial: Array<{ start: number; end: number }> = [];
-  const leadingItems = (i: number): boolean => {
-    const st = body[i];
-    if (!st.isExpressionStatement() || !t.isSequenceExpression(st.node.expression)) return false;
-    const items = (st.get('expression') as NodePath<t.SequenceExpression>).get('expressions') as NodePath[];
-    let n = 0;
-    for (const it of items) {
-      if (!refsQualify(refsOf(it, programPath.scope))) break;
-      partial.push({ start: it.node.start!, end: it.node.end! });
-      n++;
-    }
-    return n > 0;
-  };
   const first = Math.min(...closure);
   const lastDecl = Math.max(...closure);
   // 2026-12-01 jianyu360：函数声明会提升，obfuscator.io 把旋转数组的立即执行函数写在字符串数组函数、解码函数的声明之前：
   // (function(n,x){const W=l,e=n();for(;[];)…})(C,862971); … function C(){…} … function l(n,x){…}。
   // 原来只从第一条依赖声明往后找，旋转丢了，沙箱用没旋转的数组。声明之前的语句只收「旋转」形状的：
   // 立即调用的函数表达式、实参里有依赖声明的名字、函数体里有循环（与 Skill 的 string_table_recover.js 相同）
-  for (let i = 0; i < first; i++) {
+  let rotationsOnly = false;
+  for (let i = 0; i < body.length; i++) {
+    if (included.has(i)) continue;
     const st = body[i];
-    if (!st.isExpressionStatement()) continue;
-    if (rotationLike(st.node.expression, closureNames) && qualifies(i)) { included.add(i); continue; }
-    if (t.isSequenceExpression(st.node.expression)) {
-      const items = (st.get('expression') as NodePath<t.SequenceExpression>).get('expressions') as NodePath[];
-      for (const it of items) {
-        if (!rotationLike(it.node as t.Expression, closureNames) || !refsQualify(refsOf(it, programPath.scope))) break;
-        partial.push({ start: it.node.start!, end: it.node.end! });
-      }
+    if (!st.isExpressionStatement()) {
+      if (i <= lastDecl) continue;
+      // 声明提升：最后一个已知依赖和旋转之间还可能有兄弟函数。越过它们只找确实转表的语句。
+      if (st.isFunctionDeclaration()) { rotationsOnly = true; continue; }
+      break;
     }
-  }
-  for (let i = first; i < body.length; i++) {
-    if (closure.has(i)) continue;
-    if (qualifies(i)) { included.add(i); continue; }
-    // 逗号表达式开头的几项是旋转：切进来，然后业务代码从这里开始
-    if (leadingItems(i)) break;
-    if (i > lastDecl) break;
+    const expr = st.get('expression');
+    const sequence = expr.isSequenceExpression();
+    const items = sequence ? expr.get('expressions') : [expr];
+    let count = 0;
+    for (const it of items) {
+      const rotation = rotationLike(it.node, closureNames);
+      if (!rotation && (i < first || rotationsOnly)) break;
+      const r = sequence ? refsOf(it, programPath.scope) : refsAt(i);
+      if (!refsQualify(r) || rotationsOnly) {
+        if (!rotation) break;
+        const ok = qualifyRotation(it, r);
+        if (typeof ok !== 'boolean') return ok;
+        if (!ok) break;
+        // 共享表初始化之后，即使后面的普通调用只用了原来的名字，也不应切入沙箱。
+        rotationsOnly = true;
+      }
+      count++;
+    }
+    if (count === items.length && (!sequence || (i >= first && !rotationsOnly))) included.add(i);
+    else if (count) {
+      for (const { node } of items.slice(0, count)) partial.push({ start: node.start!, end: node.end! });
+      if (i >= first && count < items.length) break;
+    } else if (i > lastDecl) break;
   }
 
   const order = [...included].sort((a, b) => a - b);
@@ -348,7 +412,7 @@ function planFromContainer(source: string, rootName: string, programPath0: NodeP
   const module = programPath0.node.sourceType === 'module';
   const strict = container.strict;
   // 解码函数声明在函数体里时 body 是那个函数体：模块作用域的函数要从程序顶层找
-  const scopeAnchors = module ? scopeAnchorsOf(programPath0.get('body') as NodePath<t.Statement>[], programPath0.scope) : [];
+  const scopeAnchors = module ? scopeAnchorsOf(programPath0.get('body') as unknown as NodePath<t.Statement>[], programPath0.scope) : [];
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module, ...(scopeAnchors.length ? { scopeAnchors } : {}) };
 }
 

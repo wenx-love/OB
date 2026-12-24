@@ -84,7 +84,7 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
   const usesData = (arg: NodePath): boolean => data.some((b) => b.referencePaths.some((r) => r === arg || r.isDescendant(arg)));
   const record = (p: Call): void => {
     if (p.node === origin.node || uses.has(p.node.start ?? -1)) return;
-    const args = p.get('arguments') as NodePath[], fn = p.getFunctionParent();
+    const args = p.get('arguments') as unknown as NodePath[], fn = p.getFunctionParent();
     uses.set(p.node.start ?? -1, { start: p.node.start ?? 0, end: p.node.end ?? 0, fn: fn ? fnLabel(fn) : null, data: args.some(usesData) });
   };
   /** 存进了一个变量、一个属性：看后面谁用到它 */
@@ -134,7 +134,7 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
       if (isMember(q) && n.object === p.node) {
         const c = q.parentPath;
         if (isCall(c) && c.node.callee === q.node) {
-          const args = c.get('arguments') as NodePath[];
+          const args = c.get('arguments') as unknown as NodePath[];
           // rsaDecrypt(o).then(t => …)：回调的第一个参数
           if (propName(n) === 'then') { const cb = args[0]; if (cb?.isFunction() && cb.node.params[0]) { const id = cb.node.params[0]; if (t.isIdentifier(id)) { const b = cb.scope.getBinding(id.name); if (b && !vars.has(b)) { vars.add(b); b.referencePaths.forEach((r) => flow(r)); } } } return; }
           // 拿密钥造出来的对象解密文：cipher.decrypt(c)
@@ -146,7 +146,7 @@ export function keyUses(ast: File, at: number, holds: string[] = []): KeyUses {
         p = q; continue;
       }
       if (isCall(q) && n.callee !== p.node) {
-        const args = q.get('arguments') as NodePath[], others = args.filter((x) => x.node !== p.node);
+        const args = q.get('arguments') as unknown as NodePath[], others = args.filter((x) => x.node !== p.node);
         if (args.some(usesData)) { record(q); return; }
         // 装着密钥的对象里还有别的、写死以外的东西：和密钥一起交出去的
         const inside = p.isObjectExpression() && p.node.properties.some((x) => !t.isObjectProperty(x) || (!fixed(x.value) && !(from.node.start! >= x.start! && from.node.end! <= x.end!)));

@@ -207,7 +207,7 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
     if (key === null) {
       if (o.whole) return;
       o.whole = true;
-      for (const p of (o.path.get('init') as NodePath<t.ObjectExpression>).get('properties')) queue.push(p);
+      for (const p of (o.path.get('init') as unknown as NodePath<t.ObjectExpression>).get('properties')) queue.push(p);
       return;
     }
     if (o.whole || o.keys.has(key)) return;
@@ -215,7 +215,7 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
     // 没有这个成员（后来才加的、或在原型上）：整个对象
     if (idx < 0) { addObjectKey(o, null); return; }
     o.keys.add(key);
-    queue.push((o.path.get('init') as NodePath<t.ObjectExpression>).get('properties')[idx]);
+    queue.push((o.path.get('init') as unknown as NodePath<t.ObjectExpression>).get('properties')[idx]);
   };
 
   const useBinding = (b: Binding, ref: NodePath): void => {
@@ -248,8 +248,8 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
       // 2026-12-05 ccprec：压缩后的 var _ = (w.clientType, n("219c"), n("13d5"), [99, 124, …])——逗号前面的是压缩时并进来的语句
       // （只为副作用执行，这里是 webpack 加载别的模块、读一个 getter），值是最后一项。导出只切声明、不切顶层语句，这几句同样不切：
       // 原来连它们一起切进来，沙箱里没有 n（webpack 的加载函数），解密函数一行都跑不起来
-      const init = decl.get('init') as NodePath;
-      const value = init.isSequenceExpression() ? (init.get('expressions') as NodePath[]).slice(-1)[0] : init;
+      const init = decl.get('init') as unknown as NodePath;
+      const value = init.isSequenceExpression() ? (init.get('expressions') as unknown as NodePath[]).slice(-1)[0] : init;
       pieces.set(bp.node, { kind: 'var', binding: b, path: decl, value });
       queue.push(value);
       return;
@@ -279,8 +279,8 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
     if (root.isIdentifier()) { visit(root, root.node.name); return; }
     root.traverse({
       ReferencedIdentifier(p: NodePath<t.Identifier>) { if (p.isIdentifier()) visit(p, p.node.name); },
-      AssignmentExpression(p: NodePath<t.AssignmentExpression>) { if (t.isIdentifier(p.node.left)) visit(p.get('left') as NodePath, p.node.left.name); },
-      UpdateExpression(p: NodePath<t.UpdateExpression>) { if (t.isIdentifier(p.node.argument)) visit(p.get('argument') as NodePath, p.node.argument.name); },
+      AssignmentExpression(p: NodePath<t.AssignmentExpression>) { if (t.isIdentifier(p.node.left)) visit(p.get('left') as unknown as NodePath, p.node.left.name); },
+      UpdateExpression(p: NodePath<t.UpdateExpression>) { if (t.isIdentifier(p.node.argument)) visit(p.get('argument') as unknown as NodePath, p.node.argument.name); },
     } as any);
     // 对象成员方法里的 this.key：同一个对象的别的成员
     const prop = root.isObjectProperty() || root.isObjectMethod() ? root : null;

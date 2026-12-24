@@ -1,5 +1,5 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, C as CallFinisher, x as exportedFunctions, y as wasmBytesKey } from "./chunks/wasm-code-BIkfcydz.js";
-import { a as STAGE2_MAX_BYTES, d as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, f as STAGE2_MAX_SCRIPTS, g as STAGE2_CAP_COUNT, h as PAGE_CAP_COUNT, i as STAGE2_WINDOW_MS } from "./chunks/round-target-BSHv1wsf.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, C as CallFinisher, x as exportedFunctions, y as wasmBytesKey } from "./chunks/wasm-code-D9NXfBOj.js";
+import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -1180,6 +1180,14 @@ const samePlace = (a, b) => a?.lineNumber === b?.lineNumber && (a?.columnNumber 
 const isFresh = (by) => /^Promise\.(?:then|catch|finally)$/.test(String(by ?? ""));
 const callersOf = (stack, from = 1) => stack.slice(from, from + 64).map((f) => placeKey(f?.location)).join(" ");
 const exactUrl = (url) => "^" + url.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "$";
+function callerLocations(look, scriptId, locations) {
+  if (!Array.isArray(locations)) return [];
+  return locations.filter((loc) => {
+    if (!loc || loc.scriptId != null && String(loc.scriptId) !== scriptId || !Number.isInteger(loc.lineNumber)) return false;
+    const offset = scriptOffset(look.text, loc);
+    return offset >= look.from && offset <= look.end;
+  });
+}
 const MAX_TEXT = 2e5;
 const MAX_TEXT_UP = 2e4;
 const LONGS_MAX = 4;
@@ -1204,10 +1212,12 @@ const CLIMB_MAX = 120;
 const LAZY_MIN_TEXT = 6;
 const LAZY_MAX_BYTES = 16384;
 const NOT_BYTES = /* @__PURE__ */ new Set(["promise", "node", "regexp", "date", "map", "set", "weakmap", "weakset", "iterator", "generator", "error", "proxy", "weakref"]);
-const STALL_MS = 3e3;
+const STALL_MS = 1e3;
 const STALL_PAUSES = 8;
 const STALL_POINT_HITS = 4;
 const PROBE_EXPR = "(async () => {})()";
+const scriptKeyOf = (p) => p.url || (p.hash ? "h:" + p.hash : "s:" + p.scriptId);
+const scriptNameOf = (p) => p.url ? p.url.split(/[?#]/)[0].split("/").pop() || p.url : "eval 生成的脚本";
 const GROUP = "ob-recover-call-record";
 const PAUSE_GUARD_MS = 2500;
 const CHAIN_MAX_MS = PAUSE_GUARD_MS + 500;
@@ -1220,6 +1230,14 @@ const NOISE_WINDOW_MS = 1e4;
 const NOISE_HITS = 24;
 const PAUSE_BUDGET = 150;
 const BUDGET_MIN_HITS = 10;
+const SCRIPT_NOISE_MS = 3e3;
+const SCRIPT_NOISE_HITS = 60;
+const SCRIPT_NOISE_TASKS = 20;
+const SCRIPT_NOISE_FNS = 3;
+const SCRIPT_BATCH_TASKS = 3;
+const SCRIPT_BATCH_PER_TASK = 10;
+const SCRIPT_BATCH_FNS = 5;
+const RAW_KEEP_CHARS = 2e7;
 const DEEP_FRAMES = 64;
 const HEAP_CHECK_MS = 2e3;
 const HEAP_SOFT_MB = 600;
@@ -1303,8 +1321,22 @@ const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;f
 const STRINGS_LISTS_READER = 'function(){"use strict";var out=[],i,j,t,n,o,v;for(i=0;i<arguments.length;i++){t=arguments[i];o=[];n=t.length>>>0;if(n>40)n=40;for(j=0;j<n;j++){v=t[j];if(typeof v==="string"&&v.length<=20000)o.push(v)}out.push(o)}return out}';
 const ARGS_STRINGS = '(function(t){var o=[];if(t===null||(typeof t!=="object"&&typeof t!=="function"))return o;var n=t.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=t[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o})(arguments)';
 const WATCH_FRAMES = 8;
-const unless = (press) => '(() => { try { const g = globalThis; if (!g.document) return true; const back = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.type === "focus" || e.type === "focusin") && e.relatedTarget === null && e.sourceCapabilities === null && w.navigator.userActivation.isActive === false' + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : "") + " } catch { return false } }; if (back(g) || (g.parent !== g && back(g.parent)) || (g.top !== g.parent && back(g.top))) return false; for (let i = 0; i < g.length && i < 8; i++) if (back(g[i])) return false; return true } catch { return true } })()";
-const UNLESS_REFOCUS = unless(false), UNLESS_PRESS = unless(true);
+const unless = (press, input = false) => '(() => { try { const g = globalThis; if (!g.document) return true; const back = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.type === "focus" || e.type === "focusin") && e.relatedTarget === null && e.sourceCapabilities === null && w.navigator.userActivation.isActive === false' + (press ? ' || !!e && e.eventPhase > 0 && e.isTrusted === true && (e.type === "mousedown" || e.type === "pointerdown" || e.type === "touchstart")' : "") + (input ? " || !!e && e.eventPhase > 0 && e.isTrusted === true && " + JSON.stringify(INPUT_EVENTS) + ".indexOf(e.type) >= 0" : "") + " } catch { return false } }; if (back(g) || (g.parent !== g && back(g.parent)) || (g.top !== g.parent && back(g.top))) return false; for (let i = 0; i < g.length && i < 8; i++) if (back(g[i])) return false; return true } catch { return true } })()";
+const INPUT_EVENTS = ["keydown", "keypress", "keyup", "beforeinput", "input", "compositionstart", "compositionupdate", "focus", "focusin", "blur", "focusout", "mousemove", "pointermove", "touchmove", "mouseup", "pointerup", "touchend"];
+const DONE_EVENTS = ["click", "auxclick", "dblclick", "contextmenu", "submit", "change", "reset", "paste", "cut", "copy", "drop"];
+const USER_IDLE = '(() => { try { const g = globalThis; if (!g.document) return true; const act = (w) => { try { return w.navigator.userActivation.isActive === true } catch { return false } }; const over = (w) => { try { const d = w.document.documentElement; return !!d && d.matches(":hover") } catch { return false } }; if (!act(g) && !(g.top !== g && act(g.top)) && !over(g) && !(g.top !== g && over(g.top))) return true; const done = (w) => { try { const e = w.event; return !!e && e.eventPhase > 0 && (e.isTrusted !== true || ' + JSON.stringify(DONE_EVENTS) + ".indexOf(e.type) >= 0) } catch { return false } }; if (done(g) || (g.parent !== g && done(g.parent)) || (g.top !== g.parent && done(g.top))) return true; for (let i = 0; i < g.length && i < 8; i++) if (done(g[i])) return true; return false } catch { return true } })()";
+const UNLESS_REFOCUS = unless(false);
+unless(true);
+const UNLESS_INPUT = unless(true, true) + " && " + USER_IDLE;
+const urlHas = (arg, urls) => '((s) => { if (typeof s !== "string") return true; const has = (p) => { const n = s.length, m = p.length; for (let i = 0; i + m <= n; i++) { let j = 0; while (j < m && s[i + j] === p[j]) j++; if (j === m) return true } return false }; return ' + urls.map((u) => "has(" + JSON.stringify(u) + ")").join(" || ") + " })(arguments[" + arg + "])";
+function watchStop(w) {
+  const only = watchCondition(w), parts = only ? ["(" + only + ")"] : [];
+  const urls = (w.urls ?? []).filter((u) => u.length > 0 && u.length <= 300).slice(0, 4);
+  if ((w.what === "xhr-open" || w.what === "fetch") && urls.length) parts.push("(" + urlHas(w.what === "fetch" ? 0 : 1, urls) + " || " + USER_IDLE + ")");
+  else if (w.what === "xhr-open" || w.what === "fetch" || w.what === "set-header" || w.what === "cookie") parts.push(USER_IDLE);
+  parts.push(UNLESS_REFOCUS);
+  return parts.join(" && ");
+}
 function watchCondition(w) {
   const names = (w.names ?? []).filter((n) => n.length > 0 && n.length <= 200).slice(0, 12);
   if (w.what === "set-header" && names.length) {
@@ -1346,9 +1378,11 @@ function mergeWatches(ws) {
     if (!WATCH_EXPR[w.what]) continue;
     const had = by.get(w.what);
     if (!had) {
-      by.set(w.what, { what: w.what, ...w.names?.length ? { names: [...w.names] } : {} });
+      by.set(w.what, { what: w.what, ...w.names?.length ? { names: [...w.names] } : {}, ...w.urls?.length ? { urls: [...w.urls] } : {} });
       continue;
     }
+    if (!had.urls || !w.urls?.length) delete had.urls;
+    else for (const u of w.urls) if (!had.urls.includes(u)) had.urls.push(u);
     if (!had.names || !w.names?.length) {
       delete had.names;
       continue;
@@ -1517,6 +1551,13 @@ class CallRecorder {
   /** 猜的函数最近 NOISE_WINDOW_MS 里每次停下的时间；记录的暂停最近 NOISE_WINDOW_MS 里每次的时间（见 noteNoise） */
   noise = /* @__PURE__ */ new Map();
   pauseTimes = [];
+  /** 每个脚本里猜的函数最近 SCRIPT_NOISE_MS 里每次停下：时间、第几段执行（探测的编号）、哪个函数；停得密的脚本（见 SCRIPT_NOISE_TASKS） */
+  scriptNoise = /* @__PURE__ */ new Map();
+  noisyScripts = /* @__PURE__ */ new Set();
+  /** 取过的源码（见 rawSource）：键是第几个网页、脚本编号、哈希 */
+  raws = /* @__PURE__ */ new Map();
+  /** 停下时没有在途的探测：各算一段 */
+  looseTasks = 0;
   /** 盯着浏览器自带函数的那一次写字段的调用从什么时候开始盯（见 PRIM_SLOW_MS）；primsSlow：这份文档里盯的那一次太慢，之后不再盯；primsOff：页面的堆涨多了，这份文档里不再盯（见 onHeap） */
   primArmedAt = 0;
   primsSlow = false;
@@ -1786,6 +1827,9 @@ class CallRecorder {
     this.stallHits.clear();
     this.noise.clear();
     this.pauseTimes = [];
+    this.scriptNoise.clear();
+    this.noisyScripts.clear();
+    this.raws.clear();
     this.rescued = 0;
     this.heapVia = void 0;
     this.primArmedAt = 0;
@@ -2005,7 +2049,7 @@ class CallRecorder {
           if (r?.exceptionDetails || !o?.objectId || o.type !== "function") continue;
           const loc = await this.locationOf(o.objectId);
           if (doc !== this.docs) break;
-          const only = watchCondition(w), condition = only ? "(" + only + ") && " + UNLESS_REFOCUS : UNLESS_REFOCUS;
+          const condition = watchStop(w);
           const bp = await this.put("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId, condition });
           const id = String(bp?.breakpointId ?? "");
           if (!id) continue;
@@ -2465,13 +2509,30 @@ class CallRecorder {
       }
     }
   }
-  /** 一份脚本的源码，不留着（留着的份数有限，见 keepText）；取不到给 null */
+  /**
+   * 一份脚本的源码；取不到给 null。2026-12-18 lark（app.js 5 MB，后台没留它的源码）：往上找到调用者时每加一批都要对着同一个地址的几份脚本看一遍（见 noteOthers），
+   * 原来每次都重新取：点一次登录停了 44 次、取了 47 次源码，每次停一百多毫秒。取过的按编号、哈希和第几个网页留几份（见 RAW_KEEP_CHARS）
+   */
   async rawSource(scriptId) {
-    const had = this.hooks.script?.(scriptId)?.source;
-    if (had) return had;
+    const at = this.hooks.script?.(scriptId);
+    if (at?.source) return at.source;
+    const key = this.docs + ":" + scriptId + ":" + (at?.hash ?? "");
+    const kept = this.raws.get(key);
+    if (kept !== void 0) return kept;
     try {
       const r = await this.send("Debugger.getScriptSource", { scriptId });
-      return typeof r?.scriptSource === "string" ? r.scriptSource : null;
+      const src = typeof r?.scriptSource === "string" ? r.scriptSource : null;
+      if (src && src.length <= RAW_KEEP_CHARS) {
+        this.raws.set(key, src);
+        let total = 0;
+        for (const v of this.raws.values()) total += v.length;
+        for (const [k, v] of this.raws) {
+          if (total <= RAW_KEEP_CHARS || this.raws.size <= 1) break;
+          this.raws.delete(k);
+          total -= v.length;
+        }
+      }
+      return src;
     } catch {
       return null;
     }
@@ -2512,9 +2573,9 @@ class CallRecorder {
     this.bps.set(via ? via + " + " + index : id, { point: index, role, byUrl, at, ...via ? { via } : {}, ...how.early ? { early: true } : {}, ...how.exact ? { exact: true } : {}, ...how.extra ? { extra: true } : {}, ...byUrl ? { old: there } : {}, in: byUrl ? placed.filter((x) => doc === this.docs && samePlace(x, at)).map((x) => String(x?.scriptId ?? "")) : [p.scriptId] });
     return there;
   }
-  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_PRESS）：肯定不会停在半路的才加条件，看不出来的每次都停 */
+  /** 这个函数的断点什么时候停（见 UNLESS_REFOCUS、UNLESS_INPUT）：肯定不会停在半路的才加条件，看不出来的每次都停 */
   stopWhen(index) {
-    return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) ? UNLESS_PRESS : UNLESS_REFOCUS } : {};
+    return (this.planned.get(index)?.waits ?? this.waiting.get(index)) === false ? { condition: this.guessed(index) || this.plan?.points[index]?.far ? UNLESS_INPUT : UNLESS_REFOCUS } : {};
   }
   /**
    * V8 在同一处只让下一个按编号的断点。往上找到的调用者（见 climb）本来就是要记的函数时，返回处两边都要：一边记参数和返回值，一边告诉面板、接着往里追它调用的函数。
@@ -3060,7 +3121,7 @@ class CallRecorder {
     this.stallPauses++;
     for (const i of points) this.stallHits.set(i, (this.stallHits.get(i) ?? 0) + 1);
     if (now - this.probe.sent < STALL_MS || this.stallPauses < STALL_PAUSES) return;
-    const sec = Math.round((now - this.probe.sent) / 1e3);
+    const sec = ((now - this.probe.sent) / 1e3).toFixed(1);
     const off = [...this.stallHits].filter(([i, n]) => n >= STALL_POINT_HITS && !this.muted.has(i)).map(([i]) => i);
     this.probe = null;
     this.stallPauses = 0;
@@ -3088,6 +3149,7 @@ class CallRecorder {
       this.unarm(i, "hot");
       this.hooks.log("info", "记录加密调用：" + plan.points[i].label + " " + NOISE_WINDOW_MS / 1e3 + " 秒里停了 " + l.length + " 次（页面一直在调用它，多半是广告、上报之类的代码），不再记录它，免得拖慢页面");
     }
+    this.noteScriptNoise(points, now);
     const total = this.pauseTimes.length;
     if (total < PAUSE_BUDGET) return;
     const off = [];
@@ -3107,6 +3169,35 @@ class CallRecorder {
       this.unarm(i, "hot");
     }
     this.hooks.log("info", "记录加密调用：" + NOISE_WINDOW_MS / 1e3 + " 秒里停了 " + total + " 次，停得太密，撤掉这段时间里停了 " + BUDGET_MIN_HITS + " 次以上的 " + off.length + " 个猜的函数（" + off.slice(0, 3).map(([i, n]) => plan.points[i].label + " " + n + " 次").join("、") + (off.length > 3 ? " 等" : "") + "），免得拖慢页面");
+  }
+  /** 停在猜的函数上、继续运行以后（见 SCRIPT_NOISE_TASKS）：按脚本数，一直在跑的脚本里猜的函数都撤掉 */
+  noteScriptNoise(points, now) {
+    const plan = this.plan;
+    if (!this.active || !plan) return;
+    const task = this.probe ? this.probe.gen : -1 - ++this.looseTasks;
+    let seedOwn = null;
+    for (const i of new Set(points)) {
+      if (!this.guessed(i) || this.muted.has(i)) continue;
+      const k = scriptKeyOf(plan.points[i]);
+      seedOwn ??= new Set(plan.points.slice(0, this.initial).filter((p) => p.kind === "traced").map(scriptKeyOf));
+      if (seedOwn.has(k)) continue;
+      if (this.noisyScripts.has(k)) {
+        this.unarm(i, "hot");
+        continue;
+      }
+      const l = (this.scriptNoise.get(k) ?? []).filter((x) => now - x.t <= SCRIPT_NOISE_MS);
+      l.push({ t: now, task, i });
+      this.scriptNoise.set(k, l);
+      const fns = [...new Set(l.map((x) => x.i))].filter((j) => !this.muted.has(j));
+      const tasks = new Set(l.map((x) => x.task)).size;
+      const spread = tasks >= SCRIPT_NOISE_TASKS && fns.length >= SCRIPT_NOISE_FNS;
+      const batch = tasks >= SCRIPT_BATCH_TASKS && l.length >= tasks * SCRIPT_BATCH_PER_TASK && fns.length >= SCRIPT_BATCH_FNS;
+      if (l.length < SCRIPT_NOISE_HITS || !spread && !batch) continue;
+      this.noisyScripts.add(k);
+      this.scriptNoise.delete(k);
+      for (const j of fns) this.unarm(j, "hot");
+      this.hooks.log("info", "记录加密调用：" + scriptNameOf(plan.points[i]) + " 里猜的 " + fns.length + " 个函数 " + SCRIPT_NOISE_MS / 1e3 + " 秒里在 " + new Set(l.map((x) => x.task)).size + " 段不同的脚本执行里一共停了 " + l.length + " 次（这个脚本一直在跑：鼠标、键盘事件，定时器里都在调用，多半是安全、上报之类的代码），不再记录它们；这个脚本里别的猜的函数停一次就撤，免得拖慢页面");
+    }
   }
   /**
    * 停在深处（调用栈 DEEP_FRAMES 层以上）、继续运行之前调用（见 DEEP_FRAMES 前的说明）：猜的函数这一次读完就撤掉。
@@ -4463,38 +4554,37 @@ class CallRecorder {
       const loc = fr?.location;
       const url = String(fr?.url ?? "");
       if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
+      if (/^on[a-z]+$/.test(fr.functionName ?? "")) continue;
       const fl = fr.functionLocation;
+      if (!fl || fl.scriptId != null && fl.scriptId !== loc.scriptId) continue;
       const key = climbKey(fr);
       let index = this.climbedAt.get(key);
+      if (index === void 0 && (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX)) continue;
+      if (index !== void 0 && this.muted.has(index)) continue;
+      const look = await this.returnsAhead(fr);
+      if (!this.active || this.past(gen) || doc !== this.docs) break;
+      if (!look?.value) continue;
       if (index === void 0) {
-        if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX) continue;
-        const look = await this.returnsAhead(fr);
-        if (!this.active || this.past(gen)) break;
-        if (look && !look.value) continue;
-        this.climbed.add(key);
         try {
           const at2 = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
-          const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: String(loc.scriptId), ...look && look.from < look.at ? placeAt(look.text, look.from) : at2 }, restrictToFunction: true });
-          const locs = Array.isArray(got?.locations) ? got.locations : [];
-          const pick = look ? pickReturns(look.text.src, look.own, look.at, locs.map((l2) => ({ at: scriptOffset(look.text, l2), ret: l2?.type === "return" })), RETURNS_MAX) : null;
-          const rets = pick ? pick.main.map((i2) => locs[i2]) : capReturns(locs), extra = pick ? pick.extra.map((i2) => locs[i2]) : [];
-          if (!this.active || this.past(gen)) break;
+          const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: String(loc.scriptId), ...look.from < look.at ? placeAt(look.text, look.from) : at2 }, restrictToFunction: true });
+          if (!this.active || this.past(gen) || doc !== this.docs) break;
+          const locs = callerLocations(look, String(loc.scriptId), got?.locations);
+          const pick = pickReturns(look.text.src, look.own, look.at, locs.map((l2) => ({ at: scriptOffset(look.text, l2), ret: l2.type === "return" })), RETURNS_MAX);
+          const rets = pick.main.map((i2) => locs[i2]), extra = pick.extra.map((i2) => locs[i2]);
           if (!rets.length && !extra.length) {
-            if (look) {
-              look.value = false;
-              this.climbed.delete(key);
-            }
+            look.value = false;
             continue;
           }
+          this.climbed.add(key);
           const idx = plan.points.length;
           const label = "调用它的函数 " + (String(fr.functionName ?? "") || "(匿名函数)");
           const point = { label, kind: "traced", what: "fn", scriptId: String(loc.scriptId), .../^https?:/.test(url) ? { url } : {}, start: at2, end: at2 };
           plan.points.push(point);
           this.climbs++;
           const end = (Array.isArray(fr.scopeChain) ? fr.scopeChain : []).find((x) => x?.type === "local")?.endLocation;
-          const t = point.url ? await this.sourceOf(point.scriptId) : null;
-          const s = rets.some((r) => !!end && samePlace(r, end)) ? t ?? await this.sourceOf(point.scriptId) : null;
-          const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at2), locs);
+          const t = point.url ? look.text : null;
+          const tail = rets.some((r) => !!end && samePlace(r, end)) && await this.endsInArrow(point.scriptId, look.text, look.at, locs);
           let ok = false;
           this.climbedIdx.add(idx);
           this.mayWait(idx, fr);
@@ -4512,7 +4602,7 @@ class CallRecorder {
           index = idx;
           this.climbedAt.set(key, idx);
           this.climbedFn.set(idx, fnPlace(fr));
-          if (look) this.climbedFrom.set(idx, look.from);
+          this.climbedFrom.set(idx, look.from);
           const calls = point.url ? null : this.nestOf(frames, i);
           if (calls) this.nests.set(idx, { key, scriptId: point.scriptId, calls });
           added.push({ index: idx, label, scriptId: point.scriptId, url, ...at2, ...fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {} });
@@ -4521,8 +4611,8 @@ class CallRecorder {
         } finally {
           if (this.past(gen)) this.climbed.delete(key);
         }
-      } else if (!this.muted.has(index)) {
-        await this.moreReturns(index, fr);
+      } else {
+        await this.moreReturns(index, fr, look);
         if (!this.active || this.past(gen)) break;
       }
       if (this.muted.has(index)) continue;
@@ -4560,22 +4650,31 @@ class CallRecorder {
     if (added.length) this.hooks.emit({ kind: "call-record-climbed", from, points: added });
   }
   /**
-   * 往上找到的调用者（fr 是它那一帧，停在一次调用上）从这里往后，有没有 return 一个值的（value），从源码的哪里问 V8 不漏（from，见 returnsFrom）。看不出来的 null，
-   * 照停着的那一处往后问。2026-12-16 7b 在 V8 里核对：代码顺序打乱的函数（while (true) switch），return 写在这次调用前面的，原来记成没等到返回，for (;;) switch 的
-   * 干脆没有记，加密位置会标到它外面一层。不带大括号的箭头函数、派生类的构造函数（不写 return 也返回 this）不看
+   * 只在能核对函数体和调用位置时查询返回处。循环可能回到前面的 return（见 returnsFrom）；
+   * 有完整函数头和作用域范围的表达式箭头、构造函数还可能隐式返回。
    */
   async returnsAhead(fr) {
+    const end = fr.scopeChain?.find?.((s) => s?.type === "local")?.endLocation;
+    if (!end || end.scriptId != null && end.scriptId !== fr.location.scriptId) return null;
     const h = await this.headOf(fr).catch(() => null), at = h ? scriptOffset(h.text, fr.location) : -1;
-    if (!h || at < h.body || at >= h.end) return null;
+    if (!h || at < h.body || at >= h.end || scriptOffset(h.text, end) !== h.end) return null;
     const had = h.ahead.get(at);
     if (had !== void 0) return had;
     const hash = this.hashOf(String(fr.functionLocation?.scriptId ?? fr.location?.scriptId ?? "")), key = hash + " " + h.fn;
     let own = hash ? this.owns.get(key) : void 0;
     if (own === void 0) {
-      own = /(?<![\w$.])constructor\s*$/.test(h.src.slice(Math.max(0, h.fn - 40), h.fn)) ? null : ownReturns(h.src, h.body, h.end);
+      own = ownReturns(h.src, h.body, h.end);
       if (hash) this.owns.set(key, own);
     }
-    const got = own ? { text: h.text, own, at, ...returnsFrom(h.src, own, at) } : null;
+    const arrow = !own && bareArrow(h.src, h.body, h.fn) >= 0;
+    const ctor = own && /(?<![\w$.])constructor\s*$/.test(h.src.slice(Math.max(0, h.fn - 40), h.fn));
+    const got = own || arrow ? {
+      text: h.text,
+      own: own ?? { returns: [], loops: [] },
+      at,
+      end: h.end,
+      ...own && !ctor ? returnsFrom(h.src, own, at) : { from: at, value: true }
+    } : null;
     h.ahead.set(at, got);
     return got;
   }
@@ -4583,14 +4682,14 @@ class CallRecorder {
    * 以前找到过的调用者，这次停在它里面更前面的地方（if (a) return f(x); return g(x); 先停在后一处的）：这里到那里之间的返回处还没下，现在下。不下的话这一次返回时不停，
    * 开着的那一条会当成后一次调用的，别处调用的都算到它里面去
    */
-  async moreReturns(index, fr) {
-    const p = this.plan?.points[index], to = this.climbedFrom.get(index), look = p && to !== void 0 ? await this.returnsAhead(fr) : null, doc = this.docs;
-    if (!p || to === void 0 || !look || look.from >= to) return;
+  async moreReturns(index, fr, look) {
+    const p = this.plan?.points[index], to = this.climbedFrom.get(index), doc = this.docs;
+    if (!p || to === void 0 || look.from >= to) return;
     if (!look.own.returns.some((r) => r.end < to && (r.at >= look.from || r.end >= look.at))) return;
     const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, look.from) }, end: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, to) }, restrictToFunction: true }).catch(() => null);
     if (!Array.isArray(got?.locations) || doc !== this.docs) return;
     this.climbedFrom.set(index, look.from);
-    const locs = got.locations, pick = pickReturns(look.text.src, look.own, to, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l?.type === "return" })), RETURNS_MAX);
+    const locs = callerLocations(look, String(fr.location.scriptId), got.locations), pick = pickReturns(look.text.src, look.own, to, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l.type === "return" })), RETURNS_MAX);
     for (const i of pick.extra) await this.setReturn(index, { ...p, scriptId: String(fr.location.scriptId), doc }, locs[i], false, !!p.url && /\s/.test(look.text.src[scriptOffset(look.text, locs[i])] ?? ""), true);
   }
   /**
@@ -7953,13 +8052,19 @@ function wasmScriptReported(tabId, scriptId) {
   } catch {
   }
 }
+function releasePanel(tabId, port) {
+  if (panelPorts.get(tabId) !== port) return;
+  panelPorts.delete(tabId);
+  void vmTracers.get(tabId)?.stop("面板已关闭");
+  void callRecorders.get(tabId)?.stop("面板已关闭");
+}
 function postPanel(tabId, msg) {
   const port = panelPorts.get(tabId);
   if (!port) return;
   try {
     port.postMessage(msg);
   } catch {
-    panelPorts.delete(tabId);
+    releasePanel(tabId, port);
   }
 }
 setHooks({
@@ -8104,13 +8209,7 @@ addEventListener((tabId, msg) => {
     queueForward(tabId, async () => postPanel(tabId, msg));
     return;
   }
-  if (port) {
-    try {
-      port.postMessage(msg);
-    } catch {
-      panelPorts.delete(tabId);
-    }
-  }
+  postPanel(tabId, msg);
 });
 const forwardChain = /* @__PURE__ */ new Map();
 function queueForward(tabId, job) {
@@ -8125,16 +8224,21 @@ chrome.runtime.onConnect.addListener((port) => {
   const tabId = parseInt(port.name.replace("ob-recover-panel-", ""), 10);
   if (isNaN(tabId)) return;
   panelPorts.set(tabId, port);
-  port.onDisconnect.addListener(() => {
-    panelPorts.delete(tabId);
-    void vmTracers.get(tabId)?.stop("面板已关闭");
-    void callRecorders.get(tabId)?.stop("面板已关闭");
-  });
+  port.onDisconnect.addListener(() => releasePanel(tabId, port));
   port.onMessage.addListener(async (msg) => {
+    if (panelPorts.get(tabId) !== port) return;
+    if (msg.type === "ping" && typeof msg.probe === "number") {
+      try {
+        port.postMessage({ type: "pong", probe: msg.probe, status: getStatus(tabId) });
+      } catch {
+        releasePanel(tabId, port);
+      }
+      return;
+    }
     await handlePanelCommand(msg, port);
   });
   const status = getStatus(tabId);
-  port.postMessage({
+  postPanel(tabId, {
     type: "debugger-event",
     event: { kind: "status-changed", status }
   });
@@ -8356,7 +8460,7 @@ async function handlePanelCommand(msg, port) {
         } catch (e) {
           data = { success: false, error: String(e?.message ?? e) };
         }
-        port.postMessage({ type: "call-record-start-response", ok: true, data });
+        port.postMessage({ type: "call-record-start-response", ok: true, id: msg.id, data });
         break;
       }
       case "call-record-add": {

@@ -38,13 +38,14 @@ import {
   unflattenFixedDispatchers,
   type DispatchUnflattenRecord,
   type DispatchUnflattenRejection,
-  type SourceRange,
 } from './transforms/control-flow-recovery.js';
+import type { SourceRange } from './transforms/_common.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import { inlineNamespaceAlias } from './transforms/namespace-alias.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
 import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
 import { inlinePureDecoders, newPureDecodeState } from './transforms/pure-decoders.js';
+import { inlineLocalTableDecoders } from './transforms/local-table-decoder.js';
 import { unwrapValueSequences, unwrapSafeCallees, shortText, type ValueSequenceRecord } from './transforms/value-sequence.js';
 import type { File } from '@babel/types';
 import type { NodePath, TraverseOptions } from '@babel/traverse';
@@ -380,6 +381,13 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     // A later pass can prove a previously rejected loop; report only the final pass.
     dispatchRejections = dispatches.rejected;
+    stepDone();
+    // 模块闭包里自替换的字符串查表解码器：放在固定调度和只读对象之后。
+    // 先保留原调用让调度/对象证明看到原结构，再把经声明或局部别名发出的调用换成查表结果。
+    for (const a of inlineLocalTableDecoders(ast)) {
+      raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+      if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
+    }
     stepDone();
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;

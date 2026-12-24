@@ -18,7 +18,7 @@ import { findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { applyPrivateCache, cacheShapeRecipe, type CacheKeyRecipe } from './private-cache.js';
 import { isSelfReplacementOf } from './callee-identity.js';
-import type { RuntimeValue } from '../extension/debugger/capture-types.js';
+import type { RuntimeValue } from './capture-types.js';
 
 export type { CacheKeyRecipe };
 
@@ -45,7 +45,7 @@ function cacheHolder(fn: NodePath<t.Function>): NodePath<t.Function> {
   fn.traverse({
     AssignmentExpression(p) {
       if (inner || p.node.operator !== '=' || !t.isIdentifier(p.node.left, { name }) || !t.isFunctionExpression(p.node.right)) return;
-      const right = p.get('right') as NodePath<t.Function>;
+      const right = p.get('right') as unknown as NodePath<t.Function>;
       if (isSelfReplacementOf(root, right)) { inner = right; p.stop(); }
     },
   });

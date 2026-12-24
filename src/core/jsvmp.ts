@@ -407,7 +407,7 @@ function ifTreeHandlers(root: NodePath<t.IfStatement>, v: string): RawHandler[] 
       const eq = c.op === '===' || c.op === '==';
       visit(ifp.get('consequent'), a[0], a[1], depth + 1, eq ? [] : excl);
       // === 走 else 的一边：比较过的这个值不在这一边
-      if (ifp.node.alternate) visit(ifp.get('alternate') as NodePath, b[0], b[1], depth + 1, eq ? [...excl, c.n] : excl);
+      if (ifp.node.alternate) visit(ifp.get('alternate') as unknown as NodePath, b[0], b[1], depth + 1, eq ? [...excl, c.n] : excl);
       return;
     }
     // 改前的标签（判定用，见 RawHandler.gateLabels）。最外层的上界不知道：比较的数里最大的那一段就是最后一个操作码
@@ -426,7 +426,7 @@ function tableHandlers(call: NodePath<t.CallExpression>, stateBase: string | nul
   if (!t.isMemberExpression(callee) || !callee.computed || !t.isIdentifier(callee.object)) return null;
   const b = call.scope.getBinding(callee.object.name);
   if (!b || !b.path.isVariableDeclarator() || b.constantViolations.length > 0) return null;
-  const init = b.path.get('init') as NodePath;
+  const init = b.path.get('init') as unknown as NodePath;
   const stateIdx = stateBase === null ? -1 : call.node.arguments.findIndex((a) => keyOf(a) === stateBase);
   const out: RawHandler[] = [];
   const fnOf = (p: NodePath): NodePath<t.Function> | null => {
@@ -441,13 +441,13 @@ function tableHandlers(call: NodePath<t.CallExpression>, stateBase: string | nul
     const fn = fnOf(p);
     if (!fn) return;
     const param = stateIdx >= 0 ? fn.node.params[stateIdx] : undefined;
-    const body = fn.get('body') as NodePath;
+    const body = fn.get('body') as unknown as NodePath;
     out.push({ labels: [label], node: fn.node, stmts: body.isBlockStatement() ? body.get('body') : [body], fn, stateParam: t.isIdentifier(param) ? param.name : null });
   };
   if (init.isArrayExpression()) init.get('elements').forEach((e, i) => { if (e.node) add(e as NodePath, i); });
   else if (init.isObjectExpression()) {
     for (const pr of init.get('properties')) {
-      if (pr.isObjectProperty()) add(pr.get('value') as NodePath, labelValue(pr.node.key as t.Node));
+      if (pr.isObjectProperty()) add(pr.get('value') as unknown as NodePath, labelValue(pr.node.key as t.Node));
       else if (pr.isObjectMethod()) {
         const fn = pr as unknown as NodePath<t.Function>;
         const param = stateIdx >= 0 ? pr.node.params[stateIdx] : undefined;
@@ -1135,7 +1135,7 @@ export function detectInterpreters(ast: t.File): VmInterpreter[] {
     Loop(lp: NodePath<t.Loop>) {
       if (lp.isForInStatement() || lp.isForOfStatement()) return;
       const loop = lp.node;
-      const body = lp.get('body') as NodePath;
+      const body = lp.get('body') as unknown as NodePath;
       for (const s of topStatements(body)) {
         const cands: { kind: VmInterpreter['dispatch']; value: t.Node; stmt: NodePath<t.Statement>; build: (r: Resolved, stateBase: string | null) => RawHandler[] | null }[] = [];
         // 先用便宜的条件筛（3.4 MB 的脚本里有几千个循环）：switch 至少 10 个 case、if 的两边至少还有一层对同一个变量的比较、
@@ -1632,7 +1632,7 @@ export function vmReturnChain(ast: t.File, fnStart: number, vms: VmInterpreter[]
       const b = f.scope.getBinding(callee.name);
       if (!b) return [];
       if (b.path.isFunctionDeclaration()) return [b.path as NodePath<t.Function>];
-      if (b.path.isVariableDeclarator() && b.constant) { const init = b.path.get('init') as NodePath; return init.isFunction() ? [init as NodePath<t.Function>] : []; }
+      if (b.path.isVariableDeclarator() && b.constant) { const init = b.path.get('init') as unknown as NodePath; return init.isFunction() ? [init as NodePath<t.Function>] : []; }
       return [];
     }
     const m = t.isMemberExpression(callee) ? memberName(callee) : null;

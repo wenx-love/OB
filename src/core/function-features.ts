@@ -124,7 +124,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
   const classes = new Map<Binding, LocalClass | null>();
   const buildClass = (b: Binding): LocalClass | null => {
     const ctor = b.path.isFunctionDeclaration() ? b.path
-      : b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init) ? b.path.get('init') as NodePath : null;
+      : b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init) ? b.path.get('init') as unknown as NodePath : null;
     if (!ctor) return null;
     const fns: NodePath[] = [ctor];
     const methods = new Set<string>();
@@ -141,7 +141,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
         const a = q.parentPath!;
         const name = q.isMemberExpression() && pp.key === 'object' ? memberName(q.node) : null;
         if (name !== null && q.key === 'left' && a.isAssignmentExpression({ operator: '=' }) && t.isFunctionExpression(a.node.right) && discarded(a)) {
-          fns.push(a.get('right') as NodePath);
+          fns.push(a.get('right') as unknown as NodePath);
           methods.add(name);
           continue;
         }
@@ -202,8 +202,8 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     if (seen.has(b) || seen.size > 8 || !['var', 'let', 'const'].includes(b.kind)) return null;
     seen.add(b);
     const values: NodePath[] = [];
-    if (b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id) && b.path.node.init) values.push(b.path.get('init') as NodePath);
-    for (const w of b.constantViolations) if (w.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(w.node.left)) values.push(w.get('right') as NodePath);
+    if (b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id) && b.path.node.init) values.push(b.path.get('init') as unknown as NodePath);
+    for (const w of b.constantViolations) if (w.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(w.node.left)) values.push(w.get('right') as unknown as NodePath);
     let self: { name: string; bound: boolean; call: boolean } | null = null;
     for (const v of values) {
       let name: string | null = null;
@@ -303,7 +303,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
       } else if (t.isIdentifier(callee)) {
         const b = p.scope.getBinding(callee.name);
         if (b && !isLocal(b)) calledScriptFns.add(callee.name);
-        else if (!b && callee.name === 'Function') functionCalls.push(p.get('callee') as NodePath);
+        else if (!b && callee.name === 'Function') functionCalls.push(p.get('callee') as unknown as NodePath);
         else if (!b && !PURE_GLOBAL_CALLS.has(callee.name) && !TIME_GLOBALS.has(callee.name) && !ENV_GLOBALS.has(callee.name) && !IO_GLOBALS.has(callee.name) && callee.name !== 'crypto') calledUnbound.add(callee.name);
       }
     },

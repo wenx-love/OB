@@ -114,11 +114,11 @@ function branchesOf(stmt: NodePath): NodePath[] {
   if (stmt.isIfStatement() || stmt.isSwitchStatement()) return [stmt];
   const out: NodePath[] = [];
   const topExpr = (e: NodePath) => {
-    if (e.isSequenceExpression()) for (const x of e.get('expressions') as NodePath[]) topExpr(x);
+    if (e.isSequenceExpression()) for (const x of e.get('expressions') as unknown as NodePath[]) topExpr(x);
     else if (e.isConditionalExpression() || e.isLogicalExpression()) out.push(e);
-    else if (e.isAssignmentExpression()) topExpr(e.get('right') as NodePath);
+    else if (e.isAssignmentExpression()) topExpr(e.get('right') as unknown as NodePath);
   };
-  if (stmt.isExpressionStatement()) topExpr(stmt.get('expression') as NodePath);
+  if (stmt.isExpressionStatement()) topExpr(stmt.get('expression') as unknown as NodePath);
   if (stmt.isVariableDeclaration()) for (const d of stmt.get('declarations')) { const init = d.get('init'); if (init.node) topExpr(init as NodePath); }
   return out;
 }
@@ -200,7 +200,7 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     while (q.isMemberExpression() || q.isOptionalMemberExpression()) {
       const m = q.node as t.MemberExpression;
       segs.unshift(!m.computed && t.isIdentifier(m.property) ? m.property.name : t.isStringLiteral(m.property) || t.isNumericLiteral(m.property) ? String(m.property.value) : null);
-      q = q.get('object') as NodePath;
+      q = q.get('object') as unknown as NodePath;
     }
     if (q.isThisExpression()) return { root: 'this', segs };
     if (q.isIdentifier()) { const b = q.scope.getBinding(q.node.name); return { root: b ? b.identifier : 'global:' + q.node.name, segs }; }
@@ -224,14 +224,14 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     };
     fn.traverse({
       Function(q: NodePath) { q.skip(); },
-      AssignmentExpression(q: NodePath<t.AssignmentExpression>) { target(q.get('left') as NodePath, q.node); },
-      UpdateExpression(q: NodePath<t.UpdateExpression>) { target(q.get('argument') as NodePath, q.node); },
-      UnaryExpression(q: NodePath<t.UnaryExpression>) { if (q.node.operator === 'delete') target(q.get('argument') as NodePath, q.node); },
-      VariableDeclarator(q: NodePath<t.VariableDeclarator>) { if (q.node.init) target(q.get('id') as NodePath, q.node); },
+      AssignmentExpression(q: NodePath<t.AssignmentExpression>) { target(q.get('left') as unknown as NodePath, q.node); },
+      UpdateExpression(q: NodePath<t.UpdateExpression>) { target(q.get('argument') as unknown as NodePath, q.node); },
+      UnaryExpression(q: NodePath<t.UnaryExpression>) { if (q.node.operator === 'delete') target(q.get('argument') as unknown as NodePath, q.node); },
+      VariableDeclarator(q: NodePath<t.VariableDeclarator>) { if (q.node.init) target(q.get('id') as unknown as NodePath, q.node); },
       // for…in / for…of 每一轮在进循环体之前写左边
       'ForInStatement|ForOfStatement'(q: NodePath<t.ForInStatement>) {
-        const l = q.get('left') as NodePath;
-        target(l.isVariableDeclaration() ? (l.get('declarations.0.id') as NodePath) : l, q.node.left);
+        const l = q.get('left') as unknown as NodePath;
+        target(l.isVariableDeclaration() ? (l.get('declarations.0.id') as unknown as NodePath) : l, q.node.left);
       },
     } as any);
     return (fnWrites = out);
@@ -278,7 +278,7 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     let operator: string | undefined;
     if (p.isIfStatement()) { kind = 'if'; testPath = p.get('test'); blocks.consequent = range(p.node.consequent); blocks.alternate = range(p.node.alternate); }
     else if (p.isConditionalExpression()) { kind = 'conditional'; testPath = p.get('test'); blocks.consequent = range(p.node.consequent); blocks.alternate = range(p.node.alternate); }
-    else if (p.isLogicalExpression()) { kind = 'logical'; testPath = p.get('left') as NodePath; blocks.right = range(p.node.right); operator = p.node.operator; }
+    else if (p.isLogicalExpression()) { kind = 'logical'; testPath = p.get('left') as unknown as NodePath; blocks.right = range(p.node.right); operator = p.node.operator; }
     else if (p.isSwitchStatement()) {
       kind = 'switch'; testPath = p.get('discriminant');
       blocks.cases = p.node.cases.map((c) => ({
@@ -327,7 +327,7 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     }
     if (p.listKey && typeof p.key === 'number' && Array.isArray((parent.node as any)[p.listKey])) {
       for (let i = 0; i < p.key; i++) {
-        const sib = parent.get(p.listKey + '.' + i) as NodePath;
+        const sib = parent.get(p.listKey + '.' + i) as unknown as NodePath;
         if (sib.node && sib.isStatement()) for (const b of branchesOf(sib)) add(b);
       }
     }

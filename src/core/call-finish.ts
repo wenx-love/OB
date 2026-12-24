@@ -163,7 +163,7 @@ function thrownAt(p: NodePath): FinishSpot[] {
       const h = cur.key === 'block' ? parent.node.handler : null, r = firstOf((h ? h.body : parent.node.finalizer!).body);
       // try 里只有它前面没有别的，才一定是它抛的
       if (r.length) return [{ ...spotOf(r, 'thrown'), ...(h && t.isIdentifier(h.param) ? { param: h.param.name } : {}), ...(cur.key === 'block' && parent.node.block.body[0] === p.node ? { via: true as const } : {}) }];
-      if (h) return after(parent.get('block') as NodePath, false).map((x) => ({ ...x, kind: 'thrown' as const }));
+      if (h) return after(parent.get('block') as unknown as NodePath, false).map((x) => ({ ...x, kind: 'thrown' as const }));
     }
     cur = parent;
   }
@@ -420,12 +420,12 @@ export function planFinish(ast: File, source: string, call: { start: number; end
         if (outer && (outer.isCallExpression() || outer.isOptionalCallExpression()) && outer.node.callee === up.node) {
           if (promise && key === 'then') {
             awaited = true; promise = false;
-            const [cb, bad] = outer.get('arguments') as NodePath[];
+            const [cb, bad] = outer.get('arguments') as unknown as NodePath[];
             if (!inline(cb)) return '它的结果交给了 .then 里的另一个函数';
             // 抛了异常的，到链上第一个接异常的回调里
             if (bad) { if (inline(bad)) caught.push({ cb: bad, own: true }); }
             else for (let q: NodePath = outer; q.key === 'object' && q.parentPath?.key === 'callee' && q.parentPath.parentPath?.isCallExpression();) {
-              const m = q.parentPath.node as t.MemberExpression, next: NodePath = q.parentPath.parentPath, k = keyOf(m.property, m.computed), h = (next.get('arguments') as NodePath[])[k === 'then' ? 1 : 0];
+              const m = q.parentPath.node as t.MemberExpression, next: NodePath = q.parentPath.parentPath, k = keyOf(m.property, m.computed), h = (next.get('arguments') as unknown as NodePath[])[k === 'then' ? 1 : 0];
               if ((k === 'catch' || k === 'then') && h) { if (inline(h)) caught.push({ cb: h, own: false }); break; }
               q = next;
             }
@@ -434,7 +434,7 @@ export function planFinish(ast: File, source: string, call: { start: number; end
           }
           if (promise && (key === 'catch' || key === 'finally')) {
             awaited = true;
-            const h = (outer.get('arguments') as NodePath[])[0];
+            const h = (outer.get('arguments') as unknown as NodePath[])[0];
             if (key === 'catch') { if (inline(h)) caught.push({ cb: h, own: true }); else swallowed = true; }
             cur = outer;
             continue;
@@ -482,8 +482,8 @@ export function planFinish(ast: File, source: string, call: { start: number; end
   const fnNode: t.Node = fnPath ? fnPath.node : ast.program;
   const { compiled, ...calls } = around(site, fnPath, isDecoded);
   const stmt = stmtOf(landing.at);
-  const args = site.get('arguments') as NodePath[];
-  const to = landing.kind === 'stored' ? (landing.at.get(landing.at.isAssignmentExpression() ? 'left' : 'id') as NodePath) : null;
+  const args = site.get('arguments') as unknown as NodePath[];
+  const to = landing.kind === 'stored' ? (landing.at.get(landing.at.isAssignmentExpression() ? 'left' : 'id') as unknown as NodePath) : null;
   // 存它的那一处，和参数读的那几处
   const kept = to ? [...targetsOf(to.node), ...readsOf(to)] : [], given = args.flatMap(readsOf);
   // 调用以后这一句还改了什么（c = await f(c, t)）；在它前面改的（var c = g(), u = await f(c, t)），调用时已经是那个值了

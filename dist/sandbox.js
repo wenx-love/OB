@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, f as freshScopes, b as traverseWhere, p as parseCode, c as generateCode, d as computeScriptHash, e as getScriptAst, h as findCallPathsAt, j as replacementParentProblem, k as literalTextOf, m as libExports$1, w as walk$1, n as evalStringInfo, o as reflectiveIn, q as arrayTableReads, s as someNode, u as itemMayYield, v as memberName, x as isDirectEvalCall, y as trackScopes, z as annotateEvalStrings, A as attachEvalAnnotations, B as writtenGlobals, C as readsFreeGlobal, D as detectInterpreters, E as applySemanticNames, F as fieldValueText, G as addLineNote, H as detectCryptoConstants, I as findingNote, J as interpreterNote, K as handlerNote, L as handlerKindText, M as kindCounts, N as hashCandidates, S as STANDARD_VECTORS, O as generateCodeWithLineOrigins, P as moveNotesToLineEndMapped, Q as chunkStates } from "./chunks/__vite-browser-external-CeGmfTvx.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, s as someNode, b as traverseWhere, p as parseCode, f as freshScopes, w as walk$1, c as rotationTarget, d as generateCode, e as computeScriptHash, h as getScriptAst, j as findCallPathsAt, k as replacementParentProblem, m as literalTextOf, n as libExports$1, o as evalStringInfo, q as reflectiveIn, u as arrayTableReads, v as itemMayYield, x as memberName, y as isDirectEvalCall, z as trackScopes, A as annotateEvalStrings, B as attachEvalAnnotations, C as writtenGlobals, D as readsFreeGlobal, E as detectInterpreters, F as applySemanticNames, G as fieldValueText, H as addLineNote, I as detectCryptoConstants, J as findingNote, K as interpreterNote, L as handlerNote, M as handlerKindText, N as kindCounts, O as hashCandidates, S as STANDARD_VECTORS, P as generateCodeWithLineOrigins, Q as moveNotesToLineEndMapped, R as chunkStates } from "./chunks/__vite-browser-external-DnALg1iI.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -800,19 +800,1557 @@ function hexNumericRestore(ast) {
   });
   return { count, transforms };
 }
-const DISPATCH_ASSUMPTIONS = [
-  "页面没有改写 String.prototype.split 与数组下标读取：字面量 split 得到按分隔符切开的普通数组，越界下标读到 undefined"
-];
-const range$1 = (n) => ({
-  start: n && typeof n.start === "number" ? n.start : null,
-  end: n && typeof n.end === "number" ? n.end : null
-});
+const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
+const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
+const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
+const KEY_ZH = { publicKey: "公钥", privateKey: "私钥" };
+const SUFFIX_ZH = { Pem: "（PEM 文本）", Der: "（DER 字节）", Jwk: "（JWK）", Hex: "（十六进制）" };
+const sourceFact = (what, role, suffix) => what + " 解析前的" + KEY_ZH[role] + (SUFFIX_ZH[suffix] ?? "");
+const KEY_PARTS = [["modulus", "模 n"], ["publicExponent", "公钥指数 e"], ["privateExponent", "私钥指数 d"], ["prime1", "素数 p"], ["prime2", "素数 q"], ["exponent1", "d mod (p-1)"], ["exponent2", "d mod (q-1)"], ["coefficient", "q 对 p 的逆元"]];
+const CRYPT_METH = /* @__PURE__ */ new Set(["encrypt", "decrypt", "encryptLong", "decryptLong"]);
+const OTHER_ALGO = /sm2|sm3|sm4|ecc|ecies|ecdsa|ecdh|eddsa|ed25519|x25519|secp|elgamal|paillier/i;
+const otherAlgo = (made) => !!made && OTHER_ALGO.test(made[made.length - 1] ?? "");
+function pathOf(n) {
+  if (libExports.isIdentifier(n)) return n.name;
+  if (libExports.isMemberExpression(n)) {
+    const o = pathOf(n.object);
+    const p = !n.computed && libExports.isIdentifier(n.property) ? n.property.name : libExports.isStringLiteral(n.property) ? n.property.value : null;
+    return o && p ? o + "." + p : null;
+  }
+  return null;
+}
+function rootOf(n) {
+  let x = n;
+  while (libExports.isMemberExpression(x)) x = x.object;
+  return libExports.isIdentifier(x) ? x : null;
+}
+function globalRoot(p, name) {
+  const b = p.scope.getBinding(name);
+  return !b || b.scope.path.isProgram();
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+function isFixedBinding(b) {
+  if (!b.constant || b.kind === "param" || b.scope.path.isProgram()) return false;
+  const fn = b.scope.getFunctionParent()?.path;
+  if (!fn) return false;
+  const p = fn.parentPath;
+  const iife = p?.isCallExpression() && p.node.callee === fn.node || p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node;
+  if (!iife) return false;
+  return !evalMayWrite(b.scope.block, b.identifier.name);
+}
+const evalScanCache = /* @__PURE__ */ new WeakMap();
+function evalMayWrite(block, name) {
+  let r = evalScanCache.get(block);
+  if (!r) {
+    const res = { unknown: false, written: /* @__PURE__ */ new Set() };
+    libExports.traverseFast(block, (n) => {
+      if (res.unknown) return;
+      if (libExports.isWithStatement(n)) {
+        res.unknown = true;
+        return;
+      }
+      if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
+      if (n.arguments.length !== 1 || !libExports.isStringLiteral(n.arguments[0])) {
+        res.unknown = true;
+        return;
+      }
+      let inner;
+      try {
+        inner = parseCode(n.arguments[0].value);
+      } catch {
+        res.unknown = true;
+        return;
+      }
+      traverse$3(inner, {
+        Program(q) {
+          for (const [k, ib] of Object.entries(q.scope.bindings)) if (ib.kind === "var" || ib.kind === "hoisted") res.written.add(k);
+        },
+        WithStatement() {
+          res.unknown = true;
+        },
+        CallExpression(q) {
+          if (libExports.isIdentifier(q.node.callee, { name: "eval" })) res.unknown = true;
+        },
+        "AssignmentExpression|UpdateExpression"(q) {
+          const target = q.isAssignmentExpression() ? q.node.left : q.node.argument;
+          for (const k of Object.keys(libExports.getBindingIdentifiers(target))) {
+            const ib = q.scope.getBinding(k);
+            if (!ib || ib.scope.path.isProgram()) res.written.add(k);
+          }
+        }
+      });
+    });
+    r = res;
+    evalScanCache.set(block, r);
+  }
+  return r.unknown || r.written.has(name);
+}
+function apiRoleNames(ast, toOriginal) {
+  const got = /* @__PURE__ */ new Map();
+  const record2 = (b, name, fact) => {
+    let e = got.get(b);
+    if (!e) {
+      e = { names: /* @__PURE__ */ new Set(), facts: [] };
+      got.set(b, e);
+    }
+    e.names.add(name);
+    if (!e.facts.includes(fact)) e.facts.push(fact);
+  };
+  const definition = (b) => {
+    if (b.path.isVariableDeclarator()) {
+      const init = b.path.get("init");
+      if (init.node && b.constantViolations.length === 0) return init;
+      if (!init.node && b.constantViolations.length === 1) {
+        const v = b.constantViolations[0];
+        if (v.isAssignmentExpression({ operator: "=" })) return v.get("right");
+      }
+    }
+    return null;
+  };
+  const namesOf = (p, n, depth = 0) => {
+    const props = [];
+    let x = n;
+    while (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
+      const k = !x.computed && libExports.isIdentifier(x.property) ? x.property.name : libExports.isStringLiteral(x.property) ? x.property.value : null;
+      if (k === null) return null;
+      props.unshift(k);
+      x = x.object;
+    }
+    if (libExports.isThisExpression(x)) return ["this", ...props];
+    if (!libExports.isIdentifier(x)) return props;
+    const b = depth < 2 && props.length ? p.scope.getBinding(x.name) : void 0;
+    const d = b ? definition(b) : null;
+    const alias = d && (d.isMemberExpression() || d.isOptionalMemberExpression()) ? namesOf(d, d.node, depth + 1) : null;
+    return [...alias ?? [x.name], ...props];
+  };
+  const endsWith = (ns, tail) => ns.length >= tail.length && tail.every((s, i) => ns[ns.length - tail.length + i] === s);
+  const algName = (n) => {
+    if (libExports.isStringLiteral(n)) return n.value;
+    if (!libExports.isObjectExpression(n)) return null;
+    for (const p of n.properties) if (libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key, { name: "name" }) || libExports.isStringLiteral(p.key, { value: "name" })) && libExports.isStringLiteral(p.value)) return p.value.value;
+    return null;
+  };
+  const importRole = (call) => {
+    const [f, , alg, , use] = call.node.arguments;
+    if (!libExports.isStringLiteral(f)) return null;
+    if (f.value === "spki") return { role: "publicKey", suffix: "Der" };
+    if (f.value === "pkcs8") return { role: "privateKey", suffix: "Der" };
+    if (f.value !== "jwk" || !/^(RSA|EC)/i.test(algName(alg) ?? "") || !libExports.isArrayExpression(use)) return null;
+    const us = use.elements.map((e) => libExports.isStringLiteral(e) ? e.value : "");
+    const pub = us.some((u) => ["encrypt", "verify", "wrapKey"].includes(u));
+    const pri = us.some((u) => ["decrypt", "sign", "unwrapKey", "deriveKey", "deriveBits"].includes(u));
+    return pub === pri ? null : { role: pub ? "publicKey" : "privateKey", suffix: "Jwk" };
+  };
+  const keySource = (call) => {
+    if (!call.isCallExpression()) return null;
+    const ns = namesOf(call, call.node.callee);
+    if (!ns) return null;
+    if (endsWith(ns, ["KEYUTIL", "getKey"])) {
+      const ht = call.node.arguments[2];
+      if (libExports.isStringLiteral(ht)) return /prv$/.test(ht.value) ? { role: "privateKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : /pub$/.test(ht.value) ? { role: "publicKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : null;
+      return { role: null, arg: 0, suffix: "Pem", what: "KEYUTIL.getKey" };
+    }
+    if (endsWith(ns, ["pki", "setRsaPublicKey"]) || endsWith(ns, ["pki", "rsa", "setPublicKey"])) return { role: "publicKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
+    if (endsWith(ns, ["pki", "setRsaPrivateKey"]) || endsWith(ns, ["pki", "rsa", "setPrivateKey"])) return { role: "privateKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
+    if (endsWith(ns, ["pki", "publicKeyFromPem"])) return { role: "publicKey", arg: 0, suffix: "Pem", what: "forge.pki.publicKeyFromPem" };
+    if (endsWith(ns, ["pki", "privateKeyFromPem"])) return { role: "privateKey", arg: 0, suffix: "Pem", what: "forge.pki.privateKeyFromPem" };
+    if (endsWith(ns, ["crypto", "subtle", "importKey"])) {
+      const r = importRole(call);
+      return r ? { role: r.role, arg: 1, suffix: r.suffix, what: "crypto.subtle.importKey" } : null;
+    }
+    return null;
+  };
+  const pemRole = (p, depth = 0) => {
+    if (!p?.node || depth > 6) return null;
+    const pieces = [];
+    const lit = (n) => {
+      if (libExports.isStringLiteral(n)) {
+        pieces.push(n.value);
+        return true;
+      }
+      if (libExports.isTemplateLiteral(n)) {
+        for (const q of n.quasis) pieces.push(q.value.cooked ?? q.value.raw);
+        return true;
+      }
+      if (libExports.isBinaryExpression(n, { operator: "+" })) {
+        const a = lit(n.left), b = lit(n.right);
+        return a || b;
+      }
+      return false;
+    };
+    if (lit(p.node)) {
+      const m = /-----BEGIN ([A-Z0-9 ]+)-----/.exec(pieces.join(String.fromCharCode(0)));
+      if (!m) return null;
+      return /(^| )PUBLIC KEY$/.test(m[1]) ? "publicKey" : /(^| )PRIVATE KEY$/.test(m[1]) ? "privateKey" : /CERTIFICATE$/.test(m[1]) ? "certificate" : "other";
+    }
+    if (p.isIdentifier()) {
+      const b = p.scope.getBinding(p.node.name);
+      const d = b ? definition(b) : null;
+      return d ? pemRole(d, depth + 1) : null;
+    }
+    if (p.isAwaitExpression()) return pemRole(p.get("argument"), depth + 1);
+    if (p.isCallExpression()) {
+      const ks = keySource(p);
+      return ks && ks.arg >= 0 ? pemRole(p.get("arguments." + ks.arg), depth + 1) : null;
+    }
+    return null;
+  };
+  const parsedKey = (p, depth = 0) => {
+    if (!p?.node || depth > 6) return false;
+    if (p.isIdentifier()) {
+      const b = p.scope.getBinding(p.node.name);
+      const d = b ? definition(b) : null;
+      return !!d && parsedKey(d, depth + 1);
+    }
+    if (p.isAwaitExpression()) return parsedKey(p.get("argument"), depth + 1);
+    return p.isCallExpression() && !!keySource(p);
+  };
+  const keyOk = (p, role, obj = false) => {
+    const r = pemRole(p);
+    return r === null || r === role || obj && role === "publicKey" && r === "certificate";
+  };
+  const give = (path, role, fact, depth = 0, seen = /* @__PURE__ */ new Set()) => {
+    if (depth > 8 || !path.node) return;
+    const keyRole = /^publicKey/.test(role) ? "publicKey" : /^privateKey/.test(role) ? "privateKey" : null;
+    if (keyRole && role !== keyRole && !path.isCallExpression() && !path.isAwaitExpression()) {
+      const r = pemRole(path);
+      if (r === "certificate" && keyRole === "publicKey" && role.endsWith("Pem")) {
+        give(path, "certificatePem", fact.replace("公钥（PEM 文本）", "证书（PEM 文本，里面带着公钥）"), depth + 1, seen);
+        return;
+      }
+      if (r !== null && r !== keyRole) return;
+    } else if (keyRole && !keyOk(path, keyRole, parsedKey(path))) return;
+    if (path.isIdentifier()) {
+      const b = path.scope.getBinding(path.node.name);
+      if (!b || seen.has(b)) return;
+      seen.add(b);
+      const def = definition(b);
+      if (def && def.isCallExpression() && pathOf(def.node.callee) === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
+        record2(b, "cipherParams", fact + "（由 CryptoJS.lib.CipherParams.create 包装的密文）");
+        give(def, role, fact, depth + 1, seen);
+        return;
+      }
+      let extra = "";
+      if (/^(key|iv)/.test(role) && b.constant && b.kind !== "param" && !b.scope.path.isProgram()) {
+        const useFn = path.getFunctionParent();
+        const local = !!useFn && b.scope.getFunctionParent() === useFn.scope;
+        if (!local && isFixedBinding(b)) extra = "；外层变量，从未重新赋值，固定不变";
+        else if (def && def.isCallExpression()) {
+          const a0 = def.node.arguments[0];
+          const src = libExports.isIdentifier(a0) ? def.scope.getBinding(a0.name) : void 0;
+          if (src && isFixedBinding(src) && src.scope.getFunctionParent() !== useFn.scope) extra = "；由固定不变的 " + a0.name + "（外层变量）转换而来，每次调用都一样";
+        }
+      }
+      record2(b, role, fact + extra);
+      if (def) give(def, role, fact, depth + 1, seen);
+      return;
+    }
+    if (path.isAwaitExpression()) {
+      give(path.get("argument"), role, fact, depth + 1, seen);
+      return;
+    }
+    if (path.isCallExpression() && (role === "publicKey" || role === "privateKey")) {
+      const ks = keySource(path);
+      if (!ks || ks.arg < 0 || ks.role !== null && ks.role !== role) return;
+      const a = path.get("arguments." + ks.arg);
+      if (!a?.node) return;
+      const ab = a.isIdentifier() ? a.scope.getBinding(a.node.name) : void 0;
+      if (ks.suffix === "Pem" && (a.isObjectExpression() || ab && definition(ab)?.isObjectExpression())) return;
+      give(a, role + ks.suffix, sourceFact(ks.what, role, ks.suffix), depth + 1, seen);
+      return;
+    }
+    if (path.isCallExpression()) {
+      const cp = pathOf(path.node.callee);
+      const root = rootOf(path.node.callee);
+      if (!cp || !root || root.name !== "CryptoJS" || !globalRoot(path, "CryptoJS")) return;
+      const arg0 = path.get("arguments.0");
+      let m = /^CryptoJS\.enc\.(\w+)\.parse$/.exec(cp);
+      if (m && ENC_SUFFIX[m[1]]) {
+        give(arg0, role + (ENC_SUFFIX[m[1]] === "Text" && /text$/i.test(role) ? "Str" : ENC_SUFFIX[m[1]]), fact + " 经 " + cp + " 转换前的" + (ENC_SUFFIX[m[1]] === "Text" ? "文本" : " " + m[1] + " 串"), depth + 1, seen);
+        return;
+      }
+      m = /^CryptoJS\.enc\.(\w+)\.stringify$/.exec(cp);
+      if (m && ENC_SUFFIX[m[1]]) {
+        const suf = ENC_SUFFIX[m[1]];
+        give(arg0, role.endsWith(suf) ? role.slice(0, -suf.length) : role, fact, depth + 1, seen);
+        return;
+      }
+      if (cp === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
+        const obj = arg0;
+        if (obj && obj.isObjectExpression()) {
+          for (const prop of obj.get("properties")) {
+            if (!prop.isObjectProperty()) continue;
+            const k = libExports.isIdentifier(prop.node.key) ? prop.node.key.name : libExports.isStringLiteral(prop.node.key) ? prop.node.key.value : "";
+            if (k === "ciphertext" || k === "iv" || k === "key" || k === "salt") give(prop.get("value"), k, fact.replace(/ 的[^的]*$/, "") + " 的" + (k === "ciphertext" ? "密文" : " " + k) + "（CipherParams 里的 " + k + "）", depth + 1, seen);
+          }
+        }
+      }
+    }
+  };
+  const resultTarget = (call) => {
+    let c = call;
+    const par = c.parentPath;
+    if (par?.isMemberExpression() && par.node.object === c.node && libExports.isIdentifier(par.node.property, { name: "toString" }) && par.parentPath?.isCallExpression()) c = par.parentPath;
+    const p = c.parentPath;
+    if (p?.isVariableDeclarator() && p.node.init === c.node && libExports.isIdentifier(p.node.id)) return p.get("id");
+    if (p?.isAssignmentExpression({ operator: "=" }) && p.node.right === c.node && libExports.isIdentifier(p.node.left)) return p.get("left");
+    return null;
+  };
+  const giveResult = (call, name, fact) => {
+    const tgt = resultTarget(call);
+    if (!tgt) return;
+    const b = tgt.scope.getBinding(tgt.node.name);
+    if (b) record2(b, name, fact);
+  };
+  const nameFunction = (call, fname, fact) => {
+    const fn = call.getFunctionParent();
+    if (!fn) return;
+    const body = fn.node.body;
+    if (!libExports.isBlockStatement(body)) return;
+    const ret = body.body[body.body.length - 1];
+    if (!libExports.isReturnStatement(ret) || !ret.argument) return;
+    let r = ret.argument;
+    if (libExports.isCallExpression(r) && libExports.isMemberExpression(r.callee) && libExports.isIdentifier(r.callee.property, { name: "toString" })) r = r.callee.object;
+    const tgt = resultTarget(call);
+    const returnsIt = r === call.node || tgt && libExports.isIdentifier(r) && libExports.isIdentifier(tgt.node) && r.name === tgt.node.name;
+    if (!returnsIt) return;
+    let b;
+    const p = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
+    else if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) b = p.scope.getBinding(p.node.id.name);
+    else if (p?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left)) {
+      const bb = p.scope.getBinding(p.node.left.name);
+      if (bb && definition(bb)?.node === fn.node) b = bb;
+    }
+    if (b) record2(b, fname, fact);
+  };
+  const jsencrypt = someNode(ast, (n) => n.type === "Identifier" && n.name === "JSEncrypt");
+  traverseWhere(ast, (n) => n.type === "CallExpression" && libExports.isMemberExpression(n.callee) && (jsencrypt || rootOf(n.callee)?.name === "CryptoJS"), {
+    CallExpression(q) {
+      const cp = pathOf(q.node.callee);
+      if (!cp) return;
+      const root = rootOf(q.node.callee);
+      if (!root) return;
+      const args = q.get("arguments");
+      if (root.name === "CryptoJS" && globalRoot(q, "CryptoJS")) {
+        let m = /^CryptoJS\.(\w+)\.(encrypt|decrypt)$/.exec(cp);
+        if (m && CIPHERS.has(m[1])) {
+          const op = m[2];
+          if (args[0]) give(args[0], op === "encrypt" ? "plaintext" : "ciphertext", cp + " 的" + (op === "encrypt" ? "明文" : "密文") + "（第 1 个参数）");
+          if (args[1]) give(args[1], "key", cp + " 的 key（第 2 个参数）");
+          const cfg = args[2];
+          if (cfg && cfg.isObjectExpression()) {
+            for (const prop of cfg.get("properties")) {
+              if (prop.isObjectProperty() && (libExports.isIdentifier(prop.node.key, { name: "iv" }) || libExports.isStringLiteral(prop.node.key, { value: "iv" }))) give(prop.get("value"), "iv", cp + " 的 iv（配置 iv）");
+            }
+          }
+          giveResult(q, op === "encrypt" ? "encrypted" : "decrypted", cp + " 的结果（" + (op === "encrypt" ? "密文" : "解密后的明文") + "）");
+          nameFunction(q, m[1].toLowerCase() + cap(op), "函数体里调用 " + cp + " 并返回它的结果");
+          return;
+        }
+        m = /^CryptoJS\.(Hmac)?(\w+)$/.exec(cp);
+        if (m && HASHES.has(m[2])) {
+          if (args[0]) give(args[0], "message", cp + " 的输入（第 1 个参数）");
+          if (m[1] && args[1]) give(args[1], "hmacKey", cp + " 的密钥（第 2 个参数）");
+          giveResult(q, m[1] ? "hmac" : m[2].toLowerCase() + "Hash", cp + " 的结果");
+          return;
+        }
+        if (cp === "CryptoJS.PBKDF2") {
+          if (args[0]) give(args[0], "password", cp + " 的口令（第 1 个参数）");
+          if (args[1]) give(args[1], "salt", cp + " 的盐（第 2 个参数）");
+          giveResult(q, "derivedKey", cp + " 的结果（派生出的密钥）");
+        }
+        return;
+      }
+      const callee = q.node.callee;
+      if (libExports.isMemberExpression(callee) && libExports.isIdentifier(callee.object) && !callee.computed && libExports.isIdentifier(callee.property)) {
+        const ib = q.scope.getBinding(callee.object.name);
+        const def = ib ? definition(ib) : null;
+        if (!def || !def.isNewExpression() || !libExports.isIdentifier(def.node.callee, { name: "JSEncrypt" }) || !globalRoot(def, "JSEncrypt")) return;
+        const meth = callee.property.name;
+        if (ib) record2(ib, "rsa", "new JSEncrypt() 的实例");
+        if (meth === "setPublicKey" && args[0]) give(args[0], "publicKey", "JSEncrypt.setPublicKey 的公钥");
+        if (meth === "setPrivateKey" && args[0]) give(args[0], "privateKey", "JSEncrypt.setPrivateKey 的私钥");
+        if (meth === "encrypt") {
+          if (args[0]) give(args[0], "plaintext", "JSEncrypt.encrypt 的明文");
+          giveResult(q, "encrypted", "JSEncrypt.encrypt 的结果（RSA 密文）");
+        }
+        if (meth === "decrypt") {
+          if (args[0]) give(args[0], "ciphertext", "JSEncrypt.decrypt 的密文");
+          giveResult(q, "decrypted", "JSEncrypt.decrypt 的结果");
+        }
+      }
+    }
+  });
+  rsaRoles();
+  function rsaRoles() {
+    const giveTo = (call, name, fact) => {
+      let tgt = resultTarget(call);
+      const p = call.parentPath;
+      if (!tgt && p?.isAwaitExpression()) {
+        const pp = p.parentPath;
+        if (pp?.isVariableDeclarator() && pp.node.init === p.node && libExports.isIdentifier(pp.node.id)) tgt = pp.get("id");
+        else if (pp?.isAssignmentExpression({ operator: "=" }) && pp.node.right === p.node && libExports.isIdentifier(pp.node.left)) tgt = pp.get("left");
+      } else if (!tgt && p?.isMemberExpression() && p.node.object === call.node && libExports.isIdentifier(p.node.property, { name: "then" }) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) {
+        const f = p.parentPath.get("arguments.0");
+        const ps = f?.isFunction() ? f.get("params") : [];
+        if (ps[0]?.isIdentifier()) tgt = ps[0];
+      }
+      if (!tgt) return;
+      const b = tgt.scope.getBinding(tgt.node.name);
+      if (b) record2(b, name, fact);
+    };
+    const parts = (args, n, what) => args.slice(0, n).forEach((a, i) => give(a, KEY_PARTS[i][0], what + " 的第 " + (i + 1) + " 个参数（" + KEY_PARTS[i][1] + "）"));
+    const crypt = (u, what) => {
+      const enc = u.meth.startsWith("encrypt");
+      if (u.args[0]) give(u.args[0], enc ? "plaintext" : "ciphertext", what + "." + u.meth + " 的" + (enc ? "明文" : "密文"));
+      giveTo(u.q, enc ? "encrypted" : "decrypted", what + "." + u.meth + " 的结果");
+    };
+    const ids = /* @__PURE__ */ new Map();
+    const idOf = (b) => {
+      let id2 = ids.get(b);
+      if (id2 === void 0) {
+        id2 = ids.size;
+        ids.set(b, id2);
+      }
+      return id2;
+    };
+    const ctorKey = (p, n) => {
+      if (libExports.isIdentifier(n)) {
+        const b = p.scope.getBinding(n.name);
+        return b ? "c" + idOf(b) : "cg:" + n.name;
+      }
+      const ns = namesOf(p, n);
+      return ns ? "cn:" + ns.join(".") : null;
+    };
+    const protoOf = (n) => libExports.isMemberExpression(n) && !n.computed && libExports.isIdentifier(n.property, { name: "prototype" }) ? n.object : null;
+    const owners = /* @__PURE__ */ new Map();
+    const thisOwner = (p) => {
+      let fn = p.getFunctionParent();
+      while (fn?.isArrowFunctionExpression()) fn = fn.getFunctionParent();
+      let o = fn?.node ?? p.scope.getProgramParent().block;
+      const fp = fn?.parentPath;
+      const obj = fn?.isObjectMethod() ? fp : fn && fp?.isObjectProperty() && fp.parentPath?.isObjectExpression() ? fp.parentPath : null;
+      if (fn?.isClassMethod() || fn?.isClassPrivateMethod()) o = fp.parentPath.node;
+      else if (obj) {
+        o = obj.node;
+        const as = obj.parentPath;
+        const x = as?.isAssignmentExpression({ operator: "=" }) && as.node.right === obj.node ? protoOf(as.node.left) : null;
+        if (x) o = ctorKey(as, x) ?? o;
+      } else if (fp?.isAssignmentExpression({ operator: "=" }) && fp.node.right === fn.node && libExports.isMemberExpression(fp.node.left)) {
+        const x = protoOf(fp.node.left.object);
+        if (x) o = ctorKey(fp, x) ?? o;
+      } else if (fn?.isFunctionDeclaration() && fn.node.id) o = ctorKey(fp, fn.node.id) ?? o;
+      else if (fn?.isFunctionExpression() && fp?.isVariableDeclarator() && libExports.isIdentifier(fp.node.id)) o = ctorKey(fp, fp.node.id) ?? o;
+      let id2 = owners.get(o);
+      if (id2 === void 0) {
+        id2 = owners.size;
+        owners.set(o, id2);
+      }
+      return id2;
+    };
+    const recvKey = (r) => {
+      const ns = namesOf(r, r.node);
+      if (!ns) return null;
+      let x = r.node;
+      while (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) x = x.object;
+      if (libExports.isThisExpression(x)) return "this" + thisOwner(r) + "." + ns.slice(1).join(".");
+      if (!libExports.isIdentifier(x)) return null;
+      const b = r.scope.getBinding(x.name);
+      if (!b) return "g:" + x.name + (ns.length > 1 ? "." + ns.slice(1).join(".") : "");
+      const id2 = idOf(b);
+      let rest = "";
+      for (let y = r.node; libExports.isMemberExpression(y) || libExports.isOptionalMemberExpression(y); y = y.object) rest = "." + (libExports.isIdentifier(y.property) && !y.computed ? y.property.name : y.property.value) + rest;
+      return "b" + id2 + rest;
+    };
+    const GROUP = /* @__PURE__ */ new Set([...CRYPT_METH, "setPublicKey", "setPrivateKey", "setPublic", "setPrivate", "setPrivateEx", "init", "sign", "verify", "signString", "verifyString"]);
+    const SINGLE = /* @__PURE__ */ new Set(["getKeyPair", "encryptedString", "decryptedString", "getKey", "publicKeyFromPem", "privateKeyFromPem", "setRsaPublicKey", "setRsaPrivateKey", "setPublicKey", "setPrivateKey", "importKey", "encrypt", "decrypt", "sign", "verify"]);
+    const lastProp = (n) => {
+      const c = n.callee;
+      if (!c || c.type !== "MemberExpression" && c.type !== "OptionalMemberExpression") return null;
+      return !c.computed && c.property.type === "Identifier" ? c.property.name : c.property.type === "StringLiteral" ? c.property.value : null;
+    };
+    const groups = /* @__PURE__ */ new Map();
+    const singles = [];
+    const RSAJS_FN = /* @__PURE__ */ new Set(["encryptedString", "decryptedString"]);
+    const rsaJs = [];
+    const bareName = (n) => n.callee?.type === "Identifier" ? n.callee.name : null;
+    traverseWhere(ast, (n) => n.type === "CallExpression" && (GROUP.has(lastProp(n) ?? "") || SINGLE.has(lastProp(n) ?? "") || RSAJS_FN.has(bareName(n) ?? "")) || n.type === "NewExpression" && (bareName(n) === "RSAKeyPair" || lastProp(n) === "RSAKeyPair"), {
+      NewExpression(q) {
+        if (bareName(q.node) === "RSAKeyPair" || lastProp(q.node) === "RSAKeyPair") rsaJs.push({ q, kind: "pair", args: q.get("arguments"), what: "new RSAKeyPair" });
+      },
+      CallExpression(q) {
+        const bare2 = bareName(q.node);
+        if (bare2 && RSAJS_FN.has(bare2)) {
+          const b = q.scope.getBinding(bare2);
+          if (!b || b.scope.path.isProgram() || b.path.isFunctionDeclaration() && b.path.node.params.length === 2) rsaJs.push({ q, kind: bare2, args: q.get("arguments"), what: bare2 });
+          return;
+        }
+        const meth = lastProp(q.node);
+        if (!meth) return;
+        const args = q.get("arguments");
+        if (GROUP.has(meth)) {
+          const recv = q.get("callee.object");
+          const k = recvKey(recv);
+          if (k) {
+            let g = groups.get(k);
+            if (!g) {
+              g = { recv, uses: [] };
+              groups.set(k, g);
+            }
+            g.uses.push({ q, meth, args });
+          }
+        }
+        if (SINGLE.has(meth)) {
+          const ns = namesOf(q, q.node.callee);
+          if (ns && ns.length >= 2) singles.push({ q, meth, args, ns });
+        }
+      }
+    });
+    for (const s of singles) {
+      const { q, args, ns } = s;
+      const is = (...tail) => endsWith(ns, tail);
+      const m = s.meth;
+      if (is("RSAUtils", "getKeyPair")) rsaJs.push({ q, kind: "pair", args, what: "RSAUtils.getKeyPair" });
+      else if (is("RSAUtils", "encryptedString") || is("RSAUtils", "decryptedString")) rsaJs.push({ q, kind: m, args, what: "RSAUtils." + m });
+      else if (is("crypto", "Cipher", "encrypt") || is("crypto", "Cipher", "decrypt")) {
+        const enc = m === "encrypt";
+        const w = "KJUR.crypto.Cipher." + m;
+        if (args[0]) give(args[0], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 1 个参数）");
+        if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
+        giveTo(q, enc ? "encrypted" : "decrypted", w + " 的结果");
+      } else if (is("pki", "publicKeyFromPem") || is("pki", "privateKeyFromPem")) {
+        const role = m === "publicKeyFromPem" ? "publicKey" : "privateKey";
+        if (!keyOk(args[0], role)) continue;
+        giveTo(q, role, "forge.pki." + m + " 解析出的" + KEY_ZH[role]);
+        if (args[0]) give(args[0], role + "Pem", sourceFact("forge.pki." + m, role, "Pem"));
+      } else if (is("pki", "setRsaPublicKey") || is("pki", "rsa", "setPublicKey")) {
+        giveTo(q, "publicKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的公钥");
+        parts(args, 2, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
+      } else if (is("pki", "setRsaPrivateKey") || is("pki", "rsa", "setPrivateKey")) {
+        giveTo(q, "privateKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的私钥");
+        parts(args, 8, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
+      } else if (is("crypto", "subtle", "importKey")) {
+        const r = importRole(q);
+        if (!r) continue;
+        const fmt = q.node.arguments[0].value;
+        giveTo(q, r.role, "crypto.subtle.importKey 导入的" + KEY_ZH[r.role] + "（格式 " + fmt + "）");
+        if (args[1]) give(args[1], r.role + r.suffix, sourceFact("crypto.subtle.importKey", r.role, r.suffix));
+      } else if (is("crypto", "subtle", m)) {
+        const alg = algName(q.node.arguments[0]) ?? "";
+        const w = "crypto.subtle." + m + "（" + alg + "）";
+        if ((m === "encrypt" || m === "decrypt") && /^RSA-OAEP$/i.test(alg)) {
+          const enc = m === "encrypt";
+          if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
+          if (args[2]) give(args[2], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 3 个参数）");
+          giveTo(q, enc ? "encrypted" : "decrypted", w + " 的结果");
+        } else if ((m === "sign" || m === "verify") && /^(RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i.test(alg)) {
+          if (m === "sign") {
+            if (args[1]) give(args[1], "privateKey", w + " 的私钥（第 2 个参数）");
+            if (args[2]) give(args[2], "message", w + " 签名的数据（第 3 个参数）");
+            giveTo(q, "signature", w + " 的结果（签名）");
+          } else {
+            if (args[1]) give(args[1], "publicKey", w + " 的公钥（第 2 个参数）");
+            if (args[2]) give(args[2], "signature", w + " 的签名（第 3 个参数）");
+            if (args[3]) give(args[3], "message", w + " 验签的数据（第 4 个参数）");
+          }
+        }
+      }
+    }
+    for (const x of rsaJs) {
+      const { q, args, what } = x;
+      if (x.kind === "pair") {
+        const pubOnly = libExports.isStringLiteral(args[1]?.node, { value: "" });
+        if (args[0]) give(args[0], "publicExponent", what + " 的第 1 个参数（加密指数 e）");
+        if (args[1] && !pubOnly) give(args[1], "privateExponent", what + " 的第 2 个参数（解密指数 d）");
+        if (args[2]) give(args[2], "modulus", what + " 的第 3 个参数（模 n）");
+        if (pubOnly) giveTo(q, "publicKey", what + " 建出的公钥（解密指数是空的）");
+      } else {
+        const enc = x.kind === "encryptedString";
+        if (args[0]) give(args[0], enc ? "publicKey" : "privateKey", what + " 的第 1 个参数（" + (enc ? "公钥" : "私钥") + "）");
+        if (args[1]) give(args[1], enc ? "plaintext" : "ciphertext", what + " 的第 2 个参数（" + (enc ? "明文" : "密文") + "）");
+        giveTo(q, enc ? "encrypted" : "decrypted", what + " 的结果");
+      }
+    }
+    for (const { recv, uses } of groups.values()) {
+      const ms = new Set(uses.map((u) => u.meth));
+      const rb = recv.isIdentifier() ? recv.scope.getBinding(recv.node.name) : void 0;
+      let def = rb ? definition(rb) : null;
+      if (def?.isAwaitExpression()) def = def.get("argument");
+      const made = def?.isNewExpression() ? namesOf(def, def.node.callee) ?? [] : null;
+      if (made && made.length === 1 && made[0] === "JSEncrypt" && globalRoot(def, "JSEncrypt")) continue;
+      if ((ms.has("setPublicKey") || ms.has("setPrivateKey")) && [...CRYPT_METH].some((x) => ms.has(x))) {
+        const why = "（同一个实例上设了密钥又加解密，JSEncrypt 的用法）";
+        for (const u of uses) {
+          if ((u.meth === "setPublicKey" || u.meth === "setPrivateKey") && u.args[0]) give(u.args[0], u.meth === "setPublicKey" ? "publicKey" : "privateKey", u.meth + " 的" + (u.meth === "setPublicKey" ? "公钥" : "私钥") + why);
+          if (CRYPT_METH.has(u.meth)) crypt(u, "JSEncrypt");
+        }
+        if (rb && made && !otherAlgo(made)) record2(rb, "rsa", "new 出来的实例" + why);
+        continue;
+      }
+      if (made && made[made.length - 1] === "RSAKey" || made && !otherAlgo(made) && uses.some((u) => u.meth === "setPublic" && u.args.length === 2) && ms.has("encrypt")) {
+        for (const u of uses) {
+          if (u.meth === "setPublic") parts(u.args, 2, "RSAKey.setPublic");
+          if (u.meth === "setPrivate") parts(u.args, 3, "RSAKey.setPrivate");
+          if (u.meth === "setPrivateEx") parts(u.args, 8, "RSAKey.setPrivateEx");
+          if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, "RSAKey");
+        }
+        if (rb && made) record2(rb, "rsa", made[made.length - 1] === "RSAKey" ? "new RSAKey() 的实例" : "new 出来的实例（同一个实例上 setPublic(n, e) 又 encrypt，RSAKey 的用法）");
+        continue;
+      }
+      const ks = def ? keySource(def) : null;
+      if (ks) {
+        const pub = uses.some((u) => ["encrypt", "verify", "verifyString"].includes(u.meth));
+        const pri = uses.some((u) => ["decrypt", "sign", "signString"].includes(u.meth));
+        if (pub === pri) continue;
+        const role = pub ? "publicKey" : "privateKey";
+        if (ks.role !== null && ks.role !== role || !keyOk(recv, role, true)) continue;
+        if (ks.role === null) give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（之后用它" + (pub ? "加密或验签" : "解密或签名") + "）");
+        else if (ks.suffix === "Hex") give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（第 3 个参数写明了）");
+        for (const u of uses) if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, KEY_ZH[role] + "对象");
+        continue;
+      }
+      if (made && endsWith(made, ["crypto", "Signature"]) && ms.has("init") && ms.has("sign") !== ms.has("verify")) {
+        const role = ms.has("sign") ? "privateKey" : "publicKey";
+        for (const u of uses) if (u.meth === "init" && u.args[0]) give(u.args[0], role, "KJUR.crypto.Signature 的 init 传入的" + KEY_ZH[role] + "（之后" + (role === "privateKey" ? "签名" : "验签") + "）");
+      }
+    }
+  }
+  const out = [];
+  for (const [b, e] of got) {
+    if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
+    const o = toOriginal(b.identifier.start);
+    if (!o.exact) continue;
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart);
+}
+const sub = (p, k) => p.get(k);
+const subs = (p, k) => p.get(k);
+const strip = (p) => {
+  let x = p;
+  while (libExports.isParenthesizedExpression(x.node)) x = sub(x, "expression");
+  return x;
+};
+const ancestors = (p) => {
+  const out = [];
+  for (let x = p; x; x = x.parentPath) out.push(x);
+  return out.reverse();
+};
+function treeOrder(a, b) {
+  const x = ancestors(a), y = ancestors(b);
+  let i = 0;
+  while (i < x.length && i < y.length && x[i].node === y[i].node) i++;
+  if (i === x.length || i === y.length || i === 0) return 0;
+  const p = x[i], q = y[i], keys = libExports.VISITOR_KEYS[x[i - 1].node.type] ?? [];
+  const slot = (z) => keys.indexOf(z.listKey ?? z.key);
+  const d = slot(p) - slot(q) || Number(p.key) - Number(q.key);
+  return d < 0 ? -1 : d > 0 ? 1 : 0;
+}
+function alwaysRuns(p, fn) {
+  const body = fn.node.body;
+  if (!libExports.isBlockStatement(body)) return false;
+  for (let q = p; q?.parentPath; q = q.parentPath) {
+    const parent = q.parent, key = q.listKey ?? q.key;
+    if (parent === body) return true;
+    const ok = libExports.isSequenceExpression(parent) || libExports.isExpressionStatement(parent) || libExports.isVariableDeclaration(parent) || libExports.isParenthesizedExpression(parent) || libExports.isUnaryExpression(parent) || libExports.isBinaryExpression(parent) || libExports.isArrayExpression(parent) || libExports.isObjectExpression(parent) || libExports.isObjectProperty(parent) || libExports.isCallExpression(parent) || libExports.isNewExpression(parent) || libExports.isMemberExpression(parent) || libExports.isTemplateLiteral(parent) || libExports.isReturnStatement(parent) || libExports.isThrowStatement(parent) || libExports.isVariableDeclarator(parent) && key === "init" || libExports.isAssignmentExpression(parent) && !/^(?:&&|\|\||\?\?)=$/.test(parent.operator) || (libExports.isIfStatement(parent) || libExports.isConditionalExpression(parent)) && key === "test" || libExports.isLogicalExpression(parent) && key === "left" || libExports.isForStatement(parent) && key === "init";
+    if (!ok) return false;
+  }
+  return false;
+}
+function singleWrite(b) {
+  const d = b?.path.node;
+  if (!b || !["var", "let", "const"].includes(b.kind) || libExports.isProgram(b.scope.block) || !libExports.isVariableDeclarator(d) || !libExports.isIdentifier(d.id)) return null;
+  const decl = b.path.parentPath;
+  if (!decl || !libExports.isVariableDeclaration(decl.node) || libExports.isForXStatement(decl.parent) && decl.key === "left") return null;
+  let at2, value;
+  if (d.init) {
+    if (b.constantViolations.length) return null;
+    at2 = b.path;
+    value = sub(b.path, "init");
+  } else {
+    const w = b.constantViolations[0];
+    if (b.constantViolations.length !== 1 || !libExports.isAssignmentExpression(w.node, { operator: "=" }) || !libExports.isIdentifier(w.node.left, { name: b.identifier.name })) return null;
+    at2 = w;
+    value = sub(w, "right");
+  }
+  const fn = at2.getFunctionParent();
+  if (!fn || fn.node !== b.scope.getFunctionParent()?.path.node || !alwaysRuns(at2, fn) || evalMayWrite(b.scope.block, b.identifier.name)) return null;
+  return { at: at2, value, fn };
+}
+class RunOrder {
+  /** 函数 → 直接写在它里面的函数声明 → 提到这个声明的地方 */
+  hoisted = /* @__PURE__ */ new Map();
+  early = /* @__PURE__ */ new Map();
+  hoistedOf(fn) {
+    const had = this.hoisted.get(fn.node);
+    if (had) return had;
+    const found = /* @__PURE__ */ new Map();
+    fn.traverse({
+      Function(p) {
+        if (libExports.isFunctionDeclaration(p.node)) {
+          const name = p.node.id?.name, b = name ? p.parentPath.scope.getBinding(name) : void 0;
+          found.set(p.node, b ? b.referencePaths : []);
+        }
+        p.skip();
+      }
+    });
+    this.hoisted.set(fn.node, found);
+    return found;
+  }
+  /** 在 w 这次赋值完成之前就可能被调用的函数声明 */
+  earlyOf(w) {
+    const had = this.early.get(w.at.node);
+    if (had) return had;
+    const out = /* @__PURE__ */ new Set(), all = this.hoistedOf(w.fn);
+    let grown = true;
+    while (grown) {
+      grown = false;
+      for (const [node, refs] of all) {
+        if (out.has(node)) continue;
+        const reachable = refs.some((r) => {
+          const top = topFunction(r, w.fn);
+          if (top && all.has(top.node)) return top.node !== node && out.has(top.node);
+          return treeOrder(w.at, r) !== -1;
+        });
+        if (reachable) {
+          out.add(node);
+          grown = true;
+        }
+      }
+    }
+    this.early.set(w.at.node, out);
+    return out;
+  }
+  /** read 一定在 w 这次赋值之后执行 */
+  after(w, read) {
+    const top = topFunction(read, w.fn);
+    if (top === void 0) return false;
+    if (!top) return treeOrder(w.at, read) === -1;
+    return libExports.isFunctionDeclaration(top.node) ? !this.earlyOf(w).has(top.node) : treeOrder(w.at, top) === -1;
+  }
+}
+function topFunction(p, fn) {
+  let top = null;
+  for (let x = p; x; x = x.parentPath) {
+    if (x.node === fn.node) return top;
+    if (libExports.isFunction(x.node)) top = x;
+  }
+  return void 0;
+}
+function iifeArgument(b) {
+  if (!b || b.kind !== "param" || b.constantViolations.length) return null;
+  const fn = b.scope.path, n = fn.node, name = b.identifier.name;
+  if (!(libExports.isFunctionExpression(n) || libExports.isArrowFunctionExpression(n)) || n.generator || n.async || n.params.some((p) => !libExports.isIdentifier(p))) return null;
+  const index = n.params.findIndex((p) => libExports.isIdentifier(p, { name }));
+  if (index < 0 || n.params.filter((p) => libExports.isIdentifier(p, { name })).length !== 1 || calledByName(fn)) return null;
+  let callee = fn, shift = 0;
+  while (callee.parentPath && libExports.isParenthesizedExpression(callee.parent)) callee = callee.parentPath;
+  const m = callee.parent;
+  if (libExports.isMemberExpression(m) && m.object === callee.node && !m.computed && libExports.isIdentifier(m.property, { name: "call" })) {
+    callee = callee.parentPath;
+    shift = 1;
+  }
+  if (!callee.parentPath || !libExports.isCallExpression(callee.parent) || callee.parent.callee !== callee.node) return null;
+  const args = subs(callee.parentPath, "arguments"), at2 = index + shift;
+  if (!args[at2] || args.slice(0, at2 + 1).some((x) => !libExports.isExpression(x.node)) || evalMayWrite(n, name) || usesArguments(fn)) return null;
+  return args[at2];
+}
+function calledByName(fn) {
+  const id2 = libExports.isFunctionExpression(fn.node) ? fn.node.id : null;
+  return !!id2 && !!fn.scope.getBinding(id2.name)?.referenced;
+}
+function usesArguments(fn) {
+  let found = false;
+  fn.traverse({
+    Function(p) {
+      if (!libExports.isArrowFunctionExpression(p.node)) p.skip();
+    },
+    Identifier(p) {
+      if (p.node.name === "arguments" && p.isReferencedIdentifier()) {
+        found = true;
+        p.stop();
+      }
+    }
+  });
+  return found;
+}
 let Reject$1 = class Reject extends Error {
   constructor(code, message) {
     super(message);
     this.code = code;
   }
 };
+const range$1 = (n) => ({
+  start: n && typeof n.start === "number" ? n.start : null,
+  end: n && typeof n.end === "number" ? n.end : null
+});
+const compact$2 = (n) => generate(n, { compact: true }).code.slice(0, 200);
+function stripLoc(n) {
+  libExports.traverseFast(n, (x) => {
+    x.start = void 0;
+    x.end = void 0;
+    x.loc = null;
+    delete x.extra?.parenthesized;
+  });
+  return n;
+}
+const isLiteralValue = (v) => libExports.isStringLiteral(v) || libExports.isNumericLiteral(v) || libExports.isBooleanLiteral(v) || libExports.isNullLiteral(v) || libExports.isUnaryExpression(v, { operator: "-" }) && libExports.isNumericLiteral(v.argument);
+const evalCache$1 = /* @__PURE__ */ new WeakMap();
+function evalBlocksProof(block, name, ownKeys) {
+  let byName = evalCache$1.get(block);
+  if (!byName) {
+    byName = /* @__PURE__ */ new Map();
+    evalCache$1.set(block, byName);
+  }
+  const ck = name + "|" + [...ownKeys].join(",");
+  if (byName.has(ck)) return byName.get(ck);
+  let reason = null;
+  libExports.traverseFast(block, (n) => {
+    if (reason) return;
+    if (libExports.isWithStatement(n)) {
+      reason = "所在函数里有 with 语句";
+      return;
+    }
+    if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
+    const arg = n.arguments[0];
+    if (n.arguments.length !== 1 || !libExports.isStringLiteral(arg)) {
+      reason = "所在函数里有参数不是字符串字面量的直接 eval，执行的代码未知";
+      return;
+    }
+    reason = evalCodeProblem(arg.value, name, ownKeys);
+  });
+  byName.set(ck, reason);
+  return reason;
+}
+function evalCodeProblem(code, name, ownKeys) {
+  let ast;
+  try {
+    ast = parseCode(code);
+  } catch {
+    return "直接 eval 的字符串无法解析";
+  }
+  let problem = null;
+  traverse$3(ast, {
+    Program(p) {
+      for (const [bn, b] of Object.entries(p.scope.bindings)) {
+        if (bn === name && (b.kind === "var" || b.kind === "hoisted")) problem = "直接 eval 的代码声明了 " + name + "，会改写原绑定";
+      }
+    },
+    WithStatement() {
+      problem = problem ?? "直接 eval 的代码里有 with";
+    },
+    FunctionDeclaration(p) {
+      if (p.node.id && p.node.id.name === name && !p.getFunctionParent()) problem = problem ?? "直接 eval 的代码里（块中）声明了函数 " + name + "，会改写原绑定";
+    },
+    CallExpression(p) {
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) problem = problem ?? "直接 eval 的代码里还有直接 eval";
+    },
+    Identifier(p) {
+      if (problem || p.node.name !== name || !p.isReferencedIdentifier()) return;
+      if (p.scope.getBinding(name)) return;
+      const m = p.parentPath;
+      if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== p.node || isWriteContext(m)) {
+        problem = "直接 eval 的代码里 " + name + " 被写入或传出";
+        return;
+      }
+      const k = constKeyOf(m);
+      if (k !== null && MUTATOR_KEYS.has(k)) problem = "直接 eval 的代码里调用了会改写对象的内置方法 " + k;
+      else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = "直接 eval 的代码里以 " + name + " 为 this 调用继承的方法 " + k;
+    }
+  });
+  return problem;
+}
+function usesThis(fn) {
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    if (libExports.isThisExpression(n)) {
+      found = true;
+      return;
+    }
+    if (libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
+      found = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      for (const c of Array.isArray(v) ? v : v ? [v] : []) {
+        if (!c || typeof c.type !== "string") continue;
+        if (libExports.isFunction(c) && !libExports.isArrowFunctionExpression(c)) continue;
+        visit(c);
+      }
+    }
+  };
+  for (const p of fn.params) visit(p);
+  visit(fn.body);
+  return found;
+}
+const proxyCache = /* @__PURE__ */ new WeakMap();
+function proxySpecOf(fn, scope) {
+  if (!proxyCache.has(fn)) proxyCache.set(fn, computeProxySpec(fn));
+  const spec = proxyCache.get(fn);
+  return spec && aliasReadsSafe(spec, scope) ? spec : null;
+}
+function aliasReadsSafe(spec, scope) {
+  return spec.aliasReads.every((name) => {
+    if (spec.params.includes(name)) return true;
+    const b = scope.getBinding(name);
+    return !!b && (b.kind === "var" || b.kind === "hoisted" || b.kind === "param");
+  });
+}
+function computeProxySpec(fn) {
+  if (!libExports.isFunctionExpression(fn) || fn.async || fn.generator) return null;
+  const params = [];
+  for (const p of fn.params) {
+    if (!libExports.isIdentifier(p) || params.includes(p.name) || p.name === "arguments") return null;
+    params.push(p.name);
+  }
+  if (fn.body.body.length === 0 || fn.body.directives && fn.body.directives.length > 0) return null;
+  const aliasReads = [];
+  for (const st of fn.body.body.slice(0, -1)) {
+    if (!libExports.isVariableDeclaration(st) || st.kind !== "var") return null;
+    for (const d of st.declarations) {
+      if (!libExports.isIdentifier(d.id) || params.includes(d.id.name) || d.id.name === "arguments") return null;
+      if (d.init == null) continue;
+      if (!libExports.isIdentifier(d.init)) return null;
+      if (!fn.body.body.some((x) => libExports.isVariableDeclaration(x) && x.declarations.some((y) => libExports.isIdentifier(y.id) && y.id.name === d.init.name))) aliasReads.push(d.init.name);
+    }
+  }
+  const ret = fn.body.body[fn.body.body.length - 1];
+  if (!libExports.isReturnStatement(ret) || !ret.argument) return null;
+  const expr = ret.argument;
+  const order = [];
+  const conditional = /* @__PURE__ */ new Set();
+  const typeofParams = /* @__PURE__ */ new Set();
+  let ok = true;
+  const effect = () => {
+    if (order.length < params.length) ok = false;
+  };
+  const visit = (n, cond) => {
+    if (!ok) return;
+    if (libExports.isIdentifier(n)) {
+      if (!params.includes(n.name)) {
+        ok = false;
+        return;
+      }
+      order.push(n.name);
+      if (cond) conditional.add(n.name);
+      return;
+    }
+    if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return;
+    if (libExports.isUnaryExpression(n) && n.operator !== "delete") {
+      if (n.operator === "typeof" && libExports.isIdentifier(n.argument)) typeofParams.add(n.argument.name);
+      visit(n.argument, cond);
+      if (n.operator === "+" || n.operator === "-" || n.operator === "~") effect();
+      return;
+    }
+    if (libExports.isBinaryExpression(n)) {
+      if (libExports.isPrivateName(n.left)) {
+        ok = false;
+        return;
+      }
+      visit(n.left, cond);
+      visit(n.right, cond);
+      if (n.operator !== "===" && n.operator !== "!==") effect();
+      return;
+    }
+    if (libExports.isLogicalExpression(n)) {
+      visit(n.left, cond);
+      visit(n.right, true);
+      return;
+    }
+    if (libExports.isConditionalExpression(n)) {
+      visit(n.test, cond);
+      visit(n.consequent, true);
+      visit(n.alternate, true);
+      return;
+    }
+    if (libExports.isCallExpression(n) || libExports.isNewExpression(n)) {
+      if (libExports.isV8IntrinsicIdentifier(n.callee) || libExports.isSuper(n.callee)) {
+        ok = false;
+        return;
+      }
+      visit(n.callee, cond);
+      for (const a of n.arguments) {
+        if (!libExports.isExpression(a)) {
+          ok = false;
+          return;
+        }
+        visit(a, cond);
+      }
+      effect();
+      return;
+    }
+    if (libExports.isMemberExpression(n)) {
+      visit(n.object, cond);
+      if (n.computed) visit(n.property, cond);
+      else if (!libExports.isIdentifier(n.property)) ok = false;
+      effect();
+      return;
+    }
+    ok = false;
+  };
+  visit(expr, false);
+  if (!ok) return null;
+  if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
+  return { params, expr, conditional, typeofParams, aliasReads };
+}
+function isSafeArg(arg) {
+  const n = arg.node;
+  if (libExports.isUnaryExpression(n) && (n.operator === "!" || n.operator === "typeof" || n.operator === "void")) return isSafeArg(arg.get("argument"));
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return true;
+  if (libExports.isIdentifier(n)) {
+    const b = arg.scope.getBinding(n.name);
+    return !!b && (b.kind === "var" || b.kind === "param" || b.kind === "hoisted");
+  }
+  return false;
+}
+function instantiate(spec, args) {
+  const byName = new Map(spec.params.map((p, i) => [p, args[i]]));
+  const build = (n, parent, key) => {
+    if (libExports.isIdentifier(n) && !(parent && libExports.isMemberExpression(parent) && key === "property" && !parent.computed)) {
+      const arg = byName.get(n.name);
+      const inCalleeSlot = !!parent && ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && key === "callee");
+      if (inCalleeSlot && (libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg) || libExports.isIdentifier(arg, { name: "eval" }))) {
+        return libExports.sequenceExpression([libExports.numericLiteral(0), arg]);
+      }
+      return arg;
+    }
+    const copy = { ...n };
+    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      if (Array.isArray(v)) copy[k] = v.map((c) => c && typeof c.type === "string" ? build(c, n, k) : c);
+      else if (v && typeof v.type === "string") copy[k] = build(v, n, k);
+    }
+    copy.start = void 0;
+    copy.end = void 0;
+    copy.loc = null;
+    copy.leadingComments = null;
+    copy.trailingComments = null;
+    copy.innerComments = null;
+    if (copy.extra) copy.extra = { ...copy.extra, parenthesized: false };
+    return copy;
+  };
+  return build(spec.expr, null, null);
+}
+function staticKey(m) {
+  if (!m.computed && libExports.isIdentifier(m.property)) return m.property.name;
+  if (m.computed && libExports.isStringLiteral(m.property)) return m.property.value;
+  return null;
+}
+const MUTATOR_KEYS = /* @__PURE__ */ new Set(["__defineGetter__", "__defineSetter__", "__proto__"]);
+const OBJECT_ASSUMPTIONS = [
+  "动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上",
+  "页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
+];
+function constKeyOf(m) {
+  const node = m.node;
+  if (!node.computed) return libExports.isIdentifier(node.property) ? node.property.name : null;
+  if (libExports.isStringLiteral(node.property)) return node.property.value;
+  if (libExports.isNumericLiteral(node.property)) return String(node.property.value);
+  try {
+    const r = m.get("property").evaluate();
+    if (r.confident && (typeof r.value === "string" || typeof r.value === "number")) return String(r.value);
+  } catch {
+  }
+  return null;
+}
+function isCalleeSlot(m) {
+  const p = m.parentPath;
+  if (!p) return false;
+  if ((p.isCallExpression() || p.isOptionalCallExpression() || p.isNewExpression()) && p.node.callee === m.node) return true;
+  if (p.isTaggedTemplateExpression() && p.node.tag === m.node) return true;
+  return false;
+}
+function isWriteContext(m) {
+  const p = m.parentPath;
+  if (!p) return false;
+  if (p.isAssignmentExpression() && p.node.left === m.node) return true;
+  if (p.isUpdateExpression()) return true;
+  if (p.isUnaryExpression({ operator: "delete" })) return true;
+  if ((p.isForInStatement() || p.isForOfStatement()) && p.node.left === m.node) return true;
+  if (p.isArrayPattern() || p.isRestElement() || p.isAssignmentPattern() && p.node.left === m.node) return true;
+  if (p.isObjectProperty() && p.parentPath?.isObjectPattern() && p.node.value === m.node) return true;
+  return false;
+}
+function checkInert(stmt, fnScope, upTo) {
+  const roots = upTo !== void 0 && stmt.isVariableDeclaration() ? stmt.get("declarations").slice(0, upTo + 1) : [stmt];
+  for (const root of roots) root.traverse({
+    Function(p) {
+      let q = p;
+      while (q && q.parentPath && (q.parentPath.isObjectProperty() || q.parentPath.isObjectExpression() || q.parentPath.isArrayExpression())) q = q.parentPath;
+      if (!q || !q.parentPath || !q.parentPath.isVariableDeclarator() || q.key !== "init") {
+        throw new Reject$1("init-runs-local-code", "声明里的函数表达式不是直接存进变量（可能在对象建好之前被外部代码调用）");
+      }
+      p.skip();
+    },
+    Class(p) {
+      throw new Reject$1("init-runs-local-code", "声明里有类定义（静态字段 / 静态块会在声明时执行）");
+    },
+    CallExpression(p) {
+      if (libExports.isFunction(p.node.callee)) throw new Reject$1("init-runs-local-code", "声明里立即调用了本函数里的函数");
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) throw new Reject$1("init-runs-local-code", "对象建好之前，声明里有直接 eval，它的代码能调用本函数里的函数");
+    },
+    NewExpression(p) {
+      if (libExports.isFunction(p.node.callee) || libExports.isClass(p.node.callee)) throw new Reject$1("init-runs-local-code", "声明里立即构造了本函数里的函数");
+    },
+    TaggedTemplateExpression(p) {
+      if (libExports.isFunction(p.node.tag)) throw new Reject$1("init-runs-local-code", "声明里立即调用了本函数里的函数");
+    },
+    Identifier(p) {
+      if (!p.isReferencedIdentifier()) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (!b || b.scope !== fnScope) return;
+      if (b.kind === "param") return;
+      const parent = p.parentPath;
+      const isCallee2 = !!parent && (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === p.node;
+      if (isCallee2 && b.path.isVariableDeclarator()) {
+        const init = b.path.node.init;
+        if (libExports.isIdentifier(init)) {
+          const ob = b.path.scope.getBinding(init.name);
+          if (!ob || ob.scope !== fnScope) return;
+        }
+      }
+      throw new Reject$1("init-runs-local-code", "对象建好之前，声明里读取或调用了本函数里的 " + p.node.name);
+    }
+  });
+}
+function prove(info) {
+  const { binding, declPath, name } = info;
+  if (libExports.isProgram(binding.scope.block)) throw new Reject$1("global-binding", name + " 声明在脚本顶层，是全局变量，别的脚本可能改写");
+  if (binding.path.node !== declPath.node || !["var", "let", "const"].includes(binding.kind)) throw new Reject$1("reassigned", name + " 不是这条声明定义的变量");
+  if (binding.constantViolations.length > 0) throw new Reject$1("reassigned", name + " 在别处被重新赋值或重复声明");
+  const stmt = declPath.parentPath;
+  const body = stmt.parentPath;
+  const fn = body?.parentPath;
+  if (!stmt.isVariableDeclaration() || !body?.isBlockStatement() || !fn?.isFunction() || stmt.listKey !== "body" || typeof stmt.key !== "number") {
+    throw new Reject$1("not-function-top", name + " 的声明不在函数体的语句列表里");
+  }
+  const ownKeys = /* @__PURE__ */ new Set();
+  for (const p of declPath.node.init.properties) {
+    if (libExports.isObjectProperty(p) && !p.computed) {
+      if (libExports.isIdentifier(p.key)) ownKeys.add(p.key.name);
+      else if (libExports.isStringLiteral(p.key)) ownKeys.add(p.key.value);
+    }
+  }
+  const evalProblem = evalBlocksProof(fn.node, name, ownKeys);
+  if (evalProblem) throw new Reject$1("eval-or-with", evalProblem + "，绑定分析不可信");
+  if (!fn.node.params.every((p) => libExports.isIdentifier(p))) throw new Reject$1("non-simple-params", "函数参数有默认值、解构或剩余参数");
+  const siblings = body.get("body");
+  for (let i = 0; i < stmt.key; i++) {
+    const s = siblings[i];
+    if (s.isFunctionDeclaration()) continue;
+    if (s.isVariableDeclaration()) {
+      checkInert(s, fn.scope);
+      continue;
+    }
+    try {
+      checkInert(s, fn.scope);
+    } catch (e) {
+      if (e instanceof Reject$1) throw new Reject$1("not-function-top", name + " 的声明之前有会执行的语句（第 " + (i + 1) + " 条），它能碰到本函数里的东西：" + e.message.replace(/^对象建好之前，声明里/, ""));
+      throw e;
+    }
+  }
+  checkInert(stmt, fn.scope, stmt.node.declarations.indexOf(declPath.node));
+  const obj = declPath.node.init;
+  for (const p of obj.properties) {
+    if (!libExports.isObjectProperty(p) || p.computed) throw new Reject$1("non-plain-literal", "对象字面量里有计算键、方法、getter/setter 或展开");
+    const key = libExports.isIdentifier(p.key) ? p.key.name : libExports.isStringLiteral(p.key) ? p.key.value : null;
+    if (key === null) throw new Reject$1("non-plain-literal", "对象字面量里有数字等非字符串键");
+    if (key === "__proto__") throw new Reject$1("non-plain-literal", "对象字面量设置了 __proto__");
+    if (info.props.has(key)) throw new Reject$1("duplicate-key", "属性 " + key + " 出现了两次");
+    if (!libExports.isExpression(p.value)) throw new Reject$1("non-plain-literal", "属性 " + key + " 的值不是表达式");
+    if (libExports.isFunction(p.value) && !libExports.isArrowFunctionExpression(p.value) && usesThis(p.value)) {
+      throw new Reject$1("function-uses-this", "属性 " + key + " 的函数用到了 this（或有直接 eval，字符串里可能用 this），调用时可能改写对象");
+    }
+    info.props.set(key, { prop: p, value: p.value });
+  }
+  for (const r of binding.referencePaths) {
+    const m = r.parentPath;
+    if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== r.node) {
+      throw new Reject$1("escapes", name + " 本身被传出、赋值或参与运算（第 " + (r.node.loc?.start.line ?? "?") + " 行），可能在别处被改写");
+    }
+    if (isWriteContext(m)) throw new Reject$1("written", name + " 的属性被写入、自增或删除（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
+    const k = constKeyOf(m);
+    if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
+      throw new Reject$1("written", name + "." + k + " 是会改写对象的内置方法（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
+    }
+    if (k !== null && !info.props.has(k) && isCalleeSlot(m)) {
+      throw new Reject$1("escapes", "以 " + name + " 为 this 调用继承的方法 " + k + "（例如 valueOf 会返回对象本身，第 " + (r.node.loc?.start.line ?? "?") + " 行），对象可能被泄漏后改写");
+    }
+  }
+}
+function readOnlyProperties(binding) {
+  const declPath = binding.path;
+  if (!declPath.isVariableDeclarator() || !objectInit(declPath.node)) return null;
+  const info = { name: binding.identifier.name, declPath, binding, props: /* @__PURE__ */ new Map() };
+  try {
+    prove(info);
+  } catch (e) {
+    if (e instanceof Reject$1) return null;
+    throw e;
+  }
+  return info.props;
+}
+const RESERVED_KEY_WORDS = /* @__PURE__ */ new Set(["__proto__", "constructor"]);
+function inertValue(n) {
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n) || libExports.isBigIntLiteral(n)) return true;
+  if (libExports.isTemplateLiteral(n)) return n.expressions.length === 0;
+  if (libExports.isFunctionExpression(n) || libExports.isArrowFunctionExpression(n)) return true;
+  if (libExports.isUnaryExpression(n)) return n.operator !== "delete" && n.operator !== "typeof" && inertValue(n.argument);
+  if (libExports.isBinaryExpression(n)) return !libExports.isPrivateName(n.left) && n.operator !== "in" && n.operator !== "instanceof" && inertValue(n.left) && inertValue(n.right);
+  if (libExports.isLogicalExpression(n)) return inertValue(n.left) && inertValue(n.right);
+  return false;
+}
+const objectInit = (n) => n.type === "VariableDeclarator" && libExports.isIdentifier(n.id) && libExports.isObjectExpression(n.init);
+function assemblyKey(a, name) {
+  if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name })) return null;
+  const m = a.left;
+  const k = m.computed ? libExports.isStringLiteral(m.property) ? m.property.value : null : libExports.isIdentifier(m.property) ? m.property.name : null;
+  return k === null || k === "__proto__" ? null : k;
+}
+function foldObjectAssembly(ast) {
+  const plans = [];
+  const empties = /* @__PURE__ */ new Set();
+  walk$1(ast, (n) => {
+    if (n.type !== "BlockStatement") return;
+    const l = n.body;
+    for (let i = 0; i + 1 < l.length; i++) {
+      const d = l[i], next = l[i + 1];
+      if (!libExports.isVariableDeclaration(d) || !libExports.isExpressionStatement(next)) continue;
+      const x = d.declarations[d.declarations.length - 1], to = libExports.isSequenceExpression(next.expression) ? next.expression.expressions : [next.expression];
+      if (objectInit(x) && x.init.properties.length === 0 && to.every((a) => assemblyKey(a, x.id.name) !== null)) empties.add(x);
+    }
+  });
+  traverseWhere(ast, (n) => empties.has(n), {
+    VariableDeclarator(dp) {
+      const id2 = dp.node.id;
+      const init = dp.node.init;
+      if (!libExports.isIdentifier(id2) || !libExports.isObjectExpression(init) || init.properties.length > 0) return;
+      const decl = dp.parentPath;
+      if (!decl?.isVariableDeclaration() || decl.node.declarations[decl.node.declarations.length - 1] !== dp.node) return;
+      const block = decl.parentPath;
+      if (!block?.isBlockStatement() || !block.parentPath?.isFunction() || typeof decl.key !== "number") return;
+      const name = id2.name;
+      const binding = dp.scope.getBinding(name);
+      if (!binding || binding.path.node !== dp.node || binding.constantViolations.length > 0) return;
+      const stmts = block.node.body;
+      const props = [];
+      const keys = [];
+      let i = decl.key + 1;
+      for (; i < stmts.length; i++) {
+        const st = stmts[i];
+        if (!libExports.isExpressionStatement(st)) break;
+        const parts = libExports.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+        const ks = parts.map((a) => assemblyKey(a, name));
+        if (ks.some((k) => k === null)) break;
+        for (let j = 0; j < parts.length; j++) {
+          const k = ks[j];
+          const v = parts[j].right;
+          if (keys.includes(k) || !inertValue(v)) return;
+          keys.push(k);
+          props.push(libExports.objectProperty(/^[A-Za-z_$][\w$]*$/.test(k) && !RESERVED_KEY_WORDS.has(k) ? libExports.identifier(k) : libExports.stringLiteral(k), v));
+        }
+      }
+      if (props.length === 0) return;
+      const assembled = stmts.slice(decl.key + 1, i);
+      const inside2 = (n) => assembled.some((x) => n.start != null && x.start != null && x.end != null && n.start >= x.start && n.end <= x.end);
+      const valueRefs = binding.referencePaths.filter((r) => inside2(r.node) && !(r.parentPath?.isMemberExpression() && r.parentPath.parentPath?.isAssignmentExpression() && r.parentPath.parentPath.node.left === r.parentPath.node));
+      const outsideRefs = binding.referencePaths.filter((r) => !inside2(r.node));
+      let alias = null;
+      const next = stmts[i];
+      if (valueRefs.length === 0 && outsideRefs.length === 1 && libExports.isVariableDeclaration(next) && next.declarations.length === 1) {
+        const ad = next.declarations[0];
+        if (libExports.isIdentifier(ad.id) && libExports.isIdentifier(ad.init, { name }) && outsideRefs[0].node === ad.init) alias = ad;
+      }
+      plans.push({ name, decl: decl.node, dp: dp.node, block: block.node, assembled, props, keys, alias });
+    }
+  });
+  const out = [];
+  for (const p of plans) {
+    const body = p.block.body;
+    const di = body.indexOf(p.decl);
+    if (di < 0 || p.assembled.some((x, k) => body[di + 1 + k] !== x)) continue;
+    const init = p.dp.init;
+    init.properties.push(...p.props);
+    const first = p.assembled[0];
+    const last = p.assembled[p.assembled.length - 1];
+    let objectName = p.name;
+    if (p.alias && body[di + 1 + p.assembled.length] && body[di + 1 + p.assembled.length].declarations?.[0] === p.alias) {
+      p.alias.init = init;
+      p.decl.declarations.pop();
+      objectName = p.alias.id.name;
+    }
+    body.splice(di + 1, p.assembled.length);
+    if (p.decl.declarations.length === 0) body.splice(di, 1);
+    out.push({
+      kind: "object-assembly",
+      object: objectName,
+      key: p.keys.slice(0, 6).join(",") + (p.keys.length > 6 ? ",…" : ""),
+      range: { start: first.start ?? null, end: last.end ?? null },
+      original: compact$2(first).slice(0, 120),
+      replaced: "并入对象字面量 " + objectName + " = {…}（" + p.keys.length + " 个属性" + (objectName !== p.name ? "，去掉中间变量 " + p.name : "") + "）",
+      objectRange: range$1(init),
+      propertyRange: range$1(init)
+    });
+  }
+  if (out.length) traverse$3.cache?.clear?.();
+  return out;
+}
+function inlineReadOnlyObjects(ast) {
+  freshScopes(ast);
+  const applied = [...foldObjectAssembly(ast)];
+  if (applied.length) traverse$3.cache?.clear?.();
+  const rejected = [];
+  const proven = [];
+  const candidates = [];
+  const used = /* @__PURE__ */ new Set();
+  walk$1(ast, (n) => {
+    if (n.type === "MemberExpression" && libExports.isIdentifier(n.object)) {
+      const k = staticKey(n);
+      if (k !== null) used.add(n.object.name + "." + k);
+    }
+  });
+  const inUse = (n) => objectInit(n) && n.init.properties.some((p) => libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) ? used.has(n.id.name + "." + p.key.name) : libExports.isStringLiteral(p.key) && used.has(n.id.name + "." + p.key.value)));
+  traverseWhere(ast, inUse, {
+    VariableDeclarator(p) {
+      if (inUse(p.node)) candidates.push(p);
+    }
+  });
+  for (const declPath of candidates) {
+    const name = declPath.node.id.name;
+    const binding = declPath.scope.getBinding(name);
+    if (!binding) continue;
+    const info = { name, declPath, binding, props: /* @__PURE__ */ new Map() };
+    const plainKeys = /* @__PURE__ */ new Map();
+    for (const p of declPath.node.init.properties) {
+      if (libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) || libExports.isStringLiteral(p.key))) {
+        plainKeys.set(libExports.isIdentifier(p.key) ? p.key.name : p.key.value, p.value);
+      }
+    }
+    const work = binding.referencePaths.filter((r) => {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
+      const key = staticKey(m.node);
+      const v = key === null ? void 0 : plainKeys.get(key);
+      if (!v) return false;
+      const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
+      return callee ? proxySpecOf(v, declPath.scope) !== null : isLiteralValue(v) && !isWriteContext(m);
+    });
+    if (work.length === 0) continue;
+    const objectRange = range$1(declPath.node);
+    const loc = { line: declPath.node.loc?.start.line ?? 0, column: declPath.node.loc?.start.column ?? -1 };
+    try {
+      prove(info);
+    } catch (e) {
+      if (!(e instanceof Reject$1)) throw e;
+      rejected.push({ object: name, objectRange, ...loc, code: e.code, message: e.message });
+      continue;
+    }
+    proven.push({ object: name, objectRange, ...loc, assumptions: OBJECT_ASSUMPTIONS });
+    const depth = (p) => {
+      let d = 0;
+      for (let q = p; q; q = q.parentPath) d++;
+      return d;
+    };
+    const target = (r) => {
+      const m = r.parentPath;
+      const c = m.parentPath;
+      return c?.isCallExpression() && c.node.callee === m.node ? c : m;
+    };
+    const refs = work.map((r) => ({ r, d: depth(target(r)) })).sort((a, b) => b.d - a.d).map((x) => x.r);
+    const attached2 = (p) => {
+      const c = p.container;
+      return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
+    };
+    for (const r of refs) {
+      const m = r.parentPath;
+      if (!m.node || m.node.object !== r.node || !attached2(m)) continue;
+      const key = staticKey(m.node);
+      const entry = info.props.get(key);
+      const call = m.parentPath;
+      if (call?.isCallExpression() && call.node.callee === m.node) {
+        const spec = proxySpecOf(entry.value, declPath.scope);
+        if (!spec || call.node.optional || !attached2(call)) continue;
+        const args = call.node.arguments;
+        if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;
+        const argPaths = call.get("arguments");
+        if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
+        if (spec.params.some((p, i) => spec.typeofParams.has(p) && libExports.isIdentifier(args[i]) && !argPaths[i].scope.getBinding(args[i].name))) continue;
+        const before = { range: range$1(call.node), original: compact$2(call.node) };
+        const next = instantiate(spec, args);
+        call.replaceWith(next);
+        applied.push({ kind: "object-proxy-call", object: name, key, range: before.range, original: before.original, replaced: compact$2(next), objectRange, propertyRange: range$1(entry.prop) });
+      } else if (isLiteralValue(entry.value)) {
+        const before = { range: range$1(m.node), original: compact$2(m.node) };
+        const next = stripLoc(libExports.cloneNode(entry.value, true));
+        m.replaceWith(next);
+        applied.push({ kind: "object-constant", object: name, key, range: before.range, original: before.original, replaced: compact$2(next), objectRange, propertyRange: range$1(entry.prop) });
+      }
+    }
+  }
+  return { applied, rejected, proven };
+}
+const id = (n, name) => libExports.isIdentifier(n, { name });
+const distinct = (...xs) => new Set(xs).size === xs.length && !xs.includes("arguments");
+const numeric = (n) => libExports.isNumericLiteral(n) && Number.isSafeInteger(n.value) ? n.value : null;
+function memo(b) {
+  const fn = b.path.node;
+  if (!libExports.isFunctionDeclaration(fn) || !fn.id || fn.async || fn.generator || fn.body.body.length !== 2 || b.kind !== "hoisted" || !libExports.isFunction(b.scope.block) || b.path.parent !== b.scope.block.body) return null;
+  const [decl, ret] = fn.body.body;
+  if (!libExports.isVariableDeclaration(decl) || decl.declarations.length !== 1 || !libExports.isReturnStatement(ret) || !libExports.isCallExpression(ret.argument)) return null;
+  const { id: local, init } = decl.declarations[0], { callee, arguments: args } = ret.argument;
+  if (!libExports.isIdentifier(local) || !init || !libExports.isAssignmentExpression(callee, { operator: "=" }) || !id(callee.left, fn.id.name) || b.constantViolations.length !== 1 || b.constantViolations[0].node !== callee) return null;
+  const inner = callee.right;
+  if (!libExports.isFunctionExpression(inner) || inner.id || inner.async || inner.generator || inner.body.body.length !== 1 || !libExports.isReturnStatement(inner.body.body[0]) || !fn.params.every((p) => libExports.isIdentifier(p)) || !inner.params.every((p) => libExports.isIdentifier(p))) return null;
+  const params = fn.params.map((p) => p.name), names = inner.params.map((p) => p.name);
+  if (!distinct(fn.id.name, local.name, ...params) || !distinct(local.name, ...names) || names.length !== params.length || args.length !== params.length || !params.every((p, i) => id(args[i], p))) return null;
+  return { init, local: local.name, names, result: inner.body.body[0].argument };
+}
+function localCallsOnly(root) {
+  const aliases = /* @__PURE__ */ new Set([root]);
+  for (const b of aliases) for (const ref of b.referencePaths) {
+    const p = ref.parentPath;
+    if (!p) return false;
+    if (libExports.isCallExpression(p.node) && p.node.callee === ref.node && p.node.arguments.length === 1 && numeric(p.node.arguments[0]) !== null) continue;
+    if (!libExports.isVariableDeclarator(p.node) || p.node.init !== ref.node || !libExports.isIdentifier(p.node.id)) return false;
+    const alias = p.scope.getBinding(p.node.id.name);
+    if (!alias?.constant || alias.path.node !== p.node || !["var", "let", "const"].includes(alias.kind)) return false;
+    aliases.add(alias);
+  }
+  return true;
+}
+function startsBody(call, decoder) {
+  const seq = call.parentPath;
+  const statement = seq?.isSequenceExpression() && call.key === 0 ? seq.parentPath : seq;
+  const fn = decoder.scope.block;
+  if (!statement?.isExpressionStatement() || !libExports.isFunction(fn) || !libExports.isBlockStatement(fn.body) || statement.parent !== fn.body || !fn.params.every((p) => libExports.isIdentifier(p)) || typeof statement.key !== "number") return false;
+  return fn.body.body.slice(0, statement.key).every((s) => libExports.isFunctionDeclaration(s) || libExports.isVariableDeclaration(s) && s.declarations.every((d) => libExports.isIdentifier(d.id) && (!d.init || id(d.init, decoder.identifier.name))));
+}
+function shiftsLeft(s, name) {
+  if (!libExports.isExpressionStatement(s) || !libExports.isCallExpression(s.expression)) return false;
+  const m = s.expression.callee;
+  return libExports.isMemberExpression(m) && !m.computed && id(m.property, "push") && id(rotationTarget(s.expression), name);
+}
+function rotation(call, decoder, table, base, budget) {
+  const n = call.node;
+  if (!libExports.isCallExpression(n) || n.arguments.length !== 1 || !libExports.isFunctionExpression(n.callee) || !startsBody(call, decoder)) return null;
+  const fn = n.callee, param = fn.params[0], loop = fn.body.body[0];
+  if (fn.async || fn.generator || fn.id || fn.params.length !== 1 || !libExports.isIdentifier(param) || fn.body.body.length !== 1 || !libExports.isForStatement(loop) || loop.test || loop.update || !libExports.isVariableDeclaration(loop.init) || loop.init.declarations.length !== 2) return null;
+  const [d, a] = loop.init.declarations;
+  if (!libExports.isIdentifier(d.id) || !libExports.isIdentifier(a.id) || !id(d.init, decoder.identifier.name) || !libExports.isCallExpression(a.init) || a.init.arguments.length || !id(a.init.callee, param.name) || !distinct(param.name, d.id.name, a.id.name, decoder.identifier.name, "parseInt") || call.scope.getBinding("parseInt")) return null;
+  const body = libExports.isBlockStatement(loop.body) && loop.body.body.length === 1 ? loop.body.body[0] : loop.body;
+  if (!libExports.isTryStatement(body) || body.finalizer || !body.handler || body.block.body.length !== 2 || body.handler.body.body.length !== 1 || body.handler.param && (!libExports.isIdentifier(body.handler.param) || body.handler.param.name === a.id.name)) return null;
+  const [guard, shift] = body.block.body;
+  if (!libExports.isIfStatement(guard) || guard.alternate || !libExports.isBreakStatement(guard.consequent) || guard.consequent.label || !libExports.isBinaryExpression(guard.test) || !["===", "=="].includes(guard.test.operator) || !shiftsLeft(shift, a.id.name) || !shiftsLeft(body.handler.body.body[0], a.id.name)) return null;
+  const read = d.id.name, values = table.map((s) => Number.parseInt(s));
+  function number(x, pos, depth = 0) {
+    if (--budget.left < 0 || depth > 48) return NaN;
+    if (libExports.isNumericLiteral(x)) return x.value;
+    if (libExports.isUnaryExpression(x) && (x.operator === "-" || x.operator === "+")) return (x.operator === "-" ? -1 : 1) * number(x.argument, pos, depth + 1);
+    if (libExports.isBinaryExpression(x)) {
+      const l = number(x.left, pos, depth + 1), r = number(x.right, pos, depth + 1);
+      switch (x.operator) {
+        case "+":
+          return l + r;
+        case "-":
+          return l - r;
+        case "*":
+          return l * r;
+        case "/":
+          return l / r;
+      }
+    }
+    if (libExports.isCallExpression(x) && id(x.callee, "parseInt") && x.arguments.length === 1) {
+      const arg = x.arguments[0];
+      if (libExports.isCallExpression(arg) && id(arg.callee, read) && arg.arguments.length === 1) {
+        const idx = numeric(arg.arguments[0]);
+        if (idx !== null && idx >= base && idx - base < values.length) return values[(idx - base + pos) % values.length];
+      }
+    }
+    return NaN;
+  }
+  for (let pos = 0; pos < table.length && budget.left > 0; pos++) {
+    const left = number(guard.test.left, pos), right = number(guard.test.right, pos);
+    if (Number.isFinite(left) && left === right) return pos;
+  }
+  return null;
+}
+function tableRotationOffset(call, decoder, table, base, budget = { left: 1e6 }) {
+  return rotation(call, decoder, table, base, budget);
+}
+function buildLookup(b, budget) {
+  const d = memo(b);
+  if (!d || !d.names.length || !libExports.isCallExpression(d.init) || d.init.arguments.length || !libExports.isIdentifier(d.init.callee) || !libExports.isMemberExpression(d.result) || !d.result.computed || !id(d.result.object, d.local)) return null;
+  const index = d.result.property;
+  if (!libExports.isAssignmentExpression(index, { operator: "-=" }) || !id(index.left, d.names[0])) return null;
+  const factoryName = d.init.callee;
+  const base = numeric(index.right), factory = b.path.scope.getBinding(factoryName.name);
+  if (base === null || !factory || factory.scope !== b.scope || factory.referencePaths.length !== 2) return null;
+  const f = memo(factory);
+  if (!f || f.names.length || !id(f.result, f.local) || !libExports.isArrayExpression(f.init) || !f.init.elements.length || f.init.elements.length > 65536 || !f.init.elements.every((x) => libExports.isStringLiteral(x))) return null;
+  const arg = factory.referencePaths.find((r) => r.node !== factoryName);
+  if (!arg?.parentPath || arg.listKey !== "arguments" || arg.key !== 0 || !localCallsOnly(b) || someNode(b.scope.block, (x) => libExports.isWithStatement(x) || libExports.isCallExpression(x) && id(x.callee, "eval"))) return null;
+  const table = f.init.elements.map((x) => x.value);
+  const offset = rotation(arg.parentPath, b, table, base, budget);
+  if (offset === null) return null;
+  return (i) => i >= base && i - base < table.length ? table[(i - base + offset) % table.length] : void 0;
+}
+class DispatchOrders {
+  lookups = /* @__PURE__ */ new Map();
+  objects = /* @__PURE__ */ new Map();
+  order = new RunOrder();
+  budget = { left: 1e6 };
+  lookup(b, at2, depth) {
+    if (!b || depth > 16) return null;
+    if (libExports.isVariableDeclarator(b.path.node) && libExports.isIdentifier(b.path.node.init)) {
+      const w = singleWrite(b);
+      if (!w || !this.order.after(w, at2)) return null;
+      return this.lookup(b.path.scope.getBinding(b.path.node.init.name), b.path, depth + 1);
+    }
+    if (!this.lookups.has(b)) this.lookups.set(b, buildLookup(b, this.budget));
+    return this.lookups.get(b) ?? null;
+  }
+  text(n, at2, depth = 0) {
+    if (depth > 12 || --this.budget.left < 0) return;
+    if (libExports.isStringLiteral(n)) return n.value;
+    if (libExports.isCallExpression(n) && libExports.isIdentifier(n.callee) && n.arguments.length === 1) {
+      const index = numeric(n.arguments[0]);
+      if (index !== null) return this.lookup(at2.scope.getBinding(n.callee.name), at2, 0)?.(index);
+    }
+    if (!libExports.isMemberExpression(n) || !libExports.isIdentifier(n.object)) return;
+    const key = n.computed ? this.text(n.property, at2, depth + 1) : libExports.isIdentifier(n.property) ? n.property.name : void 0;
+    const b = at2.scope.getBinding(n.object.name);
+    if (!b || key === void 0) return;
+    if (!this.objects.has(b)) this.objects.set(b, readOnlyProperties(b));
+    const value = this.objects.get(b)?.get(key)?.value;
+    if (value) return this.text(value, b.path, depth + 1);
+  }
+  resolve(decl, sw) {
+    const n = decl.node;
+    if (!libExports.isVariableDeclarator(n) || !libExports.isCallExpression(n.init) || n.init.arguments.length !== 1 || !libExports.isStringLiteral(n.init.arguments[0], { value: "|" }) || !libExports.isMemberExpression(n.init.callee)) return null;
+    const method = n.init.callee;
+    if (method.computed ? this.text(method.property, decl) !== "split" : !id(method.property, "split")) return null;
+    const text = this.text(method.object, decl);
+    if (!text || text.length > 65536) return null;
+    const keys = text.split("|"), seen = new Set(keys);
+    return keys.length === sw.cases.length && seen.size === keys.length && sw.cases.every((c) => libExports.isStringLiteral(c.test) && seen.has(c.test.value)) ? keys : null;
+  }
+}
+const DISPATCH_ASSUMPTIONS = [
+  "页面没有改写 String.prototype.split 与数组下标读取：字面量 split 得到按分隔符切开的普通数组，越界下标读到 undefined"
+];
+const range = (n) => ({
+  start: n && typeof n.start === "number" ? n.start : null,
+  end: n && typeof n.end === "number" ? n.end : null
+});
+class Reject2 extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
 function isTruthyConstant(test) {
   if (!test) return true;
   if (libExports.isBooleanLiteral(test)) return test.value;
@@ -865,9 +2403,9 @@ function hasHoistedDeclaration(stmt) {
   return found;
 }
 const isLexicalTopLevel = (s) => libExports.isVariableDeclaration(s) && s.kind !== "var" || libExports.isClassDeclaration(s) || libExports.isFunctionDeclaration(s);
-const evalCache$1 = /* @__PURE__ */ new WeakMap();
+const evalCache = /* @__PURE__ */ new WeakMap();
 function scopeHasEvalOrWith(block) {
-  const hit = evalCache$1.get(block);
+  const hit = evalCache.get(block);
   if (hit !== void 0) return hit;
   let found = false;
   const visit = (n) => {
@@ -883,7 +2421,7 @@ function scopeHasEvalOrWith(block) {
     }
   };
   visit(block);
-  evalCache$1.set(block, found);
+  evalCache.set(block, found);
   return found;
 }
 function literalSplit(init) {
@@ -897,63 +2435,64 @@ function literalSplit(init) {
   if (!libExports.isStringLiteral(sep)) return null;
   return callee.object.value.split(sep.value);
 }
-function analyse(loopPath, sw, disc) {
+function analyse(loopPath, sw, disc, orders) {
   const loop = loopPath.node;
-  if (libExports.isForStatement(loop) && loop.update) throw new Reject$1("loop-shape", "for 循环带更新表达式");
-  if (!isTruthyConstant(loop.test)) throw new Reject$1("loop-shape", "循环条件不是恒真的字面量");
+  if (libExports.isForStatement(loop) && loop.update) throw new Reject2("loop-shape", "for 循环带更新表达式");
+  if (!isTruthyConstant(loop.test)) throw new Reject2("loop-shape", "循环条件不是恒真的字面量");
   const body = loop.body;
   if (body.body.length !== 2 || body.body[0] !== sw || !libExports.isBreakStatement(body.body[1]) || body.body[1].label) {
-    throw new Reject$1("loop-shape", "循环体不是「switch + 一条 break」：调度表读完后的行为无法确定");
+    throw new Reject2("loop-shape", "循环体不是「switch + 一条 break」：调度表读完后的行为无法确定");
   }
-  if (loopPath.parentPath && loopPath.parentPath.isLabeledStatement()) throw new Reject$1("labeled-loop", "循环带标签，可能被内部的带标签跳转引用");
+  if (loopPath.parentPath && loopPath.parentPath.isLabeledStatement()) throw new Reject2("labeled-loop", "循环带标签，可能被内部的带标签跳转引用");
   const container = loopPath.parentPath?.node;
   const inList = loopPath.inList && (libExports.isBlockStatement(container) || libExports.isProgram(container) || libExports.isSwitchCase(container));
   const statementSlot = !loopPath.inList && (libExports.isIfStatement(container) && (loopPath.key === "consequent" || loopPath.key === "alternate") || libExports.isLoop(container) && loopPath.key === "body");
-  if (!inList && !statementSlot) throw new Reject$1("not-in-statement-list", "循环不在语句列表里，也不是 if / 循环的语句体，无法展开");
+  if (!inList && !statementSlot) throw new Reject2("not-in-statement-list", "循环不在语句列表里，也不是 if / 循环的语句体，无法展开");
   const prop = disc.property;
-  if (prop.operator !== "++" || prop.prefix || !libExports.isIdentifier(prop.argument)) throw new Reject$1("dispatcher-shape", "调度下标不是后置自增 I++");
+  if (prop.operator !== "++" || prop.prefix || !libExports.isIdentifier(prop.argument)) throw new Reject2("dispatcher-shape", "调度下标不是后置自增 I++");
   const orderName = disc.object.name;
   const indexName = prop.argument.name;
-  if (orderName === indexName) throw new Reject$1("dispatcher-shape", "调度表与下标是同一个变量");
+  if (orderName === indexName) throw new Reject2("dispatcher-shape", "调度表与下标是同一个变量");
   const orderBinding = loopPath.scope.getBinding(orderName);
   const indexBinding = loopPath.scope.getBinding(indexName);
-  if (!orderBinding || !orderBinding.path.isVariableDeclarator()) throw new Reject$1("order-not-literal", "调度表 " + orderName + " 不是变量声明");
-  if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject$1("index-rewritten", "下标 " + indexName + " 不是变量声明");
+  if (!orderBinding || !orderBinding.path.isVariableDeclarator()) throw new Reject2("order-not-literal", "调度表 " + orderName + " 不是变量声明");
+  if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject2("index-rewritten", "下标 " + indexName + " 不是变量声明");
   const orderDecl = orderBinding.path.node;
-  const orderTable = literalSplit(orderDecl.init);
-  if (!orderTable) throw new Reject$1("order-not-literal", "调度表 " + orderName + " 的初值不是字符串字面量的 split");
-  if (indexBinding.kind === "const") throw new Reject$1("index-rewritten", "下标 " + indexName + " 是 const：原程序的 " + indexName + "++ 会抛 TypeError");
+  const literal = literalSplit(orderDecl.init);
+  const orderTable = literal ?? orders.resolve(orderBinding.path, sw);
+  if (!orderTable) throw new Reject2("order-not-literal", "调度表 " + orderName + " 的初值不是字符串字面量的 split");
+  if (indexBinding.kind === "const") throw new Reject2("index-rewritten", "下标 " + indexName + " 是 const：原程序的 " + indexName + "++ 会抛 TypeError");
   const indexDecl = indexBinding.path.node;
   const idx = indexDecl.init;
-  if (!libExports.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject$1("index-rewritten", "下标 " + indexName + " 的初值不是非负整数字面量");
+  if (!libExports.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject2("index-rewritten", "下标 " + indexName + " 的初值不是非负整数字面量");
   const orderWrites = orderBinding.constantViolations.filter((p) => p.node !== orderDecl);
-  if (orderWrites.length > 0) throw new Reject$1("order-rewritten", "调度表 " + orderName + " 在别处被重新赋值");
+  if (orderWrites.length > 0) throw new Reject2("order-rewritten", "调度表 " + orderName + " 在别处被重新赋值");
   if (orderBinding.referencePaths.length !== 1 || orderBinding.referencePaths[0].node !== disc.object) {
-    throw new Reject$1("order-rewritten", "调度表 " + orderName + " 在调度处之外还被读取（可能被改写或外泄）");
+    throw new Reject2("order-rewritten", "调度表 " + orderName + " 在调度处之外还被读取（可能被改写或外泄）");
   }
   const indexWrites = indexBinding.constantViolations.filter((p) => p.node !== prop && p.node !== indexDecl);
   const indexReads = indexBinding.referencePaths.filter((p) => p.node !== prop.argument);
   if (indexWrites.length > 0 || indexReads.length > 0 || !indexBinding.constantViolations.some((p) => p.node === prop)) {
-    throw new Reject$1("index-rewritten", "下标 " + indexName + " 在调度处之外还被读写");
+    throw new Reject2("index-rewritten", "下标 " + indexName + " 在调度处之外还被读写");
   }
   for (const b of [orderBinding, indexBinding]) {
     if (libExports.isProgram(b.scope.block) && b.scope.block.sourceType !== "module") {
-      throw new Reject$1("global-binding", b.identifier.name + " 声明在脚本顶层，是全局变量，别的脚本可能读写");
+      throw new Reject2("global-binding", b.identifier.name + " 声明在脚本顶层，是全局变量，别的脚本可能读写");
     }
     const declStmt = b.path.parentPath;
-    if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject$1("declaration-not-before", "找不到 " + b.identifier.name + " 的声明语句");
+    if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject2("declaration-not-before", "找不到 " + b.identifier.name + " 的声明语句");
     const inForInit = libExports.isForStatement(loop) && loop.init === declStmt.node;
     const earlierSibling = !!inList && declStmt.parentPath === loopPath.parentPath && declStmt.listKey === loopPath.listKey && typeof declStmt.key === "number" && typeof loopPath.key === "number" && declStmt.key < loopPath.key;
     if (!inForInit && !earlierSibling) {
-      throw new Reject$1("declaration-not-before", b.identifier.name + " 的声明不在循环之前的同一语句列表里，进入循环时不一定是初值");
+      throw new Reject2("declaration-not-before", b.identifier.name + " 的声明不在循环之前的同一语句列表里，进入循环时不一定是初值");
     }
-    if (scopeHasEvalOrWith(b.scope.block)) throw new Reject$1("eval-or-with", "所在作用域里有 with 或直接 eval，绑定分析不可信");
+    if (scopeHasEvalOrWith(b.scope.block)) throw new Reject2("eval-or-with", "所在作用域里有 with 或直接 eval，绑定分析不可信");
   }
   const keyIndex = /* @__PURE__ */ new Map();
   sw.cases.forEach((c, i) => {
-    if (!c.test) throw new Reject$1("default-case", "switch 有 default：读完调度表后会进入 default");
-    if (!libExports.isStringLiteral(c.test)) throw new Reject$1("case-test-not-string", "case 的判定值不是字符串字面量");
-    if (keyIndex.has(c.test.value)) throw new Reject$1("duplicate-case", 'case "' + c.test.value + '" 出现了两次');
+    if (!c.test) throw new Reject2("default-case", "switch 有 default：读完调度表后会进入 default");
+    if (!libExports.isStringLiteral(c.test)) throw new Reject2("case-test-not-string", "case 的判定值不是字符串字面量");
+    if (keyIndex.has(c.test.value)) throw new Reject2("duplicate-case", 'case "' + c.test.value + '" 出现了两次');
     keyIndex.set(c.test.value, i);
   });
   const executed = [];
@@ -971,7 +2510,7 @@ function analyse(loopPath, sw, disc) {
       exit = "unmatched";
       break;
     }
-    if (visited.has(ci)) throw new Reject$1("case-repeated", 'case "' + key + '" 被执行了不止一次');
+    if (visited.has(ci)) throw new Reject2("case-repeated", 'case "' + key + '" 被执行了不止一次');
     visited.add(ci);
     const clause = sw.cases[ci];
     let cons = clause.consequent;
@@ -982,12 +2521,12 @@ function analyse(loopPath, sw, disc) {
     else if (libExports.isBreakStatement(last) && !last.label) term = "break";
     else if (libExports.isReturnStatement(last)) term = "return";
     else if (libExports.isThrowStatement(last)) term = "throw";
-    else throw new Reject$1("fallthrough", 'case "' + key + '" 没有以 continue / break / return / throw 结尾，会贯穿到下一项');
+    else throw new Reject2("fallthrough", 'case "' + key + '" 没有以 continue / break / return / throw 结尾，会贯穿到下一项');
     const keep = term === "continue" || term === "break" ? cons.slice(0, -1) : cons;
     for (const s of keep) {
-      if (isLexicalTopLevel(s)) throw new Reject$1("lexical-declaration", 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
-      if (libExports.isExpressionStatement(s) && libExports.isStringLiteral(s.expression)) throw new Reject$1("directive-like", 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
-      if (hasEscapingJump(s)) throw new Reject$1("jump-unknown", 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
+      if (isLexicalTopLevel(s)) throw new Reject2("lexical-declaration", 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
+      if (libExports.isExpressionStatement(s) && libExports.isStringLiteral(s.expression)) throw new Reject2("directive-like", 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
+      if (hasEscapingJump(s)) throw new Reject2("jump-unknown", 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
     }
     executed.push(key);
     segments.push({ key, clause, stmts: keep });
@@ -1007,29 +2546,30 @@ function analyse(loopPath, sw, disc) {
   const dropped = sw.cases.filter((_, i) => !visited.has(i));
   for (const c of dropped) {
     if (c.consequent.some(isLexicalTopLevel)) {
-      throw new Reject$1("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
+      throw new Reject2("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
     }
     if (c.consequent.some(hasHoistedDeclaration)) {
-      throw new Reject$1("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
+      throw new Reject2("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
     }
   }
-  return { loopPath, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
+  if (!literal && dropped.length) throw new Reject2("order-not-literal", "间接顺序表没有执行到所有分支");
+  return { loopPath, indirect: !literal, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
 }
 function apply(plan) {
   const { loopPath } = plan;
   const loop = loopPath.node;
   const record2 = {
-    loop: range$1(loop),
+    loop: range(loop),
     line: loop.loc?.start.line ?? 0,
     column: loop.loc?.start.column ?? -1,
     orderTable: plan.orderTable,
     startIndex: plan.startIndex,
     executed: plan.executed,
     exit: plan.exit,
-    segments: plan.segments.map((s) => ({ key: s.key, caseRange: range$1(s.clause), statements: s.stmts.map(range$1) })),
-    removedDeclarators: [range$1(plan.orderBinding.path.node), range$1(plan.indexBinding.path.node)],
+    segments: plan.segments.map((s) => ({ key: s.key, caseRange: range(s.clause), statements: s.stmts.map(range) })),
+    removedDeclarators: [range(plan.orderBinding.path.node), range(plan.indexBinding.path.node)],
     droppedCases: plan.dropped.map((c) => c.test.value),
-    assumptions: DISPATCH_ASSUMPTIONS,
+    assumptions: plan.indirect ? [...DISPATCH_ASSUMPTIONS, ...OBJECT_ASSUMPTIONS, "局部顺序表使用标准的 parseInt、数组 push 和 shift"] : DISPATCH_ASSUMPTIONS,
     original: generate(loop, { compact: true }).code.slice(0, 160)
   };
   const out = [];
@@ -1071,6 +2611,7 @@ function unflattenFixedDispatchers(ast) {
   freshScopes(ast);
   const applied = [];
   const rejected = [];
+  const orders = new DispatchOrders();
   const seen = /* @__PURE__ */ new WeakSet();
   const onLoop = (path) => {
     const loop = path.node;
@@ -1079,10 +2620,10 @@ function unflattenFixedDispatchers(ast) {
     const d = dispatchOf(loop);
     if (!d) return;
     try {
-      applied.push(apply(analyse(path, d.sw, d.disc)));
+      applied.push(apply(analyse(path, d.sw, d.disc, orders)));
     } catch (e) {
-      if (!(e instanceof Reject$1)) throw e;
-      rejected.push({ loop: range$1(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
+      if (!(e instanceof Reject2)) throw e;
+      rejected.push({ loop: range(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
     }
   };
   traverseWhere(ast, (n) => (n.type === "WhileStatement" || n.type === "ForStatement") && dispatchOf(n) !== null, {
@@ -1548,619 +3089,26 @@ function buildStats(applied, rejected) {
     byReason
   };
 }
-class Reject2 extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-const range = (n) => ({
-  start: n && typeof n.start === "number" ? n.start : null,
-  end: n && typeof n.end === "number" ? n.end : null
-});
-const compact$1 = (n) => generate(n, { compact: true }).code.slice(0, 200);
-function stripLoc(n) {
-  libExports.traverseFast(n, (x) => {
-    x.start = void 0;
-    x.end = void 0;
-    x.loc = null;
-    delete x.extra?.parenthesized;
-  });
-  return n;
-}
-const isLiteralValue = (v) => libExports.isStringLiteral(v) || libExports.isNumericLiteral(v) || libExports.isBooleanLiteral(v) || libExports.isNullLiteral(v) || libExports.isUnaryExpression(v, { operator: "-" }) && libExports.isNumericLiteral(v.argument);
-const evalCache = /* @__PURE__ */ new WeakMap();
-function evalBlocksProof(block, name, ownKeys) {
-  let byName = evalCache.get(block);
-  if (!byName) {
-    byName = /* @__PURE__ */ new Map();
-    evalCache.set(block, byName);
-  }
-  const ck = name + "|" + [...ownKeys].join(",");
-  if (byName.has(ck)) return byName.get(ck);
-  let reason = null;
-  libExports.traverseFast(block, (n) => {
-    if (reason) return;
-    if (libExports.isWithStatement(n)) {
-      reason = "所在函数里有 with 语句";
-      return;
-    }
-    if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
-    const arg = n.arguments[0];
-    if (n.arguments.length !== 1 || !libExports.isStringLiteral(arg)) {
-      reason = "所在函数里有参数不是字符串字面量的直接 eval，执行的代码未知";
-      return;
-    }
-    reason = evalCodeProblem(arg.value, name, ownKeys);
-  });
-  byName.set(ck, reason);
-  return reason;
-}
-function evalCodeProblem(code, name, ownKeys) {
-  let ast;
-  try {
-    ast = parseCode(code);
-  } catch {
-    return "直接 eval 的字符串无法解析";
-  }
-  let problem = null;
-  traverse$3(ast, {
-    Program(p) {
-      for (const [bn, b] of Object.entries(p.scope.bindings)) {
-        if (bn === name && (b.kind === "var" || b.kind === "hoisted")) problem = "直接 eval 的代码声明了 " + name + "，会改写原绑定";
-      }
-    },
-    WithStatement() {
-      problem = problem ?? "直接 eval 的代码里有 with";
-    },
-    FunctionDeclaration(p) {
-      if (p.node.id && p.node.id.name === name && !p.getFunctionParent()) problem = problem ?? "直接 eval 的代码里（块中）声明了函数 " + name + "，会改写原绑定";
-    },
-    CallExpression(p) {
-      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) problem = problem ?? "直接 eval 的代码里还有直接 eval";
-    },
-    Identifier(p) {
-      if (problem || p.node.name !== name || !p.isReferencedIdentifier()) return;
-      if (p.scope.getBinding(name)) return;
-      const m = p.parentPath;
-      if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== p.node || isWriteContext(m)) {
-        problem = "直接 eval 的代码里 " + name + " 被写入或传出";
-        return;
-      }
-      const k = constKeyOf(m);
-      if (k !== null && MUTATOR_KEYS.has(k)) problem = "直接 eval 的代码里调用了会改写对象的内置方法 " + k;
-      else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = "直接 eval 的代码里以 " + name + " 为 this 调用继承的方法 " + k;
-    }
-  });
-  return problem;
-}
-function usesThis(fn) {
-  let found = false;
-  const visit = (n) => {
-    if (found) return;
-    if (libExports.isThisExpression(n)) {
-      found = true;
-      return;
-    }
-    if (libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
-      found = true;
-      return;
-    }
-    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
-      const v = n[k];
-      for (const c of Array.isArray(v) ? v : v ? [v] : []) {
-        if (!c || typeof c.type !== "string") continue;
-        if (libExports.isFunction(c) && !libExports.isArrowFunctionExpression(c)) continue;
-        visit(c);
-      }
-    }
-  };
-  for (const p of fn.params) visit(p);
-  visit(fn.body);
-  return found;
-}
-const proxyCache = /* @__PURE__ */ new WeakMap();
-function proxySpecOf(fn, scope) {
-  if (!proxyCache.has(fn)) proxyCache.set(fn, computeProxySpec(fn));
-  const spec = proxyCache.get(fn);
-  return spec && aliasReadsSafe(spec, scope) ? spec : null;
-}
-function aliasReadsSafe(spec, scope) {
-  return spec.aliasReads.every((name) => {
-    if (spec.params.includes(name)) return true;
-    const b = scope.getBinding(name);
-    return !!b && (b.kind === "var" || b.kind === "hoisted" || b.kind === "param");
-  });
-}
-function computeProxySpec(fn) {
-  if (!libExports.isFunctionExpression(fn) || fn.async || fn.generator) return null;
-  const params = [];
-  for (const p of fn.params) {
-    if (!libExports.isIdentifier(p) || params.includes(p.name) || p.name === "arguments") return null;
-    params.push(p.name);
-  }
-  if (fn.body.body.length === 0 || fn.body.directives && fn.body.directives.length > 0) return null;
-  const aliasReads = [];
-  for (const st of fn.body.body.slice(0, -1)) {
-    if (!libExports.isVariableDeclaration(st) || st.kind !== "var") return null;
-    for (const d of st.declarations) {
-      if (!libExports.isIdentifier(d.id) || params.includes(d.id.name) || d.id.name === "arguments") return null;
-      if (d.init == null) continue;
-      if (!libExports.isIdentifier(d.init)) return null;
-      if (!fn.body.body.some((x) => libExports.isVariableDeclaration(x) && x.declarations.some((y) => libExports.isIdentifier(y.id) && y.id.name === d.init.name))) aliasReads.push(d.init.name);
-    }
-  }
-  const ret = fn.body.body[fn.body.body.length - 1];
-  if (!libExports.isReturnStatement(ret) || !ret.argument) return null;
-  const expr = ret.argument;
-  const order = [];
-  const conditional = /* @__PURE__ */ new Set();
-  const typeofParams = /* @__PURE__ */ new Set();
-  let ok = true;
-  const effect = () => {
-    if (order.length < params.length) ok = false;
-  };
-  const visit = (n, cond) => {
-    if (!ok) return;
-    if (libExports.isIdentifier(n)) {
-      if (!params.includes(n.name)) {
-        ok = false;
-        return;
-      }
-      order.push(n.name);
-      if (cond) conditional.add(n.name);
-      return;
-    }
-    if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return;
-    if (libExports.isUnaryExpression(n) && n.operator !== "delete") {
-      if (n.operator === "typeof" && libExports.isIdentifier(n.argument)) typeofParams.add(n.argument.name);
-      visit(n.argument, cond);
-      if (n.operator === "+" || n.operator === "-" || n.operator === "~") effect();
-      return;
-    }
-    if (libExports.isBinaryExpression(n)) {
-      if (libExports.isPrivateName(n.left)) {
-        ok = false;
-        return;
-      }
-      visit(n.left, cond);
-      visit(n.right, cond);
-      if (n.operator !== "===" && n.operator !== "!==") effect();
-      return;
-    }
-    if (libExports.isLogicalExpression(n)) {
-      visit(n.left, cond);
-      visit(n.right, true);
-      return;
-    }
-    if (libExports.isConditionalExpression(n)) {
-      visit(n.test, cond);
-      visit(n.consequent, true);
-      visit(n.alternate, true);
-      return;
-    }
-    if (libExports.isCallExpression(n) || libExports.isNewExpression(n)) {
-      if (libExports.isV8IntrinsicIdentifier(n.callee) || libExports.isSuper(n.callee)) {
-        ok = false;
-        return;
-      }
-      visit(n.callee, cond);
-      for (const a of n.arguments) {
-        if (!libExports.isExpression(a)) {
-          ok = false;
-          return;
-        }
-        visit(a, cond);
-      }
-      effect();
-      return;
-    }
-    if (libExports.isMemberExpression(n)) {
-      visit(n.object, cond);
-      if (n.computed) visit(n.property, cond);
-      else if (!libExports.isIdentifier(n.property)) ok = false;
-      effect();
-      return;
-    }
-    ok = false;
-  };
-  visit(expr, false);
-  if (!ok) return null;
-  if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
-  return { params, expr, conditional, typeofParams, aliasReads };
-}
-function isSafeArg(arg) {
-  const n = arg.node;
-  if (libExports.isUnaryExpression(n) && (n.operator === "!" || n.operator === "typeof" || n.operator === "void")) return isSafeArg(arg.get("argument"));
-  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return true;
-  if (libExports.isIdentifier(n)) {
-    const b = arg.scope.getBinding(n.name);
-    return !!b && (b.kind === "var" || b.kind === "param" || b.kind === "hoisted");
-  }
-  return false;
-}
-function instantiate(spec, args) {
-  const byName = new Map(spec.params.map((p, i) => [p, args[i]]));
-  const build = (n, parent, key) => {
-    if (libExports.isIdentifier(n) && !(parent && libExports.isMemberExpression(parent) && key === "property" && !parent.computed)) {
-      const arg = byName.get(n.name);
-      const inCalleeSlot = !!parent && ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && key === "callee");
-      if (inCalleeSlot && (libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg) || libExports.isIdentifier(arg, { name: "eval" }))) {
-        return libExports.sequenceExpression([libExports.numericLiteral(0), arg]);
-      }
-      return arg;
-    }
-    const copy = { ...n };
-    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
-      const v = n[k];
-      if (Array.isArray(v)) copy[k] = v.map((c) => c && typeof c.type === "string" ? build(c, n, k) : c);
-      else if (v && typeof v.type === "string") copy[k] = build(v, n, k);
-    }
-    copy.start = void 0;
-    copy.end = void 0;
-    copy.loc = null;
-    copy.leadingComments = null;
-    copy.trailingComments = null;
-    copy.innerComments = null;
-    if (copy.extra) copy.extra = { ...copy.extra, parenthesized: false };
-    return copy;
-  };
-  return build(spec.expr, null, null);
-}
-function staticKey(m) {
-  if (!m.computed && libExports.isIdentifier(m.property)) return m.property.name;
-  if (m.computed && libExports.isStringLiteral(m.property)) return m.property.value;
-  return null;
-}
-const MUTATOR_KEYS = /* @__PURE__ */ new Set(["__defineGetter__", "__defineSetter__", "__proto__"]);
-const OBJECT_ASSUMPTIONS = [
-  "动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上",
-  "页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
-];
-function constKeyOf(m) {
-  const node = m.node;
-  if (!node.computed) return libExports.isIdentifier(node.property) ? node.property.name : null;
-  if (libExports.isStringLiteral(node.property)) return node.property.value;
-  if (libExports.isNumericLiteral(node.property)) return String(node.property.value);
-  try {
-    const r = m.get("property").evaluate();
-    if (r.confident && (typeof r.value === "string" || typeof r.value === "number")) return String(r.value);
-  } catch {
-  }
-  return null;
-}
-function isCalleeSlot(m) {
-  const p = m.parentPath;
-  if (!p) return false;
-  if ((p.isCallExpression() || p.isOptionalCallExpression() || p.isNewExpression()) && p.node.callee === m.node) return true;
-  if (p.isTaggedTemplateExpression() && p.node.tag === m.node) return true;
-  return false;
-}
-function isWriteContext(m) {
-  const p = m.parentPath;
-  if (!p) return false;
-  if (p.isAssignmentExpression() && p.node.left === m.node) return true;
-  if (p.isUpdateExpression()) return true;
-  if (p.isUnaryExpression({ operator: "delete" })) return true;
-  if ((p.isForInStatement() || p.isForOfStatement()) && p.node.left === m.node) return true;
-  if (p.isArrayPattern() || p.isRestElement() || p.isAssignmentPattern() && p.node.left === m.node) return true;
-  if (p.isObjectProperty() && p.parentPath?.isObjectPattern() && p.node.value === m.node) return true;
-  return false;
-}
-function checkInert(stmt, fnScope, upTo) {
-  const roots = upTo !== void 0 && stmt.isVariableDeclaration() ? stmt.get("declarations").slice(0, upTo + 1) : [stmt];
-  for (const root of roots) root.traverse({
-    Function(p) {
-      let q = p;
-      while (q && q.parentPath && (q.parentPath.isObjectProperty() || q.parentPath.isObjectExpression() || q.parentPath.isArrayExpression())) q = q.parentPath;
-      if (!q || !q.parentPath || !q.parentPath.isVariableDeclarator() || q.key !== "init") {
-        throw new Reject2("init-runs-local-code", "声明里的函数表达式不是直接存进变量（可能在对象建好之前被外部代码调用）");
-      }
-      p.skip();
-    },
-    Class(p) {
-      throw new Reject2("init-runs-local-code", "声明里有类定义（静态字段 / 静态块会在声明时执行）");
-    },
-    CallExpression(p) {
-      if (libExports.isFunction(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即调用了本函数里的函数");
-      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) throw new Reject2("init-runs-local-code", "对象建好之前，声明里有直接 eval，它的代码能调用本函数里的函数");
-    },
-    NewExpression(p) {
-      if (libExports.isFunction(p.node.callee) || libExports.isClass(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即构造了本函数里的函数");
-    },
-    TaggedTemplateExpression(p) {
-      if (libExports.isFunction(p.node.tag)) throw new Reject2("init-runs-local-code", "声明里立即调用了本函数里的函数");
-    },
-    Identifier(p) {
-      if (!p.isReferencedIdentifier()) return;
-      const b = p.scope.getBinding(p.node.name);
-      if (!b || b.scope !== fnScope) return;
-      if (b.kind === "param") return;
-      const parent = p.parentPath;
-      const isCallee2 = !!parent && (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === p.node;
-      if (isCallee2 && b.path.isVariableDeclarator()) {
-        const init = b.path.node.init;
-        if (libExports.isIdentifier(init)) {
-          const ob = b.path.scope.getBinding(init.name);
-          if (!ob || ob.scope !== fnScope) return;
-        }
-      }
-      throw new Reject2("init-runs-local-code", "对象建好之前，声明里读取或调用了本函数里的 " + p.node.name);
-    }
-  });
-}
-function prove(info) {
-  const { binding, declPath, name } = info;
-  if (libExports.isProgram(binding.scope.block)) throw new Reject2("global-binding", name + " 声明在脚本顶层，是全局变量，别的脚本可能改写");
-  if (binding.path.node !== declPath.node || !["var", "let", "const"].includes(binding.kind)) throw new Reject2("reassigned", name + " 不是这条声明定义的变量");
-  if (binding.constantViolations.length > 0) throw new Reject2("reassigned", name + " 在别处被重新赋值或重复声明");
-  const stmt = declPath.parentPath;
-  const body = stmt.parentPath;
-  const fn = body?.parentPath;
-  if (!stmt.isVariableDeclaration() || !body?.isBlockStatement() || !fn?.isFunction() || stmt.listKey !== "body" || typeof stmt.key !== "number") {
-    throw new Reject2("not-function-top", name + " 的声明不在函数体的语句列表里");
-  }
-  const ownKeys = /* @__PURE__ */ new Set();
-  for (const p of declPath.node.init.properties) {
-    if (libExports.isObjectProperty(p) && !p.computed) {
-      if (libExports.isIdentifier(p.key)) ownKeys.add(p.key.name);
-      else if (libExports.isStringLiteral(p.key)) ownKeys.add(p.key.value);
-    }
-  }
-  const evalProblem = evalBlocksProof(fn.node, name, ownKeys);
-  if (evalProblem) throw new Reject2("eval-or-with", evalProblem + "，绑定分析不可信");
-  if (!fn.node.params.every((p) => libExports.isIdentifier(p))) throw new Reject2("non-simple-params", "函数参数有默认值、解构或剩余参数");
-  const siblings = body.get("body");
-  for (let i = 0; i < stmt.key; i++) {
-    const s = siblings[i];
-    if (s.isFunctionDeclaration()) continue;
-    if (s.isVariableDeclaration()) {
-      checkInert(s, fn.scope);
-      continue;
-    }
-    try {
-      checkInert(s, fn.scope);
-    } catch (e) {
-      if (e instanceof Reject2) throw new Reject2("not-function-top", name + " 的声明之前有会执行的语句（第 " + (i + 1) + " 条），它能碰到本函数里的东西：" + e.message.replace(/^对象建好之前，声明里/, ""));
-      throw e;
-    }
-  }
-  checkInert(stmt, fn.scope, stmt.node.declarations.indexOf(declPath.node));
-  const obj = declPath.node.init;
-  for (const p of obj.properties) {
-    if (!libExports.isObjectProperty(p) || p.computed) throw new Reject2("non-plain-literal", "对象字面量里有计算键、方法、getter/setter 或展开");
-    const key = libExports.isIdentifier(p.key) ? p.key.name : libExports.isStringLiteral(p.key) ? p.key.value : null;
-    if (key === null) throw new Reject2("non-plain-literal", "对象字面量里有数字等非字符串键");
-    if (key === "__proto__") throw new Reject2("non-plain-literal", "对象字面量设置了 __proto__");
-    if (info.props.has(key)) throw new Reject2("duplicate-key", "属性 " + key + " 出现了两次");
-    if (!libExports.isExpression(p.value)) throw new Reject2("non-plain-literal", "属性 " + key + " 的值不是表达式");
-    if (libExports.isFunction(p.value) && !libExports.isArrowFunctionExpression(p.value) && usesThis(p.value)) {
-      throw new Reject2("function-uses-this", "属性 " + key + " 的函数用到了 this（或有直接 eval，字符串里可能用 this），调用时可能改写对象");
-    }
-    info.props.set(key, { prop: p, value: p.value });
-  }
-  for (const r of binding.referencePaths) {
-    const m = r.parentPath;
-    if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== r.node) {
-      throw new Reject2("escapes", name + " 本身被传出、赋值或参与运算（第 " + (r.node.loc?.start.line ?? "?") + " 行），可能在别处被改写");
-    }
-    if (isWriteContext(m)) throw new Reject2("written", name + " 的属性被写入、自增或删除（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
-    const k = constKeyOf(m);
-    if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
-      throw new Reject2("written", name + "." + k + " 是会改写对象的内置方法（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
-    }
-    if (k !== null && !info.props.has(k) && isCalleeSlot(m)) {
-      throw new Reject2("escapes", "以 " + name + " 为 this 调用继承的方法 " + k + "（例如 valueOf 会返回对象本身，第 " + (r.node.loc?.start.line ?? "?") + " 行），对象可能被泄漏后改写");
-    }
-  }
-}
-const RESERVED_KEY_WORDS = /* @__PURE__ */ new Set(["__proto__", "constructor"]);
-function inertValue(n) {
-  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n) || libExports.isBigIntLiteral(n)) return true;
-  if (libExports.isTemplateLiteral(n)) return n.expressions.length === 0;
-  if (libExports.isFunctionExpression(n) || libExports.isArrowFunctionExpression(n)) return true;
-  if (libExports.isUnaryExpression(n)) return n.operator !== "delete" && n.operator !== "typeof" && inertValue(n.argument);
-  if (libExports.isBinaryExpression(n)) return !libExports.isPrivateName(n.left) && n.operator !== "in" && n.operator !== "instanceof" && inertValue(n.left) && inertValue(n.right);
-  if (libExports.isLogicalExpression(n)) return inertValue(n.left) && inertValue(n.right);
-  return false;
-}
-const objectInit = (n) => n.type === "VariableDeclarator" && libExports.isIdentifier(n.id) && libExports.isObjectExpression(n.init);
-function assemblyKey(a, name) {
-  if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name })) return null;
-  const m = a.left;
-  const k = m.computed ? libExports.isStringLiteral(m.property) ? m.property.value : null : libExports.isIdentifier(m.property) ? m.property.name : null;
-  return k === null || k === "__proto__" ? null : k;
-}
-function foldObjectAssembly(ast) {
-  const plans = [];
-  const empties = /* @__PURE__ */ new Set();
-  walk$1(ast, (n) => {
-    if (n.type !== "BlockStatement") return;
-    const l = n.body;
-    for (let i = 0; i + 1 < l.length; i++) {
-      const d = l[i], next = l[i + 1];
-      if (!libExports.isVariableDeclaration(d) || !libExports.isExpressionStatement(next)) continue;
-      const x = d.declarations[d.declarations.length - 1], to = libExports.isSequenceExpression(next.expression) ? next.expression.expressions : [next.expression];
-      if (objectInit(x) && x.init.properties.length === 0 && to.every((a) => assemblyKey(a, x.id.name) !== null)) empties.add(x);
-    }
-  });
-  traverseWhere(ast, (n) => empties.has(n), {
-    VariableDeclarator(dp) {
-      const id = dp.node.id;
-      const init = dp.node.init;
-      if (!libExports.isIdentifier(id) || !libExports.isObjectExpression(init) || init.properties.length > 0) return;
-      const decl = dp.parentPath;
-      if (!decl?.isVariableDeclaration() || decl.node.declarations[decl.node.declarations.length - 1] !== dp.node) return;
-      const block = decl.parentPath;
-      if (!block?.isBlockStatement() || !block.parentPath?.isFunction() || typeof decl.key !== "number") return;
-      const name = id.name;
-      const binding = dp.scope.getBinding(name);
-      if (!binding || binding.path.node !== dp.node || binding.constantViolations.length > 0) return;
-      const stmts = block.node.body;
-      const props = [];
-      const keys = [];
-      let i = decl.key + 1;
-      for (; i < stmts.length; i++) {
-        const st = stmts[i];
-        if (!libExports.isExpressionStatement(st)) break;
-        const parts = libExports.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
-        const ks = parts.map((a) => assemblyKey(a, name));
-        if (ks.some((k) => k === null)) break;
-        for (let j = 0; j < parts.length; j++) {
-          const k = ks[j];
-          const v = parts[j].right;
-          if (keys.includes(k) || !inertValue(v)) return;
-          keys.push(k);
-          props.push(libExports.objectProperty(/^[A-Za-z_$][\w$]*$/.test(k) && !RESERVED_KEY_WORDS.has(k) ? libExports.identifier(k) : libExports.stringLiteral(k), v));
-        }
-      }
-      if (props.length === 0) return;
-      const assembled = stmts.slice(decl.key + 1, i);
-      const inside2 = (n) => assembled.some((x) => n.start != null && x.start != null && x.end != null && n.start >= x.start && n.end <= x.end);
-      const valueRefs = binding.referencePaths.filter((r) => inside2(r.node) && !(r.parentPath?.isMemberExpression() && r.parentPath.parentPath?.isAssignmentExpression() && r.parentPath.parentPath.node.left === r.parentPath.node));
-      const outsideRefs = binding.referencePaths.filter((r) => !inside2(r.node));
-      let alias = null;
-      const next = stmts[i];
-      if (valueRefs.length === 0 && outsideRefs.length === 1 && libExports.isVariableDeclaration(next) && next.declarations.length === 1) {
-        const ad = next.declarations[0];
-        if (libExports.isIdentifier(ad.id) && libExports.isIdentifier(ad.init, { name }) && outsideRefs[0].node === ad.init) alias = ad;
-      }
-      plans.push({ name, decl: decl.node, dp: dp.node, block: block.node, assembled, props, keys, alias });
-    }
-  });
-  const out = [];
-  for (const p of plans) {
-    const body = p.block.body;
-    const di = body.indexOf(p.decl);
-    if (di < 0 || p.assembled.some((x, k) => body[di + 1 + k] !== x)) continue;
-    const init = p.dp.init;
-    init.properties.push(...p.props);
-    const first = p.assembled[0];
-    const last = p.assembled[p.assembled.length - 1];
-    let objectName = p.name;
-    if (p.alias && body[di + 1 + p.assembled.length] && body[di + 1 + p.assembled.length].declarations?.[0] === p.alias) {
-      p.alias.init = init;
-      p.decl.declarations.pop();
-      objectName = p.alias.id.name;
-    }
-    body.splice(di + 1, p.assembled.length);
-    if (p.decl.declarations.length === 0) body.splice(di, 1);
-    out.push({
-      kind: "object-assembly",
-      object: objectName,
-      key: p.keys.slice(0, 6).join(",") + (p.keys.length > 6 ? ",…" : ""),
-      range: { start: first.start ?? null, end: last.end ?? null },
-      original: compact$1(first).slice(0, 120),
-      replaced: "并入对象字面量 " + objectName + " = {…}（" + p.keys.length + " 个属性" + (objectName !== p.name ? "，去掉中间变量 " + p.name : "") + "）",
-      objectRange: range(init),
-      propertyRange: range(init)
-    });
-  }
-  if (out.length) traverse$3.cache?.clear?.();
-  return out;
-}
-function inlineReadOnlyObjects(ast) {
-  freshScopes(ast);
-  const applied = [...foldObjectAssembly(ast)];
-  if (applied.length) traverse$3.cache?.clear?.();
-  const rejected = [];
-  const proven = [];
-  const candidates = [];
-  const used = /* @__PURE__ */ new Set();
-  walk$1(ast, (n) => {
-    if (n.type === "MemberExpression" && libExports.isIdentifier(n.object)) {
-      const k = staticKey(n);
-      if (k !== null) used.add(n.object.name + "." + k);
-    }
-  });
-  const inUse = (n) => objectInit(n) && n.init.properties.some((p) => libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) ? used.has(n.id.name + "." + p.key.name) : libExports.isStringLiteral(p.key) && used.has(n.id.name + "." + p.key.value)));
-  traverseWhere(ast, inUse, {
-    VariableDeclarator(p) {
-      if (inUse(p.node)) candidates.push(p);
-    }
-  });
-  for (const declPath of candidates) {
-    const name = declPath.node.id.name;
-    const binding = declPath.scope.getBinding(name);
-    if (!binding) continue;
-    const info = { name, declPath, binding, props: /* @__PURE__ */ new Map() };
-    const plainKeys = /* @__PURE__ */ new Map();
-    for (const p of declPath.node.init.properties) {
-      if (libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) || libExports.isStringLiteral(p.key))) {
-        plainKeys.set(libExports.isIdentifier(p.key) ? p.key.name : p.key.value, p.value);
-      }
-    }
-    const work = binding.referencePaths.filter((r) => {
-      const m = r.parentPath;
-      if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
-      const key = staticKey(m.node);
-      const v = key === null ? void 0 : plainKeys.get(key);
-      if (!v) return false;
-      const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
-      return callee ? proxySpecOf(v, declPath.scope) !== null : isLiteralValue(v) && !isWriteContext(m);
-    });
-    if (work.length === 0) continue;
-    const objectRange = range(declPath.node);
-    const loc = { line: declPath.node.loc?.start.line ?? 0, column: declPath.node.loc?.start.column ?? -1 };
-    try {
-      prove(info);
-    } catch (e) {
-      if (!(e instanceof Reject2)) throw e;
-      rejected.push({ object: name, objectRange, ...loc, code: e.code, message: e.message });
-      continue;
-    }
-    proven.push({ object: name, objectRange, ...loc, assumptions: OBJECT_ASSUMPTIONS });
-    const depth = (p) => {
-      let d = 0;
-      for (let q = p; q; q = q.parentPath) d++;
-      return d;
-    };
-    const target = (r) => {
-      const m = r.parentPath;
-      const c = m.parentPath;
-      return c?.isCallExpression() && c.node.callee === m.node ? c : m;
-    };
-    const refs = work.map((r) => ({ r, d: depth(target(r)) })).sort((a, b) => b.d - a.d).map((x) => x.r);
-    const attached2 = (p) => {
-      const c = p.container;
-      return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
-    };
-    for (const r of refs) {
-      const m = r.parentPath;
-      if (!m.node || m.node.object !== r.node || !attached2(m)) continue;
-      const key = staticKey(m.node);
-      const entry = info.props.get(key);
-      const call = m.parentPath;
-      if (call?.isCallExpression() && call.node.callee === m.node) {
-        const spec = proxySpecOf(entry.value, declPath.scope);
-        if (!spec || call.node.optional || !attached2(call)) continue;
-        const args = call.node.arguments;
-        if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;
-        const argPaths = call.get("arguments");
-        if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
-        if (spec.params.some((p, i) => spec.typeofParams.has(p) && libExports.isIdentifier(args[i]) && !argPaths[i].scope.getBinding(args[i].name))) continue;
-        const before = { range: range(call.node), original: compact$1(call.node) };
-        const next = instantiate(spec, args);
-        call.replaceWith(next);
-        applied.push({ kind: "object-proxy-call", object: name, key, range: before.range, original: before.original, replaced: compact$1(next), objectRange, propertyRange: range(entry.prop) });
-      } else if (isLiteralValue(entry.value)) {
-        const before = { range: range(m.node), original: compact$1(m.node) };
-        const next = stripLoc(libExports.cloneNode(entry.value, true));
-        m.replaceWith(next);
-        applied.push({ kind: "object-constant", object: name, key, range: before.range, original: before.original, replaced: compact$1(next), objectRange, propertyRange: range(entry.prop) });
-      }
-    }
-  }
-  return { applied, rejected, proven };
-}
-const HOSTS = /* @__PURE__ */ new Set(["window", "globalThis", "self", "top", "parent", "frames"]);
+const CURRENT_HOSTS = /* @__PURE__ */ new Set(["window", "globalThis", "self", "frames"]);
+const HOSTS = /* @__PURE__ */ new Set([...CURRENT_HOSTS, "top", "parent"]);
 const CODE = /* @__PURE__ */ new Set(["eval", "Function", "setTimeout", "setInterval"]);
 const identity = (scope, name) => scope.getBinding(name) ?? name;
 const global = (s) => typeof s === "string" || s.scope.path.isProgram();
 const keyOf$2 = (m) => !m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) ? m.property.value : null;
 const empty = (n) => libExports.isObjectExpression(n) && !n.properties.length;
 const namespace = (n) => libExports.isObjectExpression(n) && (!n.properties.length || n.properties.some((p) => libExports.isObjectProperty(p) && libExports.isIdentifier(p.value)));
-function executionOrder(body) {
+function installsFunctionsOnly(p) {
+  const { callee, arguments: args } = p.node;
+  if (args.length || !libExports.isFunctionExpression(callee) || callee.async || callee.generator || !callee.params.every((x) => libExports.isIdentifier(x))) return false;
+  const scope = p.get("callee").scope;
+  return callee.body.body.every((s) => {
+    if (libExports.isFunctionDeclaration(s) || libExports.isEmptyStatement(s)) return true;
+    if (!libExports.isExpressionStatement(s) || !libExports.isAssignmentExpression(s.expression, { operator: "=" })) return false;
+    const { left, right } = s.expression;
+    return libExports.isMemberExpression(left, { computed: false }) && libExports.isIdentifier(left.property) && left.property.name !== "__proto__" && libExports.isIdentifier(left.object) && CURRENT_HOSTS.has(left.object.name) && !scope.getBinding(left.object.name) && (libExports.isFunctionExpression(right) || libExports.isArrowFunctionExpression(right));
+  });
+}
+function executionOrder(body, initializers) {
   const items = [];
   const append = (n) => {
     if (libExports.isExpressionStatement(n)) append(n.expression);
@@ -2172,19 +3120,19 @@ function executionOrder(body) {
   const index = new Map(items.map((n, i) => [n, i]));
   const inert = (x) => !x || libExports.isIdentifier(x) || libExports.isFunctionExpression(x) || libExports.isArrowFunctionExpression(x) || libExports.isLiteral(x) && !libExports.isTemplateLiteral(x);
   const firstEffect = items.findIndex((n) => {
-    if (libExports.isFunctionDeclaration(n) || libExports.isEmptyStatement(n)) return false;
+    if (libExports.isFunctionDeclaration(n) || libExports.isEmptyStatement(n) || initializers.has(n)) return false;
     const v = libExports.isVariableDeclarator(n) && libExports.isIdentifier(n.id) ? n.init : libExports.isAssignmentExpression(n, { operator: "=" }) && libExports.isIdentifier(n.left) ? n.right : n;
     return !inert(v) && !(libExports.isObjectExpression(v) && v.properties.every((p) => libExports.isObjectProperty(p) && !p.computed && inert(p.value)));
   });
   return { items, index, firstEffect };
 }
-function after(read, order, at2, rotation = -1) {
+function after(read, order, at2, rotation2 = -1) {
   for (let p = read; p; p = p.parentPath) {
     const i = order.index.get(p.node);
     if (i === void 0) continue;
     if (i <= at2) return false;
     const effect = order.firstEffect;
-    return !p.isFunctionDeclaration() || effect < 0 || effect > at2 || effect === rotation && at2 === rotation + 1;
+    return !p.isFunctionDeclaration() || effect < 0 || effect > at2 || effect === rotation2 && at2 === rotation2 + 1;
   }
   return false;
 }
@@ -2229,9 +3177,19 @@ function dynamicCode(p, name, risks) {
   }
   risks.push({ scope, names, reason: name + " 的字符串引用了相关名字" });
 }
+function hostSelfAssignment(a) {
+  const { left, right } = a.node;
+  if (!libExports.isIdentifier(left) || !HOSTS.has(left.name) || a.scope.getBinding(left.name)) return false;
+  const sameHost = libExports.isThisExpression(right) ? CURRENT_HOSTS.has(left.name) : libExports.isIdentifier(right, { name: left.name });
+  if (!sameHost) return false;
+  let stmt = a.parentPath;
+  while (stmt?.isSequenceExpression()) stmt = stmt.parentPath;
+  return !!stmt?.isExpressionStatement() && stmt.parentPath.isProgram({ sourceType: "script" });
+}
 function hostUse(p, risks, properties) {
   const up = p.parentPath;
   if (!up) return;
+  if (up.isSequenceExpression() && up.node.expressions.at(-1) === p.node) return hostUse(up, risks, properties);
   const unknown = () => {
     risks.push({ scope: null, names: null, reason: "全局对象被传出或使用了动态键" });
   };
@@ -2258,9 +3216,9 @@ function inlineNamespaceAlias(ast, globals) {
     if (libExports.isAssignmentExpression(n) && libExports.isMemberExpression(n.left) && libExports.isIdentifier(n.right)) targets.add(n.right.name);
     const obj = libExports.isVariableDeclarator(n) ? n.init : libExports.isAssignmentExpression(n) ? n.right : null;
     if (!namespace(obj)) return;
-    const id = libExports.isVariableDeclarator(n) ? n.id : n.left;
-    if (!libExports.isIdentifier(id)) return;
-    names.add(id.name);
+    const id2 = libExports.isVariableDeclarator(n) ? n.id : n.left;
+    if (!libExports.isIdentifier(id2)) return;
+    names.add(id2.name);
     for (const prop of obj.properties) if (libExports.isObjectProperty(prop) && libExports.isIdentifier(prop.value)) targets.add(prop.value.name);
   });
   if (!names.size || !targets.size) return { applied, rejected };
@@ -2273,9 +3231,10 @@ function inlineNamespaceAlias(ast, globals) {
   const unsafeReceivers = /* @__PURE__ */ new Set();
   const risks = [];
   const properties = /* @__PURE__ */ new Map();
+  const initializers = /* @__PURE__ */ new Set();
   const orders = /* @__PURE__ */ new Map();
   function orderOf(body) {
-    if (!orders.has(body)) orders.set(body, executionOrder(body));
+    if (!orders.has(body)) orders.set(body, executionOrder(body, initializers));
     return orders.get(body);
   }
   function initialized(s, c, at2) {
@@ -2290,14 +3249,14 @@ function inlineNamespaceAlias(ast, globals) {
     if (start === void 0) return false;
     return c.body === parent.node ? start < at2 : after(c.path, order, start);
   }
-  function collect(p, id, value) {
-    if (!libExports.isIdentifier(id) || !namespace(value)) return;
-    const symbol = identity(p.scope, id.name);
+  function collect(p, id2, value) {
+    if (!libExports.isIdentifier(id2) || !namespace(value)) return;
+    const symbol = identity(p.scope, id2.name);
     const stmt = p.getStatementParent();
     if (!stmt || !stmt.inList || !(stmt.parentPath.isProgram() || stmt.parentPath.isBlockStatement())) return;
-    if (typeof symbol === "string" && (!implicit.has(id) || !stmt.parentPath.isProgram() || p.isInStrictMode())) return;
+    if (typeof symbol === "string" && (!implicit.has(id2) || !stmt.parentPath.isProgram() || p.isInStrictMode())) return;
     if (typeof symbol !== "string" && !["var", "let", "const"].includes(symbol.kind)) return;
-    candidates.push({ id, init: p.node, path: p, value, symbol, scope: p.scope, body: stmt.parentPath.node, afterRotation: !!implicit.get(id)?.afterRotation });
+    candidates.push({ id: id2, init: p.node, path: p, value, symbol, scope: p.scope, body: stmt.parentPath.node, afterRotation: !!implicit.get(id2)?.afterRotation });
   }
   const wanted = (n) => libExports.isThisExpression(n) || libExports.isWithStatement(n) || libExports.isIdentifier(n) && (names.has(n.name) || targets.has(n.name) || HOSTS.has(n.name) || CODE.has(n.name) || n.name === "arguments");
   traverseWhere(ast, wanted, {
@@ -2305,7 +3264,12 @@ function inlineNamespaceAlias(ast, globals) {
       collect(p, p.node.id, p.node.init);
     },
     AssignmentExpression(p) {
-      if (p.node.operator === "=") collect(p, p.node.left, p.node.right);
+      if (p.node.operator !== "=") return;
+      if (hostSelfAssignment(p)) initializers.add(p.node);
+      else collect(p, p.node.left, p.node.right);
+    },
+    CallExpression(p) {
+      if (libExports.isFunctionExpression(p.node.callee) && p.scope.path.isProgram() && installsFunctionsOnly(p)) initializers.add(p.node);
     },
     WithStatement(p) {
       risks.push({ scope: p.scope, names: null, reason: "with 使名字解析不确定" });
@@ -2313,7 +3277,7 @@ function inlineNamespaceAlias(ast, globals) {
     ThisExpression(p) {
       const owner = p.findParent((x) => x.isFunction() && !x.isArrowFunctionExpression() || x.isClass());
       if (!owner) {
-        hostUse(p, risks, properties);
+        if (!initializers.has(p.parent)) hostUse(p, risks, properties);
         return;
       }
       const m = p.parentPath;
@@ -2336,7 +3300,7 @@ function inlineNamespaceAlias(ast, globals) {
         writes.get(s).push(n);
       }
       if (!p.isReferencedIdentifier()) return;
-      if (!b && HOSTS.has(name)) hostUse(p, risks, properties);
+      if (!b && HOSTS.has(name) && !initializers.has(p.parent)) hostUse(p, risks, properties);
       if (!b && CODE.has(name)) dynamicCode(p, name, risks);
       if (!b && name === "arguments") {
         const fn = p.findParent((x) => x.isFunction() && !x.isArrowFunctionExpression());
@@ -2372,16 +3336,16 @@ function inlineNamespaceAlias(ast, globals) {
     const order = orderOf(c.body);
     const at2 = order.index.get(c.init);
     if (at2 === void 0) continue;
-    const { id, value, init } = c;
+    const { id: id2, value, init } = c;
     const seen = /* @__PURE__ */ new Set();
     const reject = (reason, code = "namespace-alias") => {
       if (seen.has(reason)) return;
       seen.add(reason);
       rejected.push({
-        object: id.name,
+        object: id2.name,
         objectRange: { start: init.start ?? null, end: init.end ?? null },
-        line: id.loc?.start.line ?? 0,
-        column: id.loc?.start.column ?? -1,
+        line: id2.loc?.start.line ?? 0,
+        column: id2.loc?.start.column ?? -1,
         code,
         message: "别名保留：" + reason
       });
@@ -2397,7 +3361,7 @@ function inlineNamespaceAlias(ast, globals) {
     if (empty(value)) {
       for (let i = at2 + 1; i < order.items.length; i++) {
         const a = order.items[i];
-        if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name: id.name })) break;
+        if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name: id2.name })) break;
         if (!add(keyOf$2(a.left), a.right, i)) {
           invalid = true;
           break;
@@ -2476,7 +3440,7 @@ function inlineNamespaceAlias(ast, globals) {
       path.replaceWith(libExports.inherits(libExports.identifier(target), member));
       return { member, target };
     });
-    applied.push({ id, init, global: global(c.symbol) || reads.some((r) => global(identity(c.scope, r.target))), reads });
+    applied.push({ id: id2, init, global: global(c.symbol) || reads.some((r) => global(identity(c.scope, r.target))), reads });
   }
   return { applied, rejected };
 }
@@ -2492,8 +3456,8 @@ function valueNode(v, scope) {
   if (Number.isNaN(v) || !Number.isFinite(v)) {
     const name = Number.isNaN(v) ? "NaN" : "Infinity";
     if (scope.getBinding(name)) return null;
-    const id = libExports.identifier(name);
-    return v === -Infinity ? libExports.unaryExpression("-", id) : id;
+    const id2 = libExports.identifier(name);
+    return v === -Infinity ? libExports.unaryExpression("-", id2) : id2;
   }
   if (v < 0 || Object.is(v, -0)) return libExports.unaryExpression("-", libExports.numericLiteral(-v));
   return libExports.numericLiteral(v);
@@ -2532,541 +3496,6 @@ function inlineArrayConstants(ast) {
     out.push({ table: r.table, index: r.index, range: range2, original, replaced: generate(next, { compact: true }).code, arrayStart: r.arrayStart });
   }
   return out;
-}
-const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
-const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
-const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
-const KEY_ZH = { publicKey: "公钥", privateKey: "私钥" };
-const SUFFIX_ZH = { Pem: "（PEM 文本）", Der: "（DER 字节）", Jwk: "（JWK）", Hex: "（十六进制）" };
-const sourceFact = (what, role, suffix) => what + " 解析前的" + KEY_ZH[role] + (SUFFIX_ZH[suffix] ?? "");
-const KEY_PARTS = [["modulus", "模 n"], ["publicExponent", "公钥指数 e"], ["privateExponent", "私钥指数 d"], ["prime1", "素数 p"], ["prime2", "素数 q"], ["exponent1", "d mod (p-1)"], ["exponent2", "d mod (q-1)"], ["coefficient", "q 对 p 的逆元"]];
-const CRYPT_METH = /* @__PURE__ */ new Set(["encrypt", "decrypt", "encryptLong", "decryptLong"]);
-function pathOf(n) {
-  if (libExports.isIdentifier(n)) return n.name;
-  if (libExports.isMemberExpression(n)) {
-    const o = pathOf(n.object);
-    const p = !n.computed && libExports.isIdentifier(n.property) ? n.property.name : libExports.isStringLiteral(n.property) ? n.property.value : null;
-    return o && p ? o + "." + p : null;
-  }
-  return null;
-}
-function rootOf(n) {
-  let x = n;
-  while (libExports.isMemberExpression(x)) x = x.object;
-  return libExports.isIdentifier(x) ? x : null;
-}
-function globalRoot(p, name) {
-  const b = p.scope.getBinding(name);
-  return !b || b.scope.path.isProgram();
-}
-const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-function isFixedBinding(b) {
-  if (!b.constant || b.kind === "param" || b.scope.path.isProgram()) return false;
-  const fn = b.scope.getFunctionParent()?.path;
-  if (!fn) return false;
-  const p = fn.parentPath;
-  const iife = p?.isCallExpression() && p.node.callee === fn.node || p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node;
-  if (!iife) return false;
-  return !evalMayWrite(b.scope.block, b.identifier.name);
-}
-const evalScanCache = /* @__PURE__ */ new WeakMap();
-function evalMayWrite(block, name) {
-  let r = evalScanCache.get(block);
-  if (!r) {
-    const res = { unknown: false, written: /* @__PURE__ */ new Set() };
-    libExports.traverseFast(block, (n) => {
-      if (res.unknown) return;
-      if (libExports.isWithStatement(n)) {
-        res.unknown = true;
-        return;
-      }
-      if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
-      if (n.arguments.length !== 1 || !libExports.isStringLiteral(n.arguments[0])) {
-        res.unknown = true;
-        return;
-      }
-      let inner;
-      try {
-        inner = parseCode(n.arguments[0].value);
-      } catch {
-        res.unknown = true;
-        return;
-      }
-      traverse$3(inner, {
-        Program(q) {
-          for (const [k, ib] of Object.entries(q.scope.bindings)) if (ib.kind === "var" || ib.kind === "hoisted") res.written.add(k);
-        },
-        WithStatement() {
-          res.unknown = true;
-        },
-        CallExpression(q) {
-          if (libExports.isIdentifier(q.node.callee, { name: "eval" })) res.unknown = true;
-        },
-        "AssignmentExpression|UpdateExpression"(q) {
-          const target = q.isAssignmentExpression() ? q.node.left : q.node.argument;
-          for (const k of Object.keys(libExports.getBindingIdentifiers(target))) {
-            const ib = q.scope.getBinding(k);
-            if (!ib || ib.scope.path.isProgram()) res.written.add(k);
-          }
-        }
-      });
-    });
-    r = res;
-    evalScanCache.set(block, r);
-  }
-  return r.unknown || r.written.has(name);
-}
-function apiRoleNames(ast, toOriginal) {
-  const got = /* @__PURE__ */ new Map();
-  const record2 = (b, name, fact) => {
-    let e = got.get(b);
-    if (!e) {
-      e = { names: /* @__PURE__ */ new Set(), facts: [] };
-      got.set(b, e);
-    }
-    e.names.add(name);
-    if (!e.facts.includes(fact)) e.facts.push(fact);
-  };
-  const definition = (b) => {
-    if (b.path.isVariableDeclarator()) {
-      const init = b.path.get("init");
-      if (init.node && b.constantViolations.length === 0) return init;
-      if (!init.node && b.constantViolations.length === 1) {
-        const v = b.constantViolations[0];
-        if (v.isAssignmentExpression({ operator: "=" })) return v.get("right");
-      }
-    }
-    return null;
-  };
-  const namesOf = (p, n, depth = 0) => {
-    const props = [];
-    let x = n;
-    while (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
-      const k = !x.computed && libExports.isIdentifier(x.property) ? x.property.name : libExports.isStringLiteral(x.property) ? x.property.value : null;
-      if (k === null) return null;
-      props.unshift(k);
-      x = x.object;
-    }
-    if (libExports.isThisExpression(x)) return ["this", ...props];
-    if (!libExports.isIdentifier(x)) return props;
-    const b = depth < 2 && props.length ? p.scope.getBinding(x.name) : void 0;
-    const d = b ? definition(b) : null;
-    const alias = d && (d.isMemberExpression() || d.isOptionalMemberExpression()) ? namesOf(d, d.node, depth + 1) : null;
-    return [...alias ?? [x.name], ...props];
-  };
-  const endsWith = (ns, tail) => ns.length >= tail.length && tail.every((s, i) => ns[ns.length - tail.length + i] === s);
-  const algName = (n) => {
-    if (libExports.isStringLiteral(n)) return n.value;
-    if (!libExports.isObjectExpression(n)) return null;
-    for (const p of n.properties) if (libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key, { name: "name" }) || libExports.isStringLiteral(p.key, { value: "name" })) && libExports.isStringLiteral(p.value)) return p.value.value;
-    return null;
-  };
-  const importRole = (call) => {
-    const [f, , alg, , use] = call.node.arguments;
-    if (!libExports.isStringLiteral(f)) return null;
-    if (f.value === "spki") return { role: "publicKey", suffix: "Der" };
-    if (f.value === "pkcs8") return { role: "privateKey", suffix: "Der" };
-    if (f.value !== "jwk" || !/^(RSA|EC)/i.test(algName(alg) ?? "") || !libExports.isArrayExpression(use)) return null;
-    const us = use.elements.map((e) => libExports.isStringLiteral(e) ? e.value : "");
-    const pub = us.some((u) => ["encrypt", "verify", "wrapKey"].includes(u));
-    const pri = us.some((u) => ["decrypt", "sign", "unwrapKey", "deriveKey", "deriveBits"].includes(u));
-    return pub === pri ? null : { role: pub ? "publicKey" : "privateKey", suffix: "Jwk" };
-  };
-  const keySource = (call) => {
-    if (!call.isCallExpression()) return null;
-    const ns = namesOf(call, call.node.callee);
-    if (!ns) return null;
-    if (endsWith(ns, ["KEYUTIL", "getKey"])) {
-      const ht = call.node.arguments[2];
-      if (libExports.isStringLiteral(ht)) return /prv$/.test(ht.value) ? { role: "privateKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : /pub$/.test(ht.value) ? { role: "publicKey", arg: 0, suffix: "Hex", what: "KEYUTIL.getKey" } : null;
-      return { role: null, arg: 0, suffix: "Pem", what: "KEYUTIL.getKey" };
-    }
-    if (endsWith(ns, ["pki", "setRsaPublicKey"]) || endsWith(ns, ["pki", "rsa", "setPublicKey"])) return { role: "publicKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
-    if (endsWith(ns, ["pki", "setRsaPrivateKey"]) || endsWith(ns, ["pki", "rsa", "setPrivateKey"])) return { role: "privateKey", arg: -1, suffix: "", what: "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") };
-    if (endsWith(ns, ["pki", "publicKeyFromPem"])) return { role: "publicKey", arg: 0, suffix: "Pem", what: "forge.pki.publicKeyFromPem" };
-    if (endsWith(ns, ["pki", "privateKeyFromPem"])) return { role: "privateKey", arg: 0, suffix: "Pem", what: "forge.pki.privateKeyFromPem" };
-    if (endsWith(ns, ["crypto", "subtle", "importKey"])) {
-      const r = importRole(call);
-      return r ? { role: r.role, arg: 1, suffix: r.suffix, what: "crypto.subtle.importKey" } : null;
-    }
-    return null;
-  };
-  const give = (path, role, fact, depth = 0, seen = /* @__PURE__ */ new Set()) => {
-    if (depth > 8 || !path.node) return;
-    if (path.isIdentifier()) {
-      const b = path.scope.getBinding(path.node.name);
-      if (!b || seen.has(b)) return;
-      seen.add(b);
-      const def = definition(b);
-      if (def && def.isCallExpression() && pathOf(def.node.callee) === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
-        record2(b, "cipherParams", fact + "（由 CryptoJS.lib.CipherParams.create 包装的密文）");
-        give(def, role, fact, depth + 1, seen);
-        return;
-      }
-      let extra = "";
-      if (/^(key|iv)/.test(role) && b.constant && b.kind !== "param" && !b.scope.path.isProgram()) {
-        const useFn = path.getFunctionParent();
-        const local = !!useFn && b.scope.getFunctionParent() === useFn.scope;
-        if (!local && isFixedBinding(b)) extra = "；外层变量，从未重新赋值，固定不变";
-        else if (def && def.isCallExpression()) {
-          const a0 = def.node.arguments[0];
-          const src = libExports.isIdentifier(a0) ? def.scope.getBinding(a0.name) : void 0;
-          if (src && isFixedBinding(src) && src.scope.getFunctionParent() !== useFn.scope) extra = "；由固定不变的 " + a0.name + "（外层变量）转换而来，每次调用都一样";
-        }
-      }
-      record2(b, role, fact + extra);
-      if (def) give(def, role, fact, depth + 1, seen);
-      return;
-    }
-    if (path.isAwaitExpression()) {
-      give(path.get("argument"), role, fact, depth + 1, seen);
-      return;
-    }
-    if (path.isCallExpression() && (role === "publicKey" || role === "privateKey")) {
-      const ks = keySource(path);
-      if (!ks || ks.arg < 0 || ks.role !== null && ks.role !== role) return;
-      const a = path.get("arguments." + ks.arg);
-      if (!a?.node) return;
-      const ab = a.isIdentifier() ? a.scope.getBinding(a.node.name) : void 0;
-      if (ks.suffix === "Pem" && (a.isObjectExpression() || ab && definition(ab)?.isObjectExpression())) return;
-      give(a, role + ks.suffix, sourceFact(ks.what, role, ks.suffix), depth + 1, seen);
-      return;
-    }
-    if (path.isCallExpression()) {
-      const cp = pathOf(path.node.callee);
-      const root = rootOf(path.node.callee);
-      if (!cp || !root || root.name !== "CryptoJS" || !globalRoot(path, "CryptoJS")) return;
-      const arg0 = path.get("arguments.0");
-      let m = /^CryptoJS\.enc\.(\w+)\.parse$/.exec(cp);
-      if (m && ENC_SUFFIX[m[1]]) {
-        give(arg0, role + (ENC_SUFFIX[m[1]] === "Text" && /text$/i.test(role) ? "Str" : ENC_SUFFIX[m[1]]), fact + " 经 " + cp + " 转换前的" + (ENC_SUFFIX[m[1]] === "Text" ? "文本" : " " + m[1] + " 串"), depth + 1, seen);
-        return;
-      }
-      m = /^CryptoJS\.enc\.(\w+)\.stringify$/.exec(cp);
-      if (m && ENC_SUFFIX[m[1]]) {
-        const suf = ENC_SUFFIX[m[1]];
-        give(arg0, role.endsWith(suf) ? role.slice(0, -suf.length) : role, fact, depth + 1, seen);
-        return;
-      }
-      if (cp === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
-        const obj = arg0;
-        if (obj && obj.isObjectExpression()) {
-          for (const prop of obj.get("properties")) {
-            if (!prop.isObjectProperty()) continue;
-            const k = libExports.isIdentifier(prop.node.key) ? prop.node.key.name : libExports.isStringLiteral(prop.node.key) ? prop.node.key.value : "";
-            if (k === "ciphertext" || k === "iv" || k === "key" || k === "salt") give(prop.get("value"), k, fact.replace(/ 的[^的]*$/, "") + " 的" + (k === "ciphertext" ? "密文" : " " + k) + "（CipherParams 里的 " + k + "）", depth + 1, seen);
-          }
-        }
-      }
-    }
-  };
-  const resultTarget = (call) => {
-    let c = call;
-    const par = c.parentPath;
-    if (par?.isMemberExpression() && par.node.object === c.node && libExports.isIdentifier(par.node.property, { name: "toString" }) && par.parentPath?.isCallExpression()) c = par.parentPath;
-    const p = c.parentPath;
-    if (p?.isVariableDeclarator() && p.node.init === c.node && libExports.isIdentifier(p.node.id)) return p.get("id");
-    if (p?.isAssignmentExpression({ operator: "=" }) && p.node.right === c.node && libExports.isIdentifier(p.node.left)) return p.get("left");
-    return null;
-  };
-  const giveResult = (call, name, fact) => {
-    const tgt = resultTarget(call);
-    if (!tgt) return;
-    const b = tgt.scope.getBinding(tgt.node.name);
-    if (b) record2(b, name, fact);
-  };
-  const nameFunction = (call, fname, fact) => {
-    const fn = call.getFunctionParent();
-    if (!fn) return;
-    const body = fn.node.body;
-    if (!libExports.isBlockStatement(body)) return;
-    const ret = body.body[body.body.length - 1];
-    if (!libExports.isReturnStatement(ret) || !ret.argument) return;
-    let r = ret.argument;
-    if (libExports.isCallExpression(r) && libExports.isMemberExpression(r.callee) && libExports.isIdentifier(r.callee.property, { name: "toString" })) r = r.callee.object;
-    const tgt = resultTarget(call);
-    const returnsIt = r === call.node || tgt && libExports.isIdentifier(r) && libExports.isIdentifier(tgt.node) && r.name === tgt.node.name;
-    if (!returnsIt) return;
-    let b;
-    const p = fn.parentPath;
-    if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
-    else if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) b = p.scope.getBinding(p.node.id.name);
-    else if (p?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left)) {
-      const bb = p.scope.getBinding(p.node.left.name);
-      if (bb && definition(bb)?.node === fn.node) b = bb;
-    }
-    if (b) record2(b, fname, fact);
-  };
-  const jsencrypt = someNode(ast, (n) => n.type === "Identifier" && n.name === "JSEncrypt");
-  traverseWhere(ast, (n) => n.type === "CallExpression" && libExports.isMemberExpression(n.callee) && (jsencrypt || rootOf(n.callee)?.name === "CryptoJS"), {
-    CallExpression(q) {
-      const cp = pathOf(q.node.callee);
-      if (!cp) return;
-      const root = rootOf(q.node.callee);
-      if (!root) return;
-      const args = q.get("arguments");
-      if (root.name === "CryptoJS" && globalRoot(q, "CryptoJS")) {
-        let m = /^CryptoJS\.(\w+)\.(encrypt|decrypt)$/.exec(cp);
-        if (m && CIPHERS.has(m[1])) {
-          const op = m[2];
-          if (args[0]) give(args[0], op === "encrypt" ? "plaintext" : "ciphertext", cp + " 的" + (op === "encrypt" ? "明文" : "密文") + "（第 1 个参数）");
-          if (args[1]) give(args[1], "key", cp + " 的 key（第 2 个参数）");
-          const cfg = args[2];
-          if (cfg && cfg.isObjectExpression()) {
-            for (const prop of cfg.get("properties")) {
-              if (prop.isObjectProperty() && (libExports.isIdentifier(prop.node.key, { name: "iv" }) || libExports.isStringLiteral(prop.node.key, { value: "iv" }))) give(prop.get("value"), "iv", cp + " 的 iv（配置 iv）");
-            }
-          }
-          giveResult(q, op === "encrypt" ? "encrypted" : "decrypted", cp + " 的结果（" + (op === "encrypt" ? "密文" : "解密后的明文") + "）");
-          nameFunction(q, m[1].toLowerCase() + cap(op), "函数体里调用 " + cp + " 并返回它的结果");
-          return;
-        }
-        m = /^CryptoJS\.(Hmac)?(\w+)$/.exec(cp);
-        if (m && HASHES.has(m[2])) {
-          if (args[0]) give(args[0], "message", cp + " 的输入（第 1 个参数）");
-          if (m[1] && args[1]) give(args[1], "hmacKey", cp + " 的密钥（第 2 个参数）");
-          giveResult(q, m[1] ? "hmac" : m[2].toLowerCase() + "Hash", cp + " 的结果");
-          return;
-        }
-        if (cp === "CryptoJS.PBKDF2") {
-          if (args[0]) give(args[0], "password", cp + " 的口令（第 1 个参数）");
-          if (args[1]) give(args[1], "salt", cp + " 的盐（第 2 个参数）");
-          giveResult(q, "derivedKey", cp + " 的结果（派生出的密钥）");
-        }
-        return;
-      }
-      const callee = q.node.callee;
-      if (libExports.isMemberExpression(callee) && libExports.isIdentifier(callee.object) && !callee.computed && libExports.isIdentifier(callee.property)) {
-        const ib = q.scope.getBinding(callee.object.name);
-        const def = ib ? definition(ib) : null;
-        if (!def || !def.isNewExpression() || !libExports.isIdentifier(def.node.callee, { name: "JSEncrypt" }) || !globalRoot(def, "JSEncrypt")) return;
-        const meth = callee.property.name;
-        if (ib) record2(ib, "rsa", "new JSEncrypt() 的实例");
-        if (meth === "setPublicKey" && args[0]) give(args[0], "publicKey", "JSEncrypt.setPublicKey 的公钥");
-        if (meth === "setPrivateKey" && args[0]) give(args[0], "privateKey", "JSEncrypt.setPrivateKey 的私钥");
-        if (meth === "encrypt") {
-          if (args[0]) give(args[0], "plaintext", "JSEncrypt.encrypt 的明文");
-          giveResult(q, "encrypted", "JSEncrypt.encrypt 的结果（RSA 密文）");
-        }
-        if (meth === "decrypt") {
-          if (args[0]) give(args[0], "ciphertext", "JSEncrypt.decrypt 的密文");
-          giveResult(q, "decrypted", "JSEncrypt.decrypt 的结果");
-        }
-      }
-    }
-  });
-  rsaRoles();
-  function rsaRoles() {
-    const giveTo = (call, name, fact) => {
-      let tgt = resultTarget(call);
-      const p = call.parentPath;
-      if (!tgt && p?.isAwaitExpression()) {
-        const pp = p.parentPath;
-        if (pp?.isVariableDeclarator() && pp.node.init === p.node && libExports.isIdentifier(pp.node.id)) tgt = pp.get("id");
-        else if (pp?.isAssignmentExpression({ operator: "=" }) && pp.node.right === p.node && libExports.isIdentifier(pp.node.left)) tgt = pp.get("left");
-      } else if (!tgt && p?.isMemberExpression() && p.node.object === call.node && libExports.isIdentifier(p.node.property, { name: "then" }) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) {
-        const f = p.parentPath.get("arguments.0");
-        const ps = f?.isFunction() ? f.get("params") : [];
-        if (ps[0]?.isIdentifier()) tgt = ps[0];
-      }
-      if (!tgt) return;
-      const b = tgt.scope.getBinding(tgt.node.name);
-      if (b) record2(b, name, fact);
-    };
-    const parts = (args, n, what) => args.slice(0, n).forEach((a, i) => give(a, KEY_PARTS[i][0], what + " 的第 " + (i + 1) + " 个参数（" + KEY_PARTS[i][1] + "）"));
-    const crypt = (u, what) => {
-      const enc = u.meth.startsWith("encrypt");
-      if (u.args[0]) give(u.args[0], enc ? "plaintext" : "ciphertext", what + "." + u.meth + " 的" + (enc ? "明文" : "密文"));
-      giveTo(u.q, enc ? "encrypted" : "decrypted", what + "." + u.meth + " 的结果");
-    };
-    const ids = /* @__PURE__ */ new Map();
-    const idOf = (b) => {
-      let id = ids.get(b);
-      if (id === void 0) {
-        id = ids.size;
-        ids.set(b, id);
-      }
-      return id;
-    };
-    const ctorKey = (p, n) => {
-      if (libExports.isIdentifier(n)) {
-        const b = p.scope.getBinding(n.name);
-        return b ? "c" + idOf(b) : "cg:" + n.name;
-      }
-      const ns = namesOf(p, n);
-      return ns ? "cn:" + ns.join(".") : null;
-    };
-    const protoOf = (n) => libExports.isMemberExpression(n) && !n.computed && libExports.isIdentifier(n.property, { name: "prototype" }) ? n.object : null;
-    const owners = /* @__PURE__ */ new Map();
-    const thisOwner = (p) => {
-      let fn = p.getFunctionParent();
-      while (fn?.isArrowFunctionExpression()) fn = fn.getFunctionParent();
-      let o = fn?.node ?? p.scope.getProgramParent().block;
-      const fp = fn?.parentPath;
-      const obj = fn?.isObjectMethod() ? fp : fn && fp?.isObjectProperty() && fp.parentPath?.isObjectExpression() ? fp.parentPath : null;
-      if (fn?.isClassMethod() || fn?.isClassPrivateMethod()) o = fp.parentPath.node;
-      else if (obj) {
-        o = obj.node;
-        const as = obj.parentPath;
-        const x = as?.isAssignmentExpression({ operator: "=" }) && as.node.right === obj.node ? protoOf(as.node.left) : null;
-        if (x) o = ctorKey(as, x) ?? o;
-      } else if (fp?.isAssignmentExpression({ operator: "=" }) && fp.node.right === fn.node && libExports.isMemberExpression(fp.node.left)) {
-        const x = protoOf(fp.node.left.object);
-        if (x) o = ctorKey(fp, x) ?? o;
-      } else if (fn?.isFunctionDeclaration() && fn.node.id) o = ctorKey(fp, fn.node.id) ?? o;
-      else if (fn?.isFunctionExpression() && fp?.isVariableDeclarator() && libExports.isIdentifier(fp.node.id)) o = ctorKey(fp, fp.node.id) ?? o;
-      let id = owners.get(o);
-      if (id === void 0) {
-        id = owners.size;
-        owners.set(o, id);
-      }
-      return id;
-    };
-    const recvKey = (r) => {
-      const ns = namesOf(r, r.node);
-      if (!ns) return null;
-      let x = r.node;
-      while (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) x = x.object;
-      if (libExports.isThisExpression(x)) return "this" + thisOwner(r) + "." + ns.slice(1).join(".");
-      if (!libExports.isIdentifier(x)) return null;
-      const b = r.scope.getBinding(x.name);
-      if (!b) return "g:" + x.name + (ns.length > 1 ? "." + ns.slice(1).join(".") : "");
-      const id = idOf(b);
-      let rest = "";
-      for (let y = r.node; libExports.isMemberExpression(y) || libExports.isOptionalMemberExpression(y); y = y.object) rest = "." + (libExports.isIdentifier(y.property) && !y.computed ? y.property.name : y.property.value) + rest;
-      return "b" + id + rest;
-    };
-    const GROUP = /* @__PURE__ */ new Set([...CRYPT_METH, "setPublicKey", "setPrivateKey", "setPublic", "setPrivate", "setPrivateEx", "init", "sign", "verify", "signString", "verifyString"]);
-    const SINGLE = /* @__PURE__ */ new Set(["getKey", "publicKeyFromPem", "privateKeyFromPem", "setRsaPublicKey", "setRsaPrivateKey", "setPublicKey", "setPrivateKey", "importKey", "encrypt", "decrypt", "sign", "verify"]);
-    const lastProp = (n) => {
-      const c = n.callee;
-      if (!c || c.type !== "MemberExpression" && c.type !== "OptionalMemberExpression") return null;
-      return !c.computed && c.property.type === "Identifier" ? c.property.name : c.property.type === "StringLiteral" ? c.property.value : null;
-    };
-    const groups = /* @__PURE__ */ new Map();
-    const singles = [];
-    traverseWhere(ast, (n) => n.type === "CallExpression" && (GROUP.has(lastProp(n) ?? "") || SINGLE.has(lastProp(n) ?? "")), {
-      CallExpression(q) {
-        const meth = lastProp(q.node);
-        if (!meth) return;
-        const args = q.get("arguments");
-        if (GROUP.has(meth)) {
-          const recv = q.get("callee.object");
-          const k = recvKey(recv);
-          if (k) {
-            let g = groups.get(k);
-            if (!g) {
-              g = { recv, uses: [] };
-              groups.set(k, g);
-            }
-            g.uses.push({ q, meth, args });
-          }
-        }
-        if (SINGLE.has(meth)) {
-          const ns = namesOf(q, q.node.callee);
-          if (ns && ns.length >= 2) singles.push({ q, meth, args, ns });
-        }
-      }
-    });
-    for (const s of singles) {
-      const { q, args, ns } = s;
-      const is = (...tail) => endsWith(ns, tail);
-      const m = s.meth;
-      if (is("crypto", "Cipher", "encrypt") || is("crypto", "Cipher", "decrypt")) {
-        const enc = m === "encrypt";
-        const w = "KJUR.crypto.Cipher." + m;
-        if (args[0]) give(args[0], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 1 个参数）");
-        if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
-        giveTo(q, enc ? "encrypted" : "decrypted", w + " 的结果");
-      } else if (is("pki", "publicKeyFromPem") || is("pki", "privateKeyFromPem")) {
-        const role = m === "publicKeyFromPem" ? "publicKey" : "privateKey";
-        giveTo(q, role, "forge.pki." + m + " 解析出的" + KEY_ZH[role]);
-        if (args[0]) give(args[0], role + "Pem", sourceFact("forge.pki." + m, role, "Pem"));
-      } else if (is("pki", "setRsaPublicKey") || is("pki", "rsa", "setPublicKey")) {
-        giveTo(q, "publicKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的公钥");
-        parts(args, 2, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
-      } else if (is("pki", "setRsaPrivateKey") || is("pki", "rsa", "setPrivateKey")) {
-        giveTo(q, "privateKey", "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join(".") + " 建出的私钥");
-        parts(args, 8, "forge.pki." + ns.slice(ns.indexOf("pki") + 1).join("."));
-      } else if (is("crypto", "subtle", "importKey")) {
-        const r = importRole(q);
-        if (!r) continue;
-        const fmt = q.node.arguments[0].value;
-        giveTo(q, r.role, "crypto.subtle.importKey 导入的" + KEY_ZH[r.role] + "（格式 " + fmt + "）");
-        if (args[1]) give(args[1], r.role + r.suffix, sourceFact("crypto.subtle.importKey", r.role, r.suffix));
-      } else if (is("crypto", "subtle", m)) {
-        const alg = algName(q.node.arguments[0]) ?? "";
-        const w = "crypto.subtle." + m + "（" + alg + "）";
-        if ((m === "encrypt" || m === "decrypt") && /^RSA-OAEP$/i.test(alg)) {
-          const enc = m === "encrypt";
-          if (args[1]) give(args[1], enc ? "publicKey" : "privateKey", w + " 的" + (enc ? "公钥" : "私钥") + "（第 2 个参数）");
-          if (args[2]) give(args[2], enc ? "plaintext" : "ciphertext", w + " 的" + (enc ? "明文" : "密文") + "（第 3 个参数）");
-          giveTo(q, enc ? "encrypted" : "decrypted", w + " 的结果");
-        } else if ((m === "sign" || m === "verify") && /^(RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i.test(alg)) {
-          if (m === "sign") {
-            if (args[1]) give(args[1], "privateKey", w + " 的私钥（第 2 个参数）");
-            if (args[2]) give(args[2], "message", w + " 签名的数据（第 3 个参数）");
-            giveTo(q, "signature", w + " 的结果（签名）");
-          } else {
-            if (args[1]) give(args[1], "publicKey", w + " 的公钥（第 2 个参数）");
-            if (args[2]) give(args[2], "signature", w + " 的签名（第 3 个参数）");
-            if (args[3]) give(args[3], "message", w + " 验签的数据（第 4 个参数）");
-          }
-        }
-      }
-    }
-    for (const { recv, uses } of groups.values()) {
-      const ms = new Set(uses.map((u) => u.meth));
-      const rb = recv.isIdentifier() ? recv.scope.getBinding(recv.node.name) : void 0;
-      let def = rb ? definition(rb) : null;
-      if (def?.isAwaitExpression()) def = def.get("argument");
-      const made = def?.isNewExpression() ? namesOf(def, def.node.callee) ?? [] : null;
-      if (made && made.length === 1 && made[0] === "JSEncrypt" && globalRoot(def, "JSEncrypt")) continue;
-      if ((ms.has("setPublicKey") || ms.has("setPrivateKey")) && [...CRYPT_METH].some((x) => ms.has(x))) {
-        const why = "（同一个实例上设了密钥又加解密，JSEncrypt 的用法）";
-        for (const u of uses) {
-          if ((u.meth === "setPublicKey" || u.meth === "setPrivateKey") && u.args[0]) give(u.args[0], u.meth === "setPublicKey" ? "publicKey" : "privateKey", u.meth + " 的" + (u.meth === "setPublicKey" ? "公钥" : "私钥") + why);
-          if (CRYPT_METH.has(u.meth)) crypt(u, "JSEncrypt");
-        }
-        if (rb && made) record2(rb, "rsa", "new 出来的实例" + why);
-        continue;
-      }
-      if (made && made[made.length - 1] === "RSAKey" || uses.some((u) => u.meth === "setPublic" && u.args.length === 2) && ms.has("encrypt")) {
-        for (const u of uses) {
-          if (u.meth === "setPublic") parts(u.args, 2, "RSAKey.setPublic");
-          if (u.meth === "setPrivate") parts(u.args, 3, "RSAKey.setPrivate");
-          if (u.meth === "setPrivateEx") parts(u.args, 8, "RSAKey.setPrivateEx");
-          if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, "RSAKey");
-        }
-        if (rb && made) record2(rb, "rsa", made[made.length - 1] === "RSAKey" ? "new RSAKey() 的实例" : "new 出来的实例（同一个实例上 setPublic(n, e) 又 encrypt，RSAKey 的用法）");
-        continue;
-      }
-      const ks = def ? keySource(def) : null;
-      if (ks) {
-        const pub = uses.some((u) => ["encrypt", "verify", "verifyString"].includes(u.meth));
-        const pri = uses.some((u) => ["decrypt", "sign", "signString"].includes(u.meth));
-        if (pub === pri) continue;
-        const role = pub ? "publicKey" : "privateKey";
-        if (ks.role !== null && ks.role !== role) continue;
-        if (ks.role === null) give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（之后用它" + (pub ? "加密或验签" : "解密或签名") + "）");
-        else if (ks.suffix === "Hex") give(recv, role, ks.what + " 解析出的" + KEY_ZH[role] + "（第 3 个参数写明了）");
-        for (const u of uses) if (u.meth === "encrypt" || u.meth === "decrypt") crypt(u, KEY_ZH[role] + "对象");
-        continue;
-      }
-      if (made && endsWith(made, ["crypto", "Signature"]) && ms.has("init") && ms.has("sign") !== ms.has("verify")) {
-        const role = ms.has("sign") ? "privateKey" : "publicKey";
-        for (const u of uses) if (u.meth === "init" && u.args[0]) give(u.args[0], role, "KJUR.crypto.Signature 的 init 传入的" + KEY_ZH[role] + "（之后" + (role === "privateKey" ? "签名" : "验签") + "）");
-      }
-    }
-  }
-  const out = [];
-  for (const [b, e] of got) {
-    if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
-    const o = toOriginal(b.identifier.start);
-    if (!o.exact) continue;
-    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
-  }
-  return out.sort((a, b) => a.declStart - b.declStart);
 }
 function readsAfterDeclaration(b) {
   const declFn = b.scope.getFunctionParent();
@@ -3108,13 +3537,13 @@ function inlineDecodedLocals(ast, isDecoded) {
     if (decoded(p.node)) decls.push(p);
   } });
   for (const p of decls) {
-    const id = p.node.id;
+    const id2 = p.node.id;
     const init = p.node.init;
-    const b = p.scope.getBinding(id.name);
+    const b = p.scope.getBinding(id2.name);
     if (!b || b.path !== p || !b.constant || !["var", "let", "const"].includes(b.kind) || b.scope.path.isProgram()) continue;
-    if (evalMayWrite(b.scope.block, id.name)) continue;
+    if (evalMayWrite(b.scope.block, id2.name)) continue;
     for (const r of readsAfterDeclaration(b)) {
-      if (!libExports.isIdentifier(r.node, { name: id.name }) || !attached$1(r)) continue;
+      if (!libExports.isIdentifier(r.node, { name: id2.name }) || !attached$1(r)) continue;
       const parent = r.parentPath;
       if (parent?.isUnaryExpression({ operator: "delete" })) continue;
       if (parent?.isExportSpecifier()) continue;
@@ -3125,160 +3554,10 @@ function inlineDecodedLocals(ast, isDecoded) {
       lit.end = null;
       lit.loc = null;
       r.replaceWith(lit);
-      out.push({ name: id.name, range: range2, declStart: typeof id.start === "number" ? id.start : null, replaced: generate(lit, { compact: true }).code });
+      out.push({ name: id2.name, range: range2, declStart: typeof id2.start === "number" ? id2.start : null, replaced: generate(lit, { compact: true }).code });
     }
   }
   return out;
-}
-const sub = (p, k) => p.get(k);
-const subs = (p, k) => p.get(k);
-const strip = (p) => {
-  let x = p;
-  while (libExports.isParenthesizedExpression(x.node)) x = sub(x, "expression");
-  return x;
-};
-const ancestors = (p) => {
-  const out = [];
-  for (let x = p; x; x = x.parentPath) out.push(x);
-  return out.reverse();
-};
-function treeOrder(a, b) {
-  const x = ancestors(a), y = ancestors(b);
-  let i = 0;
-  while (i < x.length && i < y.length && x[i].node === y[i].node) i++;
-  if (i === x.length || i === y.length || i === 0) return 0;
-  const p = x[i], q = y[i], keys = libExports.VISITOR_KEYS[x[i - 1].node.type] ?? [];
-  const slot = (z) => keys.indexOf(z.listKey ?? z.key);
-  const d = slot(p) - slot(q) || Number(p.key) - Number(q.key);
-  return d < 0 ? -1 : d > 0 ? 1 : 0;
-}
-function alwaysRuns(p, fn) {
-  const body = fn.node.body;
-  if (!libExports.isBlockStatement(body)) return false;
-  for (let q = p; q?.parentPath; q = q.parentPath) {
-    const parent = q.parent, key = q.listKey ?? q.key;
-    if (parent === body) return true;
-    const ok = libExports.isSequenceExpression(parent) || libExports.isExpressionStatement(parent) || libExports.isVariableDeclaration(parent) || libExports.isParenthesizedExpression(parent) || libExports.isUnaryExpression(parent) || libExports.isBinaryExpression(parent) || libExports.isArrayExpression(parent) || libExports.isObjectExpression(parent) || libExports.isObjectProperty(parent) || libExports.isCallExpression(parent) || libExports.isNewExpression(parent) || libExports.isMemberExpression(parent) || libExports.isTemplateLiteral(parent) || libExports.isReturnStatement(parent) || libExports.isThrowStatement(parent) || libExports.isVariableDeclarator(parent) && key === "init" || libExports.isAssignmentExpression(parent) && !/^(?:&&|\|\||\?\?)=$/.test(parent.operator) || (libExports.isIfStatement(parent) || libExports.isConditionalExpression(parent)) && key === "test" || libExports.isLogicalExpression(parent) && key === "left" || libExports.isForStatement(parent) && key === "init";
-    if (!ok) return false;
-  }
-  return false;
-}
-function singleWrite(b) {
-  const d = b?.path.node;
-  if (!b || !["var", "let", "const"].includes(b.kind) || libExports.isProgram(b.scope.block) || !libExports.isVariableDeclarator(d) || !libExports.isIdentifier(d.id)) return null;
-  const decl = b.path.parentPath;
-  if (!decl || !libExports.isVariableDeclaration(decl.node) || libExports.isForXStatement(decl.parent) && decl.key === "left") return null;
-  let at2, value;
-  if (d.init) {
-    if (b.constantViolations.length) return null;
-    at2 = b.path;
-    value = sub(b.path, "init");
-  } else {
-    const w = b.constantViolations[0];
-    if (b.constantViolations.length !== 1 || !libExports.isAssignmentExpression(w.node, { operator: "=" }) || !libExports.isIdentifier(w.node.left, { name: b.identifier.name })) return null;
-    at2 = w;
-    value = sub(w, "right");
-  }
-  const fn = at2.getFunctionParent();
-  if (!fn || fn.node !== b.scope.getFunctionParent()?.path.node || !alwaysRuns(at2, fn) || evalMayWrite(b.scope.block, b.identifier.name)) return null;
-  return { at: at2, value, fn };
-}
-class RunOrder {
-  /** 函数 → 直接写在它里面的函数声明 → 提到这个声明的地方 */
-  hoisted = /* @__PURE__ */ new Map();
-  early = /* @__PURE__ */ new Map();
-  hoistedOf(fn) {
-    const had = this.hoisted.get(fn.node);
-    if (had) return had;
-    const found = /* @__PURE__ */ new Map();
-    fn.traverse({
-      Function(p) {
-        if (libExports.isFunctionDeclaration(p.node)) {
-          const name = p.node.id?.name, b = name ? p.parentPath.scope.getBinding(name) : void 0;
-          found.set(p.node, b ? b.referencePaths : []);
-        }
-        p.skip();
-      }
-    });
-    this.hoisted.set(fn.node, found);
-    return found;
-  }
-  /** 在 w 这次赋值完成之前就可能被调用的函数声明 */
-  earlyOf(w) {
-    const had = this.early.get(w.at.node);
-    if (had) return had;
-    const out = /* @__PURE__ */ new Set(), all = this.hoistedOf(w.fn);
-    let grown = true;
-    while (grown) {
-      grown = false;
-      for (const [node, refs] of all) {
-        if (out.has(node)) continue;
-        const reachable = refs.some((r) => {
-          const top = topFunction(r, w.fn);
-          if (top && all.has(top.node)) return top.node !== node && out.has(top.node);
-          return treeOrder(w.at, r) !== -1;
-        });
-        if (reachable) {
-          out.add(node);
-          grown = true;
-        }
-      }
-    }
-    this.early.set(w.at.node, out);
-    return out;
-  }
-  /** read 一定在 w 这次赋值之后执行 */
-  after(w, read) {
-    const top = topFunction(read, w.fn);
-    if (top === void 0) return false;
-    if (!top) return treeOrder(w.at, read) === -1;
-    return libExports.isFunctionDeclaration(top.node) ? !this.earlyOf(w).has(top.node) : treeOrder(w.at, top) === -1;
-  }
-}
-function topFunction(p, fn) {
-  let top = null;
-  for (let x = p; x; x = x.parentPath) {
-    if (x.node === fn.node) return top;
-    if (libExports.isFunction(x.node)) top = x;
-  }
-  return void 0;
-}
-function iifeArgument(b) {
-  if (!b || b.kind !== "param" || b.constantViolations.length) return null;
-  const fn = b.scope.path, n = fn.node, name = b.identifier.name;
-  if (!(libExports.isFunctionExpression(n) || libExports.isArrowFunctionExpression(n)) || n.generator || n.async || n.params.some((p) => !libExports.isIdentifier(p))) return null;
-  const index = n.params.findIndex((p) => libExports.isIdentifier(p, { name }));
-  if (index < 0 || n.params.filter((p) => libExports.isIdentifier(p, { name })).length !== 1 || calledByName(fn)) return null;
-  let callee = fn, shift = 0;
-  while (callee.parentPath && libExports.isParenthesizedExpression(callee.parent)) callee = callee.parentPath;
-  const m = callee.parent;
-  if (libExports.isMemberExpression(m) && m.object === callee.node && !m.computed && libExports.isIdentifier(m.property, { name: "call" })) {
-    callee = callee.parentPath;
-    shift = 1;
-  }
-  if (!callee.parentPath || !libExports.isCallExpression(callee.parent) || callee.parent.callee !== callee.node) return null;
-  const args = subs(callee.parentPath, "arguments"), at2 = index + shift;
-  if (!args[at2] || args.slice(0, at2 + 1).some((x) => !libExports.isExpression(x.node)) || evalMayWrite(n, name) || usesArguments(fn)) return null;
-  return args[at2];
-}
-function calledByName(fn) {
-  const id = libExports.isFunctionExpression(fn.node) ? fn.node.id : null;
-  return !!id && !!fn.scope.getBinding(id.name)?.referenced;
-}
-function usesArguments(fn) {
-  let found = false;
-  fn.traverse({
-    Function(p) {
-      if (!libExports.isArrowFunctionExpression(p.node)) p.skip();
-    },
-    Identifier(p) {
-      if (p.node.name === "arguments" && p.isReferencedIdentifier()) {
-        found = true;
-        p.stop();
-      }
-    }
-  });
-  return found;
 }
 class Bail extends Error {
 }
@@ -3422,8 +3701,8 @@ class Machine {
         return null;
       case "VariableDeclaration":
         for (const d of subs(p, "declarations")) {
-          const { id, init } = d.node;
-          if (!libExports.isIdentifier(id)) bail();
+          const { id: id2, init } = d.node;
+          if (!libExports.isIdentifier(id2)) bail();
           if (init) env.set(this.bindingOf(sub(d, "id")), this.eval(sub(d, "init"), env));
           else if (n.kind !== "var") env.set(this.bindingOf(sub(d, "id")), void 0);
         }
@@ -3453,10 +3732,10 @@ class Machine {
   forOf(p, n, env) {
     const list = this.eval(sub(p, "right"), env);
     if (n.await || !libExports.isVariableDeclaration(n.left) || !libExports.isIdentifier(n.left.declarations[0].id) || !(Array.isArray(list) || typeof list === "string")) return bail();
-    const id = sub(subs(sub(p, "left"), "declarations")[0], "id");
+    const id2 = sub(subs(sub(p, "left"), "declarations")[0], "id");
     for (const x of list) {
       this.tick();
-      env.set(this.bindingOf(id), x);
+      env.set(this.bindingOf(id2), x);
       const r = this.exec(sub(p, "body"), env);
       if (r === "break") break;
       if (r && r !== "continue") return r;
@@ -3796,7 +4075,7 @@ function pureDecoderOf(b) {
 }
 const decoderReady = (d, at2, order) => d.writes.every((w) => order.after(w, at2));
 const newPureDecodeState = () => ({ scopes: /* @__PURE__ */ new Set() });
-const compact = (n) => generate(n, { compact: true, comments: false }).code;
+const compact$1 = (n) => generate(n, { compact: true, comments: false }).code;
 const rangeOf = (n) => ({ start: n.start ?? null, end: n.end ?? null });
 const at = (n, from) => {
   n.start = from.start;
@@ -3861,8 +4140,8 @@ function candidateNames(ast) {
     if (name) called.add(name);
   });
   if (!called.size) return out;
-  const add = (id, value) => {
-    if (libExports.isIdentifier(id) && called.has(id.name) && !out.has(id.name) && value()) out.add(id.name);
+  const add = (id2, value) => {
+    if (libExports.isIdentifier(id2) && called.has(id2.name) && !out.has(id2.name) && value()) out.add(id2.name);
   };
   walk$1(ast.program, (n) => {
     if (n.type === "FunctionDeclaration") add(n.id, () => mayDecode(n));
@@ -3908,7 +4187,7 @@ function decodeCalls(ast, scopes, out) {
   }
   for (const { p, value, effects } of todo) {
     const n = p.node, lit = at(libExports.stringLiteral(value), n), next = effects.length ? at(libExports.sequenceExpression([...effects, lit]), n) : lit;
-    out.push({ rule: "pure-decoder", range: rangeOf(n), original: compact(n), replaced: compact(next) });
+    out.push({ rule: "pure-decoder", range: rangeOf(n), original: compact$1(n), replaced: compact$1(next) });
     p.replaceWith(next);
     p.skip();
   }
@@ -3940,7 +4219,7 @@ function inlineAliases(ast, scopes, out) {
   for (const { r, value, name } of todo) {
     const n = r.node, parent = r.parent, lit = at(libExports.cloneNode(value, true, true), n);
     if (libExports.isObjectProperty(parent) && parent.shorthand && parent.value === n) parent.shorthand = false;
-    out.push({ rule: "decoded-local", range: rangeOf(n), original: name, replaced: compact(lit) });
+    out.push({ rule: "decoded-local", range: rangeOf(n), original: name, replaced: compact$1(lit) });
     r.replaceWith(lit);
     r.skip();
   }
@@ -3954,6 +4233,214 @@ function inlinePureDecoders(ast, state) {
     return out;
   }
   inlineAliases(ast, scopes, out);
+  return out;
+}
+const unwrap = (n) => {
+  let x = n;
+  while (x && (libExports.isParenthesizedExpression(x) || libExports.isTSAsExpression?.(x) || libExports.isTSTypeAssertion?.(x))) x = x.expression;
+  return x;
+};
+const numericValue = (n) => {
+  const x = unwrap(n);
+  if (!x) return null;
+  if (libExports.isNumericLiteral(x)) return x.value;
+  if (libExports.isUnaryExpression(x, { operator: "-" }) && libExports.isNumericLiteral(x.argument)) return -x.argument.value;
+  if (libExports.isUnaryExpression(x, { operator: "+" }) && libExports.isNumericLiteral(x.argument)) return x.argument.value;
+  return null;
+};
+const compact = (n) => generate(n, { compact: true, comments: false }).code;
+function hasSelfReplacingReturn(n) {
+  if (!libExports.isFunctionDeclaration(n) || !n.id || !libExports.isBlockStatement(n.body)) return false;
+  return n.body.body.some((st) => {
+    if (!libExports.isReturnStatement(st)) return false;
+    const r = unwrap(st.argument);
+    return !!r && libExports.isCallExpression(r) && libExports.isAssignmentExpression(unwrap(r.callee), { operator: "=" });
+  });
+}
+function arrayOfHelper(fnPath) {
+  const node = fnPath.node;
+  if (!libExports.isFunctionDeclaration(node) || !node.id || !libExports.isBlockStatement(node.body)) return null;
+  const ownName = node.id.name;
+  let arrName = null, arr = null, ret = null;
+  for (const st of node.body.body) {
+    if (libExports.isVariableDeclaration(st)) {
+      for (const d of st.declarations) {
+        if (!libExports.isVariableDeclarator(d)) return null;
+        if (libExports.isArrayExpression(d.init)) {
+          if (arrName || !libExports.isIdentifier(d.id)) return null;
+          if (d.init.elements.some((e) => !e || !libExports.isStringLiteral(e))) return null;
+          arrName = d.id.name;
+          arr = d.init.elements.map((e) => e.value);
+        } else if (!libExports.isLiteral(d.init) && !libExports.isIdentifier(d.init)) return null;
+      }
+    } else if (libExports.isReturnStatement(st)) {
+      if (ret) return null;
+      ret = st.argument;
+    } else return null;
+  }
+  if (!arrName || !arr || !ret) return null;
+  let r = unwrap(ret);
+  if (libExports.isCallExpression(r)) {
+    if (r.arguments.length) return null;
+    const callee = unwrap(r.callee);
+    if (!libExports.isAssignmentExpression(callee, { operator: "=" }) || !libExports.isIdentifier(callee.left, { name: ownName }) || !libExports.isFunctionExpression(callee.right)) return null;
+    const inner = callee.right;
+    if (inner.params.length !== 0 || !libExports.isBlockStatement(inner.body) || inner.body.body.length !== 1) return null;
+    const rr = inner.body.body[0];
+    if (!libExports.isReturnStatement(rr)) return null;
+    r = unwrap(rr.argument);
+  }
+  return libExports.isIdentifier(r, { name: arrName }) ? arr : null;
+}
+function decoderOf(fnPath) {
+  const node = fnPath.node;
+  if (!node.id || !libExports.isBlockStatement(node.body)) return null;
+  const name = node.id.name;
+  let tableName = null, helperName = null, helperCall = null, ret = null;
+  for (const st of node.body.body) {
+    if (libExports.isVariableDeclaration(st)) {
+      for (const d of st.declarations) {
+        if (!libExports.isVariableDeclarator(d) || !libExports.isIdentifier(d.id)) return null;
+        if (libExports.isCallExpression(d.init) && libExports.isIdentifier(d.init.callee) && d.init.arguments.length === 0) {
+          if (tableName) return null;
+          tableName = d.id.name;
+          helperName = d.init.callee.name;
+          helperCall = d.init;
+        } else if (!libExports.isLiteral(d.init) && !libExports.isIdentifier(d.init)) return null;
+      }
+    } else if (libExports.isReturnStatement(st)) {
+      if (ret) return null;
+      ret = st.argument;
+    } else return null;
+  }
+  if (!tableName || !helperName || !helperCall || !ret) return null;
+  const call = unwrap(ret);
+  if (!libExports.isCallExpression(call)) return null;
+  const callee = unwrap(call.callee);
+  if (!libExports.isAssignmentExpression(callee, { operator: "=" }) || !libExports.isIdentifier(callee.left, { name }) || !libExports.isFunctionExpression(callee.right)) return null;
+  const inner = callee.right;
+  if (!libExports.isBlockStatement(inner.body) || inner.body.body.length !== 1) return null;
+  const ir = inner.body.body[0];
+  if (!libExports.isReturnStatement(ir)) return null;
+  const member = unwrap(ir.argument);
+  if (!libExports.isMemberExpression(member) || !member.computed || !libExports.isIdentifier(member.object, { name: tableName })) return null;
+  if (inner.params.some((x) => !libExports.isIdentifier(x))) return null;
+  const isInnerParam = (n) => libExports.isIdentifier(n) && inner.params.some((x) => libExports.isIdentifier(x, { name: n.name }));
+  const prop = unwrap(member.property);
+  let idxName = null, offset = 0;
+  if (libExports.isAssignmentExpression(prop) && (prop.operator === "-=" || prop.operator === "+=") && isInnerParam(prop.left)) {
+    const v = numericValue(prop.right);
+    if (v === null) return null;
+    idxName = prop.left.name;
+    offset = prop.operator === "-=" ? v : -v;
+  } else if (libExports.isBinaryExpression(prop) && (prop.operator === "-" || prop.operator === "+") && isInnerParam(prop.left)) {
+    const v = numericValue(prop.right);
+    if (v === null) return null;
+    idxName = prop.left.name;
+    offset = prop.operator === "-" ? v : -v;
+  } else if (isInnerParam(prop)) {
+    idxName = prop.name;
+  } else return null;
+  const innerIdx = inner.params.findIndex((x) => libExports.isIdentifier(x, { name: idxName }));
+  const arg = call.arguments[innerIdx];
+  if (!arg || !libExports.isIdentifier(arg)) return null;
+  const outerParam = node.params.findIndex((x) => libExports.isIdentifier(x) && x.name === arg.name);
+  if (outerParam < 0) return null;
+  const hb = fnPath.scope.getBinding(helperName);
+  if (!hb || !libExports.isFunctionDeclaration(hb.path.node)) return null;
+  const table = arrayOfHelper(hb.path);
+  if (!table) return null;
+  return { table, offset, outerParam, helper: hb, helperCall, rotation: 0, rotationCall: null };
+}
+function decoderOfBinding(b, decoders, seen) {
+  const direct = decoders.get(b);
+  if (direct) return { decoder: direct, writes: [] };
+  if (seen.has(b) || b.constantViolations.length) return null;
+  seen.add(b);
+  const w = singleWrite(b);
+  if (!w || !libExports.isIdentifier(w.value.node)) return null;
+  const next = w.value.scope.getBinding(w.value.node.name);
+  const rest = next ? decoderOfBinding(next, decoders, seen) : null;
+  return rest ? { decoder: rest.decoder, writes: [w, ...rest.writes] } : null;
+}
+function inlineLocalTableDecoders(ast) {
+  if (!someNode(ast.program, hasSelfReplacingReturn)) return [];
+  freshScopes(ast);
+  const decoders = /* @__PURE__ */ new Map();
+  traverse$3(ast, {
+    FunctionDeclaration(p) {
+      const name = p.node.id?.name;
+      if (!name) return;
+      const binding = p.scope.getBinding(name);
+      if (!binding || binding.path.node !== p.node) return;
+      const d = decoderOf(p);
+      if (d) decoders.set(binding, d);
+    }
+  });
+  if (!decoders.size) return [];
+  const helperCalls = /* @__PURE__ */ new Set();
+  for (const d of decoders.values()) helperCalls.add(d.helperCall);
+  for (const [binding, d] of [...decoders]) {
+    const holder = d.helper.path.isFunctionDeclaration() ? d.helper.path.node : null;
+    let ok = !!holder && d.helper.constantViolations.every((v) => v.node.start != null && v.node.end != null && holder.start != null && holder.end != null && v.node.start >= holder.start && v.node.end <= holder.end);
+    let rotation2 = null;
+    if (ok) for (const ref of d.helper.referencePaths) {
+      const par = ref.parentPath;
+      if (par && helperCalls.has(par.node)) continue;
+      if (par?.isCallExpression() && par.node.arguments.length === 1 && par.node.arguments[0] === ref.node && par.node.callee !== ref.node) {
+        const off = tableRotationOffset(par, binding, d.table, d.offset);
+        if (off === null || rotation2) {
+          ok = false;
+          break;
+        }
+        rotation2 = { offset: off, call: par.node };
+        continue;
+      }
+      ok = false;
+      break;
+    }
+    if (!ok) {
+      decoders.delete(binding);
+      continue;
+    }
+    if (rotation2) {
+      d.rotation = rotation2.offset;
+      d.rotationCall = rotation2.call;
+    }
+  }
+  if (!decoders.size) return [];
+  const order = new RunOrder();
+  const todo = [];
+  traverse$3(ast, {
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports.isIdentifier(c) || p.node.arguments.length !== 1) return;
+      const arg = numericValue(p.node.arguments[0]);
+      if (arg === null) return;
+      const b = p.scope.getBinding(c.name);
+      if (!b) return;
+      const resolved = decoderOfBinding(b, decoders, /* @__PURE__ */ new Set());
+      if (!resolved || !resolved.writes.every((w) => order.after(w, p))) return;
+      const d = resolved.decoder;
+      if (d.rotationCall && p.findParent((q) => q.node === d.rotationCall)) return;
+      const index = arg - d.offset;
+      if (!Number.isInteger(index) || index < 0 || index >= d.table.length) return;
+      const value = d.table[(index + d.rotation) % d.table.length];
+      if (typeof value !== "string") return;
+      const lit = libExports.stringLiteral(value);
+      lit.start = p.node.start ?? null;
+      lit.end = p.node.end ?? null;
+      lit.loc = p.node.loc ?? null;
+      const original = compact(p.node);
+      todo.push({ p, lit, range: { start: p.node.start ?? null, end: p.node.end ?? null }, original, replaced: compact(lit) });
+    }
+  });
+  const out = [];
+  for (const { p, lit, range: range2, original, replaced } of todo) {
+    if (!p.node) continue;
+    p.replaceWith(lit);
+    out.push({ rule: "pure-decoder", range: range2, original, replaced });
+  }
   return out;
 }
 const keyOf$1 = (p) => {
@@ -4006,11 +4493,11 @@ class Definitions {
   }
   /** e(21725)：那个模块导出的 */
   required(call, n) {
-    const callee = strip(sub(call, "callee")), id = n.arguments[0];
-    if (!libExports.isIdentifier(callee.node) || n.arguments.length !== 1 || !(libExports.isNumericLiteral(id) || libExports.isStringLiteral(id))) return null;
+    const callee = strip(sub(call, "callee")), id2 = n.arguments[0];
+    if (!libExports.isIdentifier(callee.node) || n.arguments.length !== 1 || !(libExports.isNumericLiteral(id2) || libExports.isStringLiteral(id2))) return null;
     const name = callee.node.name, b = callee.scope.getBinding(name), from = b?.scope.path;
     if (!b || !from || b.kind !== "param" || b.constantViolations.length || !libExports.isFunction(from.node) || !libExports.isIdentifier(from.node.params[2], { name }) || evalMayWrite(from.node, name)) return null;
-    const target = this.moduleTable(from)?.get(String(id.value));
+    const target = this.moduleTable(from)?.get(String(id2.value));
     return target ? this.exported(target) : null;
   }
   /** 模块函数 (module, exports, require) 用 require.d 导出的名字 → 取值函数返回的表达式 */
@@ -4273,9 +4760,9 @@ function selfContained(root, allowed) {
     return libExports.isIdentifier(cur) ? cur : null;
   };
   const writableOk = (p, target) => {
-    const id = rootOf2(target);
-    if (!id) return false;
-    const b = p.scope.getBinding(id.name);
+    const id2 = rootOf2(target);
+    if (!id2) return false;
+    const b = p.scope.getBinding(id2.name);
     return own(b) || !!b && allowed.has(b);
   };
   root.traverse({
@@ -4891,21 +5378,21 @@ function usable(name, b, freeNames, keptNames) {
   return true;
 }
 function renameBinding(b, from, to) {
-  const fix = (id, path) => {
-    if (id.name !== from) return;
+  const fix = (id2, path) => {
+    if (id2.name !== from) return;
     const parent = path?.parentPath;
-    if (parent?.isObjectProperty() && parent.node.shorthand && parent.node.value === id) {
+    if (parent?.isObjectProperty() && parent.node.shorthand && parent.node.value === id2) {
       parent.node.shorthand = false;
       parent.node.key = libExports.identifier(from);
     }
-    id.name = to;
+    id2.name = to;
   };
   fix(b.identifier, b.path);
   for (const r of b.referencePaths) if (libExports.isIdentifier(r.node)) fix(r.node, r);
   for (const v of b.constantViolations) {
     const ids = v.getBindingIdentifiers?.();
     const got = ids?.[from];
-    for (const id of Array.isArray(got) ? got : got ? [got] : []) fix(id, null);
+    for (const id2 of Array.isArray(got) ? got : got ? [got] : []) fix(id2, null);
     if (v.isVariableDeclarator() && libExports.isIdentifier(v.node.id)) fix(v.node.id, v);
   }
   const scope = b.scope;
@@ -5302,7 +5789,7 @@ async function buildRestoredView(script, dry, opts = {}) {
   const provenObjects = /* @__PURE__ */ new Map();
   const pureDecoders = newPureDecodeState();
   const decodedSpans = [];
-  const unwrap = (a) => {
+  const unwrap2 = (a) => {
     const raw = { rule: "value-sequence", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced };
     raws.push(raw);
     unwrapped2.push({ raw, node: a.node });
@@ -5346,7 +5833,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
       provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
     }
-    for (const a of unwrapValueSequences(ast)) unwrap(a);
+    for (const a of unwrapValueSequences(ast)) unwrap2(a);
     stepDone();
     radixNumbers(ast, raws);
     stepDone(true);
@@ -5383,6 +5870,11 @@ async function buildRestoredView(script, dry, opts = {}) {
       });
     }
     dispatchRejections = dispatches.rejected;
+    stepDone();
+    for (const a of inlineLocalTableDecoders(ast)) {
+      raws.push({ rule: a.rule, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+      if (a.range.start !== null && a.range.end !== null) decodedSpans.push(a.range.start, a.range.end);
+    }
     stepDone();
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
@@ -5575,7 +6067,7 @@ async function buildRestoredView(script, dry, opts = {}) {
   if (locSpans.length) staticMembers(ast, raws);
   if (opts.fixedValues?.length || opts.fixedGlobals?.length) scopes.changed();
   stepDone();
-  for (const a of unwrapSafeCallees(ast)) unwrap(a);
+  for (const a of unwrapSafeCallees(ast)) unwrap2(a);
   stepDone();
   if (locSpans.length) for (const u of unwrapped2) u.raw.replaced = shortText(u.node);
   const fixedBindings = [];
@@ -6080,25 +6572,25 @@ function removeUnusedAliases(ast, out) {
       if (isDirectEvalCall(path.node) && !path.scope.getBinding("eval")) markDynamic();
     },
     VariableDeclarator(path) {
-      const id = path.node.id;
+      const id2 = path.node.id;
       const init = path.node.init;
       const decl = path.parentPath;
-      if (!libExports.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: "var" }) || typeof decl.listKey !== "string") return;
+      if (!libExports.isIdentifier(id2) || !decl?.isVariableDeclaration({ kind: "var" }) || typeof decl.listKey !== "string") return;
       if (init != null && !libExports.isIdentifier(init)) return;
       candidates.push(path);
     }
   });
   const removable = (path) => {
     if (!path.node || !path.parentPath?.node) return false;
-    const id = path.node.id;
+    const id2 = path.node.id;
     const init = path.node.init;
-    const b = path.scope.getBinding(id.name);
+    const b = path.scope.getBinding(id2.name);
     if (!b || b.path !== path || b.kind !== "var" || b.referenced || b.constantViolations.length > 0) return false;
     const fnScope = b.scope;
     if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return false;
     if (dynamicFns.has(fnScope.block)) return false;
     if (init) {
-      if (init.name === id.name || init.name === "arguments") return false;
+      if (init.name === id2.name || init.name === "arguments") return false;
       const src = path.scope.getBinding(init.name);
       if (!src || !(src.kind === "var" || src.kind === "hoisted" || src.kind === "param")) return false;
     }
@@ -6232,11 +6724,11 @@ function headerKeysAsStrings(ast) {
   walk$1(ast.program, (n) => {
     if (n.type === "CallExpression" || n.type === "NewExpression" || n.type === "OptionalCallExpression") callees.add(n.callee);
   });
-  const asString = (id) => {
-    const s = libExports.stringLiteral(id.name);
-    s.start = id.start;
-    s.end = id.end;
-    s.loc = id.loc;
+  const asString = (id2) => {
+    const s = libExports.stringLiteral(id2.name);
+    s.start = id2.start;
+    s.end = id2.end;
+    s.loc = id2.loc;
     return s;
   };
   walk$1(ast.program, (n) => {

@@ -23,7 +23,7 @@ import type { NodePath, Binding } from '@babel/traverse';
 import { generate } from './_common.js';
 import { freshScopes, traverseWhere } from '../quick-walk.js';
 import { evalMayWrite } from '../api-roles.js';
-import type { SourceRange } from './control-flow-recovery.js';
+import type { SourceRange } from './_common.js';
 
 export interface DecodedLocalRecord {
   name: string;

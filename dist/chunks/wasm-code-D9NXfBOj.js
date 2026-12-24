@@ -452,7 +452,7 @@ const RM_ATTR = /[\s"'/]r\s*=\s*["']?m["'\s/>]/i;
 function riverPage(html, base) {
   if (!RM_ATTR.test(html)) return null;
   const tags = htmlTags(html);
-  const mark = tags.some((t) => t.name === "script" && t.attrs.src === void 0 && (t.attrs.r === "m" || /\$_ts\b/.test(t.text ?? "")) || t.name === "meta" && t.attrs.r === "m");
+  const mark = tags.some((t) => t.name === "script" && t.attrs.src === void 0 && (t.attrs.r === "m" || /\$(?:_ts|_ss)\b/.test(t.text ?? "")) || t.name === "meta" && t.attrs.r === "m");
   if (!mark) return null;
   const srcs = rmSrcsOf(tags, base);
   return srcs.length ? srcs : null;
@@ -1616,6 +1616,48 @@ function dataHasText(bytes, text, caseless) {
   }
   return false;
 }
+function wasmStringTokens(bytes) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (s) => {
+    if (s.length < 3 || s.length > 80 || seen.has(s) || /[^\x20-\x7e]/.test(s)) return;
+    seen.add(s);
+    out.push(s);
+  };
+  let mod;
+  try {
+    mod = parseModule(bytes);
+  } catch {
+    return out;
+  }
+  const scan = (run) => {
+    for (const mt of run.matchAll(/%[sdvq](?:[-_.:/]%[sdvq])+/g)) add(mt[0]);
+    for (const mt of run.matchAll(/[A-Za-z0-9][A-Za-z0-9.-]{2,60}\.[A-Za-z]{2,10}/g)) {
+      const raw = mt[0];
+      const cleaned = raw.replace(/^[0-9a-f]+/, "");
+      const forms = cleaned !== raw && cleaned.length >= 4 ? [raw, cleaned] : [raw];
+      for (const form of forms) {
+        add(form);
+        const host = form.split(".")[0];
+        if (host.length >= 3 && /^[a-z][a-z0-9_-]*$/i.test(host)) add(host);
+      }
+    }
+  };
+  for (const d of mod.data) {
+    let run = "";
+    const flush = () => {
+      if (run.length >= 4) scan(run);
+      run = "";
+    };
+    for (let i = d.start; i < d.end; i++) {
+      const c = bytes[i];
+      if (c >= 32 && c <= 126) run += String.fromCharCode(c);
+      else flush();
+    }
+    flush();
+  }
+  return out.slice(0, 160);
+}
 const BIN32 = {
   106: "add",
   107: "sub",
@@ -2093,36 +2135,37 @@ function uses64(e) {
   return false;
 }
 export {
-  functionJs as $,
+  evalExpr as $,
   callersOf as A,
   dispatchExpression as B,
   CallFinisher as C,
   rangeCondition as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  heldPulled as G,
-  reachedImports as H,
-  rmScriptSrcs as I,
-  htmlTags as J,
-  pickSamples as K,
-  notWhole as L,
-  defaultPath as M,
-  setCookieAttrs as N,
-  isDeletion as O,
-  expiryText as P,
-  msTimestampParam as Q,
-  valueLifecycle as R,
-  SAMPLE_MAX as S,
-  sharedBlock as T,
-  dataHasText as U,
-  neverChanged as V,
+  reachedImports as G,
+  heldPulled as H,
+  wasmStringTokens as I,
+  expiryText as J,
+  valueLifecycle as K,
+  sharedBlock as L,
+  neverChanged as M,
+  rmScriptSrcs as N,
+  htmlTags as O,
+  pickSamples as P,
+  notWhole as Q,
+  defaultPath as R,
+  setCookieAttrs as S,
+  isDeletion as T,
+  SAMPLE_MAX as U,
+  msTimestampParam as V,
   WasmLeftovers as W,
   utf8Text as X,
-  functionExpr as Y,
-  evalExpr as Z,
-  exprText as _,
+  dataHasText as Y,
+  wasmCallGraph as Z,
+  functionExpr as _,
   WASM_RUNTIME as a,
-  wasmCallGraph as a0,
+  exprText as a0,
+  functionJs as a1,
   wasmFrameUrl as b,
   wasmModuleName as c,
   wasmPauseAt as d,

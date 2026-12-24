@@ -16,7 +16,7 @@ import { traverse, generate } from './_common.js';
 import { constantArgument, decoderReady, pureDecoderOf } from '../pure-decoder.js';
 import { RunOrder, singleWrite, sub, subs } from '../run-order.js';
 import { freshScopes, someNode, traverseWhere, walk } from '../quick-walk.js';
-import type { SourceRange } from './control-flow-recovery.js';
+import type { SourceRange } from './_common.js';
 
 export interface PureDecodeRecord {
   rule: 'pure-decoder' | 'decoded-local';

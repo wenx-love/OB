@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import { basename, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';

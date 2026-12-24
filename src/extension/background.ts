@@ -10,7 +10,7 @@
  * MV3 注意：Service Worker 可能被浏览器终止。
  * - chrome.debugger.onEvent / onDetach 在顶层注册，每次 SW 启动自动重新注册。
  * - panelPorts 是 ephemeral state，panel 通过 chrome.runtime.connect 重连。
- * - 只要 panel 保持 port 连接，SW 保持存活。
+ * - 打开 Port 本身不保证 SW 存活；面板定期确认当前端口仍能双向通信。
  */
 import * as cdp from './debugger/cdp-client.js';
 import { ScriptCollector } from './debugger/script-collector.js';
@@ -149,13 +149,22 @@ function wasmScriptReported(tabId: number, scriptId: string): void {
   try { vmTracers.get(tabId)?.onWasmScript(scriptId); } catch { /* 忽略 */ }
 }
 
+/** 同一标签页重开 DevTools 时，新面板可能先注册，旧端口才通知断开。 */
+function releasePanel(tabId: number, port: chrome.runtime.Port): void {
+  if (panelPorts.get(tabId) !== port) return;
+  panelPorts.delete(tabId);
+  void vmTracers.get(tabId)?.stop('面板已关闭');
+  void callRecorders.get(tabId)?.stop('面板已关闭');
+  // 不自动 detach：用户可能只是刷新 DevTools 面板。
+}
+
 function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
   const port = panelPorts.get(tabId);
   if (!port) return;
   try {
     port.postMessage(msg);
   } catch {
-    panelPorts.delete(tabId);
+    releasePanel(tabId, port);
   }
 }
 
@@ -321,14 +330,7 @@ cdp.addEventListener((tabId, msg) => {
   }
   if (forwardChain.has(tabId)) { queueForward(tabId, async () => postPanel(tabId, msg)); return; }
 
-  if (port) {
-    try {
-      port.postMessage(msg);
-    } catch {
-      // port 已失效（SW 重启期间）
-      panelPorts.delete(tabId);
-    }
-  }
+  postPanel(tabId, msg);
 });
 
 /** 补取源码期间到达的事件排队，按到达顺序转发 */
@@ -348,23 +350,23 @@ chrome.runtime.onConnect.addListener((port) => {
 
   panelPorts.set(tabId, port);
 
-  // Panel 断开时清理
-  port.onDisconnect.addListener(() => {
-    panelPorts.delete(tabId);
-    // 面板关了：记录要面板给读法、显示结果，停止并撤掉断点
-    void vmTracers.get(tabId)?.stop('面板已关闭');
-    void callRecorders.get(tabId)?.stop('面板已关闭');
-    // 不自动 detach：用户可能只是刷新 DevTools 面板
-  });
+  port.onDisconnect.addListener(() => releasePanel(tabId, port));
 
   // 处理来自 panel 的命令
   port.onMessage.addListener(async (msg: PanelCommand) => {
+    if (panelPorts.get(tabId) !== port) return;
+    if (msg.type === 'ping' && typeof msg.probe === 'number') {
+      // 仅回报后台已知的状态，心跳不向被检查页面发命令。
+      try { port.postMessage({ type: 'pong', probe: msg.probe, status: cdp.getStatus(tabId) }); }
+      catch { releasePanel(tabId, port); }
+      return;
+    }
     await handlePanelCommand(msg, port);
   });
 
   // 发送当前状态给刚连接的 panel
   const status = cdp.getStatus(tabId);
-  port.postMessage({
+  postPanel(tabId, {
     type: 'debugger-event',
     event: { kind: 'status-changed', status },
   } satisfies DebuggerPanelMessage);
@@ -617,7 +619,7 @@ async function handlePanelCommand(
           data = { success: true, ...(await getOrCreateRecorder(msg.tabId).start(msg.plan)) };
         }
         catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
-        port.postMessage({ type: 'call-record-start-response', ok: true, data });
+        port.postMessage({ type: 'call-record-start-response', ok: true, id: msg.id, data });
         break;
       }
 

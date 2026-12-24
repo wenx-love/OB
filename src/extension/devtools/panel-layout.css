@@ -152,6 +152,92 @@ body { overflow: hidden; }
 .req-params .pm { order: 1; margin-right: 10px; font-size: 11px; color: #6e7781; word-break: break-all; }
 .req-params .pm:empty, .req-params .px { display: none; }
 .req-params .pn { color: #424a53; }
+/* 请求详情的自定义算法卡片。标题在卡片外，沿用普通加密方式的字号、颜色和字重。 */
+.req-arith {
+  container: arith / inline-size;
+  --ar-line: #d5e0ec; --ar-ink: #1b344d; --ar-muted: #53687e; --ar-well: #f4f8fd;
+  --ar-blue: #16599e; --ar-tint: #e9f2ff; --ar-green: #0d7054; --ar-key: #6738a7; --ar-key-bg: #f2ecff;
+  --ar-warning: #885600;
+  margin: 4px 0 10px; padding: 9px 10px; color: var(--ar-ink); background: #fff; border: 1px solid var(--ar-line);
+  border-radius: 7px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.req-prov-line[data-role='head']:has(+ .req-arith) { overflow-wrap: anywhere; }
+.arith-head, .rule-head { display: flow-root; overflow-wrap: anywhere; }
+.rule-tools, .rule-head > .rule-menu { float: right; margin-left: 8px; }
+.rule-tools { display: flex; align-items: center; gap: 5px; }
+.rule-tools .arith-check { margin-left: 0; }
+.rule-menu-btn { display: block; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #53687e; font: inherit; font-size: 16px; font-weight: 700; line-height: 20px; cursor: pointer; }
+.rule-menu-btn:hover, .rule-menu-btn[aria-expanded='true'] { background: #f4f8fd; color: #16599e; }
+.rule-menu-pop { position: fixed; inset: auto; margin: 0; z-index: 20; width: 132px; max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; padding: 4px; background: #fff; border: 1px solid #cfd9e5; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); text-align: left; font-weight: 400; }
+.rule-menu-pop[hidden] { display: none; }
+.rule-menu-item { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: #1b344d; font: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.rule-menu-item:hover, .rule-menu-item:focus-visible { background: #e9f2ff; color: #16599e; }
+.arith-part, .arith-key { padding: 1px 5px; border-radius: 4px; }
+.arith-check { float: right; margin-left: 8px; font-size: 11px; font-weight: 600; color: #0d7054; }
+.arith-check::before { content: '✓'; margin-right: 4px; }
+.arith-pair { display: grid; grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); gap: 10px; padding: 7px 10px; background: var(--ar-well); border-radius: 5px; }
+.arith-caption { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; margin-bottom: 2px; font-weight: 600; }
+.arith-note { color: var(--ar-muted); font-size: 11px; font-weight: 400; }
+.req-arith code { font: 12px/1.55 var(--mono, Consolas, Menlo, monospace); white-space: pre-wrap; }
+.req-arith .arith-value { display: block; color: var(--ar-blue); font-weight: 600; }
+.arith-side:last-child .arith-value { color: var(--ar-green); }
+.arith-arrow { align-self: center; color: var(--ar-muted); font-size: 17px; }
+.arith-facts { display: grid; grid-template-columns: minmax(5em, max-content) minmax(0, 1fr); gap: 6px 5px; margin: 0 1px; }
+.arith-pair + .arith-facts { margin-top: 9px; }
+.arith-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+.arith-label { font-weight: 600; }
+.arith-content { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.arith-content > * { min-width: 0; max-width: 100%; }
+.arith-term { display: inline-flex; min-width: 0; gap: 7px; align-items: baseline; }
+.arith-source { min-width: 0; }
+.arith-part, .req-arith .arith-key { display: inline-block; max-width: 100%; vertical-align: baseline; }
+.arith-part { color: var(--ar-blue); background: var(--ar-tint); }
+.req-arith .arith-key { color: var(--ar-key); background: var(--ar-key-bg); font-weight: 600; }
+.arith-plus { color: var(--ar-muted); font-weight: 600; }
+.arith-formula { color: var(--ar-blue); }
+/* 复用已有的参数、定位链接和步骤行。只在卡片内消除第二层边框，保留展开和悬停交互。 */
+.req-arith > .req-prov-line { padding-block: 3px; color: var(--ar-ink); }
+.req-arith > .req-prov-line[data-link] { color: var(--ar-blue); }
+.req-arith > .req-prov-line[data-role='ev'] { color: var(--ar-muted); }
+.req-arith > .req-prov-line.ok { color: var(--ar-green); }
+.req-arith > .req-prov-line.warn, .arith-notice { color: var(--ar-warning); }
+.req-arith > .req-prov-line.arith-equation {
+  margin-bottom: 4px; padding: 6px 9px; border-radius: 5px; color: var(--ar-blue); background: var(--ar-well);
+  font: 600 12px/1.55 var(--mono, Consolas, Menlo, monospace); white-space: pre-wrap;
+}
+.req-arith > .req-params { margin: 0; padding: 0; border: none; background: none; }
+.req-arith .req-params > .req-prov-line { grid-template-columns: minmax(5em, max-content) minmax(0, 1fr); gap: 3px 6px; border-color: var(--ar-line); }
+.req-arith .req-params > :first-child { padding-top: 0; }
+.req-arith .req-params > :last-child { padding-bottom: 0; }
+.req-arith .req-params .pk { color: var(--ar-ink); white-space: normal; font-weight: 600; }
+.req-arith .req-params .pn { color: var(--ar-ink); min-width: 0; }
+.req-arith .req-params .pt { color: var(--ar-blue); }
+.req-arith .req-params .pm { color: var(--ar-muted); }
+.req-arith .req-params [data-emphasis='key'] .pt { color: var(--ar-key); font-weight: 600; }
+.req-arith .arith-steps .pk { justify-self: start; padding: 1px 5px; color: var(--ar-blue); background: var(--ar-tint); border-radius: 4px; }
+.req-arith .arith-steps .req-prov-line[title]:hover { background: var(--ar-well); }
+@container arith (max-width: 540px) {
+  .arith-pair { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .arith-arrow { display: none; }
+  .arith-side:last-child { border-top: 1px solid var(--ar-line); padding-top: 5px; }
+}
+@container arith (max-width: 340px) {
+  .arith-facts, .arith-row, .req-arith .req-params > .req-prov-line { grid-template-columns: minmax(0, 1fr); }
+  .arith-row { row-gap: 2px; }
+  .arith-label { color: var(--ar-muted); font-size: 11px; }
+}
+@media (prefers-color-scheme: dark) {
+  .req-arith {
+    background: #202832; --ar-line: #3b4b60; --ar-ink: #e3ebf5; --ar-muted: #abbdd1; --ar-well: #17212e;
+    --ar-blue: #98c9ff; --ar-tint: #253e5a; --ar-green: #7cddbc; --ar-key: #d4baff; --ar-key-bg: #3c3058;
+    --ar-warning: #f0bf73;
+  }
+  .rule-menu-btn { color: #abbdd1; }
+  .rule-menu-btn:hover, .rule-menu-btn[aria-expanded='true'] { background: #17212e; color: #98c9ff; }
+  .rule-menu-pop { background: #202832; border-color: #3b4b60; }
+  .rule-menu-item { color: #e3ebf5; }
+  .rule-menu-item:hover, .rule-menu-item:focus-visible { background: #253e5a; color: #98c9ff; }
+}
 /* 加密过程的每一步（panel.ts 的 processLines） */
 .req-prov-line[data-role='step'] { padding: 2px 6px; border-radius: 3px; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11.5px; word-break: break-all; }
 .req-prov-line[data-role='step']:hover { background: rgba(127, 127, 127, 0.12); text-decoration: none; }

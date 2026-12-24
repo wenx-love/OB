@@ -135,11 +135,11 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
   /** 绑定唯一的定义表达式：var 的初值（之后从未赋值），或没有初值时唯一的一次 = 赋值 */
   const definition = (b: Binding): NodePath | null => {
     if (b.path.isVariableDeclarator()) {
-      const init = b.path.get('init') as NodePath;
+      const init = b.path.get('init') as unknown as NodePath;
       if (init.node && b.constantViolations.length === 0) return init;
       if (!init.node && b.constantViolations.length === 1) {
         const v = b.constantViolations[0];
-        if (v.isAssignmentExpression({ operator: '=' })) return v.get('right') as NodePath;
+        if (v.isAssignmentExpression({ operator: '=' })) return v.get('right') as unknown as NodePath;
       }
     }
     return null;
@@ -224,15 +224,15 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       return /(^| )PUBLIC KEY$/.test(m[1]) ? 'publicKey' : /(^| )PRIVATE KEY$/.test(m[1]) ? 'privateKey' : /CERTIFICATE$/.test(m[1]) ? 'certificate' : 'other';
     }
     if (p.isIdentifier()) { const b = p.scope.getBinding(p.node.name); const d = b ? definition(b) : null; return d ? pemRole(d, depth + 1) : null; }
-    if (p.isAwaitExpression()) return pemRole(p.get('argument') as NodePath, depth + 1);
-    if (p.isCallExpression()) { const ks = keySource(p); return ks && ks.arg >= 0 ? pemRole(p.get('arguments.' + ks.arg) as NodePath, depth + 1) : null; }
+    if (p.isAwaitExpression()) return pemRole(p.get('argument') as unknown as NodePath, depth + 1);
+    if (p.isCallExpression()) { const ks = keySource(p); return ks && ks.arg >= 0 ? pemRole(p.get('arguments.' + ks.arg) as unknown as NodePath, depth + 1) : null; }
     return null;
   };
   /** 这个值是解析函数解析出的密钥对象（沿变量的定义追到 KEYUTIL.getKey(…) 之类），不是文本 */
   const parsedKey = (p: NodePath | null | undefined, depth = 0): boolean => {
     if (!p?.node || depth > 6) return false;
     if (p.isIdentifier()) { const b = p.scope.getBinding(p.node.name); const d = b ? definition(b) : null; return !!d && parsedKey(d, depth + 1); }
-    if (p.isAwaitExpression()) return parsedKey(p.get('argument') as NodePath, depth + 1);
+    if (p.isAwaitExpression()) return parsedKey(p.get('argument') as unknown as NodePath, depth + 1);
     return p.isCallExpression() && !!keySource(p);
   };
   /** 按方法名、用法要起 role 的这个值，PEM 头没说反（obj：它是解析出的密钥对象——证书解析出来的是公钥） */
@@ -281,11 +281,11 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     }
     // 2026-12-18：公钥、私钥由解析函数得到的（var k = KEYUTIL.getKey(pem)、await crypto.subtle.importKey("spki", der, …)）：
     // 解析前的那个值叫 publicKeyPem / publicKeyDer / publicKeyJwk（解析函数和角色对不上的不追）
-    if (path.isAwaitExpression()) { give(path.get('argument') as NodePath, role, fact, depth + 1, seen); return; }
+    if (path.isAwaitExpression()) { give(path.get('argument') as unknown as NodePath, role, fact, depth + 1, seen); return; }
     if (path.isCallExpression() && (role === 'publicKey' || role === 'privateKey')) {
       const ks = keySource(path);
       if (!ks || ks.arg < 0 || (ks.role !== null && ks.role !== role)) return;
-      const a = path.get('arguments.' + ks.arg) as NodePath;
+      const a = path.get('arguments.' + ks.arg) as unknown as NodePath;
       if (!a?.node) return;
       // KEYUTIL.getKey 也收 JWK 对象、{ n, e }：参数是对象的不叫 …Pem
       const ab = a.isIdentifier() ? a.scope.getBinding(a.node.name) : undefined;
@@ -297,7 +297,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       const cp = pathOf(path.node.callee);
       const root = rootOf(path.node.callee);
       if (!cp || !root || root.name !== 'CryptoJS' || !globalRoot(path, 'CryptoJS')) return;
-      const arg0 = path.get('arguments.0') as NodePath;
+      const arg0 = path.get('arguments.0') as unknown as NodePath;
       let m = /^CryptoJS\.enc\.(\w+)\.parse$/.exec(cp);
       // plaintext / ciphertext 本身以 text 结尾：转换前的文本叫 plaintextStr，不叫 plaintextText
       if (m && ENC_SUFFIX[m[1]]) { give(arg0, role + (ENC_SUFFIX[m[1]] === 'Text' && /text$/i.test(role) ? 'Str' : ENC_SUFFIX[m[1]]), fact + ' 经 ' + cp + ' 转换前的' + (ENC_SUFFIX[m[1]] === 'Text' ? '文本' : ' ' + m[1] + ' 串'), depth + 1, seen); return; }
@@ -306,10 +306,10 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       if (cp === 'CryptoJS.lib.CipherParams.create' && role === 'ciphertext') {
         const obj = arg0;
         if (obj && obj.isObjectExpression()) {
-          for (const prop of obj.get('properties') as NodePath[]) {
+          for (const prop of obj.get('properties') as unknown as NodePath[]) {
             if (!prop.isObjectProperty()) continue;
             const k = t.isIdentifier(prop.node.key) ? prop.node.key.name : t.isStringLiteral(prop.node.key) ? prop.node.key.value : '';
-            if (k === 'ciphertext' || k === 'iv' || k === 'key' || k === 'salt') give(prop.get('value') as NodePath, k, fact.replace(/ 的[^的]*$/, '') + ' 的' + (k === 'ciphertext' ? '密文' : ' ' + k) + '（CipherParams 里的 ' + k + '）', depth + 1, seen);
+            if (k === 'ciphertext' || k === 'iv' || k === 'key' || k === 'salt') give(prop.get('value') as unknown as NodePath, k, fact.replace(/ 的[^的]*$/, '') + ' 的' + (k === 'ciphertext' ? '密文' : ' ' + k) + '（CipherParams 里的 ' + k + '）', depth + 1, seen);
           }
         }
       }
@@ -322,8 +322,8 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     const par = c.parentPath;
     if (par?.isMemberExpression() && par.node.object === c.node && t.isIdentifier(par.node.property, { name: 'toString' }) && par.parentPath?.isCallExpression()) c = par.parentPath;
     const p = c.parentPath;
-    if (p?.isVariableDeclarator() && p.node.init === c.node && t.isIdentifier(p.node.id)) return p.get('id') as NodePath;
-    if (p?.isAssignmentExpression({ operator: '=' }) && p.node.right === c.node && t.isIdentifier(p.node.left)) return p.get('left') as NodePath;
+    if (p?.isVariableDeclarator() && p.node.init === c.node && t.isIdentifier(p.node.id)) return p.get('id') as unknown as NodePath;
+    if (p?.isAssignmentExpression({ operator: '=' }) && p.node.right === c.node && t.isIdentifier(p.node.left)) return p.get('left') as unknown as NodePath;
     return null;
   };
   const giveResult = (call: NodePath, name: string, fact: string) => {
@@ -364,7 +364,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       if (!cp) return;
       const root = rootOf(q.node.callee);
       if (!root) return;
-      const args = q.get('arguments') as NodePath[];
+      const args = q.get('arguments') as unknown as NodePath[];
       if (root.name === 'CryptoJS' && globalRoot(q, 'CryptoJS')) {
         let m = /^CryptoJS\.(\w+)\.(encrypt|decrypt)$/.exec(cp);
         if (m && CIPHERS.has(m[1])) {
@@ -373,8 +373,8 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
           if (args[1]) give(args[1], 'key', cp + ' 的 key（第 2 个参数）');
           const cfg = args[2];
           if (cfg && cfg.isObjectExpression()) {
-            for (const prop of cfg.get('properties') as NodePath[]) {
-              if (prop.isObjectProperty() && (t.isIdentifier(prop.node.key, { name: 'iv' }) || t.isStringLiteral(prop.node.key, { value: 'iv' }))) give(prop.get('value') as NodePath, 'iv', cp + ' 的 iv（配置 iv）');
+            for (const prop of cfg.get('properties') as unknown as NodePath[]) {
+              if (prop.isObjectProperty() && (t.isIdentifier(prop.node.key, { name: 'iv' }) || t.isStringLiteral(prop.node.key, { value: 'iv' }))) give(prop.get('value') as unknown as NodePath, 'iv', cp + ' 的 iv（配置 iv）');
             }
           }
           giveResult(q, op === 'encrypt' ? 'encrypted' : 'decrypted', cp + ' 的结果（' + (op === 'encrypt' ? '密文' : '解密后的明文') + '）');
@@ -431,11 +431,11 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       const p = call.parentPath;
       if (!tgt && p?.isAwaitExpression()) {
         const pp = p.parentPath;
-        if (pp?.isVariableDeclarator() && pp.node.init === p.node && t.isIdentifier(pp.node.id)) tgt = pp.get('id') as NodePath;
-        else if (pp?.isAssignmentExpression({ operator: '=' }) && pp.node.right === p.node && t.isIdentifier(pp.node.left)) tgt = pp.get('left') as NodePath;
+        if (pp?.isVariableDeclarator() && pp.node.init === p.node && t.isIdentifier(pp.node.id)) tgt = pp.get('id') as unknown as NodePath;
+        else if (pp?.isAssignmentExpression({ operator: '=' }) && pp.node.right === p.node && t.isIdentifier(pp.node.left)) tgt = pp.get('left') as unknown as NodePath;
       } else if (!tgt && p?.isMemberExpression() && p.node.object === call.node && t.isIdentifier(p.node.property, { name: 'then' }) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) {
-        const f = p.parentPath.get('arguments.0') as NodePath;
-        const ps = f?.isFunction() ? (f.get('params') as NodePath[]) : [];
+        const f = p.parentPath.get('arguments.0') as unknown as NodePath;
+        const ps = f?.isFunction() ? (f.get('params') as unknown as NodePath[]) : [];
         if (ps[0]?.isIdentifier()) tgt = ps[0];
       }
       if (!tgt) return;
@@ -514,21 +514,21 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     const bareName = (n: any): string | null => (n.callee?.type === 'Identifier' ? n.callee.name : null);
     traverseWhere(ast, (n) => (n.type === 'CallExpression' && (GROUP.has(lastProp(n) ?? '') || SINGLE.has(lastProp(n) ?? '') || RSAJS_FN.has(bareName(n) ?? ''))) || (n.type === 'NewExpression' && (bareName(n) === 'RSAKeyPair' || lastProp(n) === 'RSAKeyPair')), {
       NewExpression(q: NodePath<t.NewExpression>) {
-        if (bareName(q.node) === 'RSAKeyPair' || lastProp(q.node) === 'RSAKeyPair') rsaJs.push({ q, kind: 'pair', args: q.get('arguments') as NodePath[], what: 'new RSAKeyPair' });
+        if (bareName(q.node) === 'RSAKeyPair' || lastProp(q.node) === 'RSAKeyPair') rsaJs.push({ q, kind: 'pair', args: q.get('arguments') as unknown as NodePath[], what: 'new RSAKeyPair' });
       },
       CallExpression(q: NodePath<t.CallExpression>) {
         const bare = bareName(q.node);
         // 全局的（RSA.js 本身放在脚本顶层）或同名的两个参数的函数（打包进模块里的 RSA.js）
         if (bare && RSAJS_FN.has(bare)) {
           const b = q.scope.getBinding(bare);
-          if (!b || b.scope.path.isProgram() || (b.path.isFunctionDeclaration() && b.path.node.params.length === 2)) rsaJs.push({ q, kind: bare as 'encryptedString' | 'decryptedString', args: q.get('arguments') as NodePath[], what: bare });
+          if (!b || b.scope.path.isProgram() || (b.path.isFunctionDeclaration() && b.path.node.params.length === 2)) rsaJs.push({ q, kind: bare as 'encryptedString' | 'decryptedString', args: q.get('arguments') as unknown as NodePath[], what: bare });
           return;
         }
         const meth = lastProp(q.node);
         if (!meth) return;
-        const args = q.get('arguments') as NodePath[];
+        const args = q.get('arguments') as unknown as NodePath[];
         if (GROUP.has(meth)) {
-          const recv = q.get('callee.object') as NodePath;
+          const recv = q.get('callee.object') as unknown as NodePath;
           const k = recvKey(recv);
           if (k) { let g = groups.get(k); if (!g) { g = { recv, uses: [] }; groups.set(k, g); } g.uses.push({ q, meth, args }); }
         }
@@ -610,7 +610,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       const ms = new Set(uses.map((u) => u.meth));
       const rb = recv.isIdentifier() ? recv.scope.getBinding(recv.node.name) : undefined;
       let def = rb ? definition(rb) : null;
-      if (def?.isAwaitExpression()) def = def.get('argument') as NodePath;
+      if (def?.isAwaitExpression()) def = def.get('argument') as unknown as NodePath;
       const made = def?.isNewExpression() ? namesOf(def, def.node.callee) ?? [] : null;
       // 上面按全局的 new JSEncrypt() 起过名的：不再起一遍
       if (made && made.length === 1 && made[0] === 'JSEncrypt' && globalRoot(def!, 'JSEncrypt')) continue;

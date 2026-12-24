@@ -55,7 +55,7 @@ import type { NodePath, Binding } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
 import { parseCode } from '../parser.js';
 import { freshScopes, traverseWhere, walk } from '../quick-walk.js';
-import type { SourceRange } from './control-flow-recovery.js';
+import type { SourceRange } from './_common.js';
 
 export type ObjectInlineKind = 'object-constant' | 'object-proxy-call' | 'object-assembly';
 
@@ -346,7 +346,7 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
  */
 function isSafeArg(arg: NodePath): boolean {
   const n = arg.node;
-  if (t.isUnaryExpression(n) && (n.operator === '!' || n.operator === 'typeof' || n.operator === 'void')) return isSafeArg(arg.get('argument') as NodePath);
+  if (t.isUnaryExpression(n) && (n.operator === '!' || n.operator === 'typeof' || n.operator === 'void')) return isSafeArg(arg.get('argument') as unknown as NodePath);
   if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n)) return true;
   if (t.isIdentifier(n)) {
     const b = arg.scope.getBinding(n.name);
@@ -421,7 +421,7 @@ function constKeyOf(m: NodePath): string | null {
   if (t.isStringLiteral(node.property)) return node.property.value;
   if (t.isNumericLiteral(node.property)) return String(node.property.value);
   try {
-    const r = (m.get('property') as NodePath).evaluate();
+    const r = (m.get('property') as unknown as NodePath).evaluate();
     if (r.confident && (typeof r.value === 'string' || typeof r.value === 'number')) return String(r.value);
   } catch { /* 求值失败按动态键处理 */ }
   return null;
@@ -457,7 +457,7 @@ export function isWriteContext(m: NodePath): boolean {
  * 也用来查对象声明之前的任意语句（不只是声明）：它们看不到本函数里的绑定，就读不到这个对象，也调不了会读它的本地函数
  */
 function checkInert(stmt: NodePath<t.Statement>, fnScope: any, upTo?: number): void {
-  const roots: NodePath[] = upTo !== undefined && stmt.isVariableDeclaration() ? (stmt.get('declarations') as NodePath[]).slice(0, upTo + 1) : [stmt];
+  const roots: NodePath[] = upTo !== undefined && stmt.isVariableDeclaration() ? (stmt.get('declarations') as unknown as NodePath[]).slice(0, upTo + 1) : [stmt];
   for (const root of roots) root.traverse({
     Function(p) {
       // 函数表达式只能直接作为变量初值，或作为对象 / 数组字面量的元素（再直接作为变量初值）。
@@ -516,7 +516,7 @@ function prove(info: ObjectInfo): void {
   if (!fn.node.params.every((p) => t.isIdentifier(p))) throw new Reject('non-simple-params', '函数参数有默认值、解构或剩余参数');
   // 声明之前：函数声明，或看不到本函数里任何绑定的语句（2026-12-02：原来只允许惰性的声明；
   // 控制流平坦化展开后，对象声明前面常有 if (window.x) return; 这类只读全局的语句，它们碰不到这个对象）
-  const siblings = (body.get('body') as NodePath<t.Statement>[]);
+  const siblings = (body.get('body') as unknown as NodePath<t.Statement>[]);
   for (let i = 0; i < stmt.key; i++) {
     const s = siblings[i];
     if (s.isFunctionDeclaration()) continue;
@@ -559,6 +559,15 @@ function prove(info: ObjectInfo): void {
       throw new Reject('escapes', '以 ' + name + ' 为 this 调用继承的方法 ' + k + '（例如 valueOf 会返回对象本身，第 ' + (r.node.loc?.start.line ?? '?') + ' 行），对象可能被泄漏后改写');
     }
   }
+}
+
+/** 顺序表有时跨了几层对象。沿用与内联相同的只读证明，属性值仍须在声明处的作用域中解析。 */
+export function readOnlyProperties(binding: Binding): ReadonlyMap<string, { value: t.Expression }> | null {
+  const declPath = binding.path;
+  if (!declPath.isVariableDeclarator() || !objectInit(declPath.node)) return null;
+  const info: ObjectInfo = { name: binding.identifier.name, declPath, binding, props: new Map() };
+  try { prove(info); } catch (e) { if (e instanceof Reject) return null; throw e; }
+  return info.props;
 }
 
 /**
@@ -759,7 +768,7 @@ export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
         if (!spec || call.node.optional || !attached(call)) continue;
         const args = call.node.arguments;
         if (args.length !== spec.params.length || !args.every((a) => t.isExpression(a))) continue;
-        const argPaths = call.get('arguments') as NodePath[];
+        const argPaths = call.get('arguments') as unknown as NodePath[];
         if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
         // typeof 参数：实参是未声明的标识符时，原调用会抛 ReferenceError，typeof x 不会
         if (spec.params.some((p, i) => spec.typeofParams.has(p) && t.isIdentifier(args[i]) && !argPaths[i].scope.getBinding((args[i] as t.Identifier).name))) continue;

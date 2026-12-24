@@ -71,9 +71,9 @@ export function modPowEntries(ast: File): ModPowEntry[] {
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const l = p.node.left;
       const name = t.isMemberExpression(l) ? keyName(l.property, l.computed) : t.isIdentifier(l) ? l.name : null;
-      if (name) published(name, p.get('right') as NodePath<t.Node>);
+      if (name) published(name, p.get('right') as unknown as NodePath<t.Node>);
     },
-    ObjectProperty(p: NodePath<t.ObjectProperty>) { const name = keyName(p.node.key, p.node.computed); if (name) published(name, p.get('value') as NodePath<t.Node>); },
+    ObjectProperty(p: NodePath<t.ObjectProperty>) { const name = keyName(p.node.key, p.node.computed); if (name) published(name, p.get('value') as unknown as NodePath<t.Node>); },
     ObjectMethod(p: NodePath<t.ObjectMethod>) { const name = keyName(p.node.key, p.node.computed); if (name && MODPOW_NAME.test(name)) add(p.node, '函数 ' + name); },
     ClassMethod(p: NodePath<t.ClassMethod>) { const name = keyName(p.node.key, p.node.computed); if (name && MODPOW_NAME.test(name)) add(p.node, '函数 ' + name); },
   } as any);

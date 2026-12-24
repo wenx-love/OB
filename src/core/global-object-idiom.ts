@@ -159,7 +159,7 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
   const getterFn = (b: any): NodePath | null => {
     if (b.kind === 'hoisted' && b.path.isFunctionDeclaration()) return b.path;
     if (['var', 'let', 'const'].includes(b.kind) && b.path.isVariableDeclarator()) {
-      const init = b.path.get('init') as NodePath;
+      const init = b.path.get('init') as unknown as NodePath;
       if (init.isFunctionExpression() || (init.isArrowFunctionExpression() && t.isBlockStatement(init.node.body))) return init;
     }
     return null;
@@ -172,8 +172,8 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     if (!['var', 'let', 'const'].includes(b.kind)) return null;
     const out: NodePath[] = [];
     for (const w of [b.path as NodePath, ...(b.constantViolations as NodePath[])]) {
-      if (w.isVariableDeclarator() && t.isIdentifier(w.node.id)) { if (w.node.init) out.push(w.get('init') as NodePath); }
-      else if (w.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(w.node.left)) out.push(w.get('right') as NodePath);
+      if (w.isVariableDeclarator() && t.isIdentifier(w.node.id)) { if (w.node.init) out.push(w.get('init') as unknown as NodePath); }
+      else if (w.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(w.node.left)) out.push(w.get('right') as unknown as NodePath);
       else return null;
     }
     return out;
@@ -183,7 +183,7 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     const n = p.node;
     if (t.isIdentifier(n)) { const b = bindingAt(p, n.name); return b ? holders.has(b) : n.name === 'window'; }
     if (t.isCallExpression(n) && n.arguments.length === 0) {
-      const c = p.get('callee') as NodePath;
+      const c = p.get('callee') as unknown as NodePath;
       if (globalGetterMaker(c)) return true;
       if (!t.isIdentifier(c.node)) return false;
       const b = bindingAt(c, c.node.name);
@@ -191,7 +191,7 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     }
     if (p.isConditionalExpression()) {
       const live = windowGuard(p);
-      return !!live && inertBranch(p.node[live === 'consequent' ? 'alternate' : 'consequent']) && isGlobal(p.get(live) as NodePath);
+      return !!live && inertBranch(p.node[live === 'consequent' ? 'alternate' : 'consequent']) && isGlobal(p.get(live) as unknown as NodePath);
     }
     return false;
   };
@@ -203,15 +203,15 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     const k = memberName(m.node as t.MemberExpression);
     if (!readOnly || k === null || !readOnly.fillable(k)) return false;
     const sameSlot = (q: NodePath): boolean => (q.isMemberExpression() || q.isOptionalMemberExpression())
-      && memberName(q.node as t.MemberExpression) === k && isSite(q.get('object') as NodePath);
+      && memberName(q.node as t.MemberExpression) === k && isSite(q.get('object') as unknown as NodePath);
     const up = m.parentPath!;
     if (up.isAssignmentExpression() && m.key === 'left' && (up.node.operator === '||=' || up.node.operator === '??=')) return sameSlot(m) && discarded(up);
     let or: NodePath | null = null;
     if (up.isLogicalExpression({ operator: '||' }) && m.key === 'left') or = up;
     else if (up.isAssignmentExpression({ operator: '=' }) && m.key === 'left' && up.key === 'right' && up.parentPath!.isLogicalExpression({ operator: '||' })) or = up.parentPath!;
     if (!or || !discarded(or)) return false;
-    const right = or.get('right') as NodePath;
-    return sameSlot(or.get('left') as NodePath) && right.isAssignmentExpression({ operator: '=' }) && sameSlot(right.get('left') as NodePath);
+    const right = or.get('right') as unknown as NodePath;
+    return sameSlot(or.get('left') as unknown as NodePath) && right.isAssignmentExpression({ operator: '=' }) && sameSlot(right.get('left') as unknown as NodePath);
   };
   /** 全局对象（表达式 p 的值）只落到允许的地方 */
   const useOk = (p: NodePath, depth = 0): boolean => {
@@ -273,7 +273,7 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     if (!fn || b.constantViolations.length > 0) return false;
     const rets: NodePath<t.ReturnStatement>[] = [];
     fn.traverse({ Function(q: NodePath) { q.skip(); }, ReturnStatement(q: NodePath<t.ReturnStatement>) { rets.push(q); } } as any);
-    if (rets.length === 0 || !rets.every((q) => !!q.node.argument && isGlobal(q.get('argument') as NodePath))) return false;
+    if (rets.length === 0 || !rets.every((q) => !!q.node.argument && isGlobal(q.get('argument') as unknown as NodePath))) return false;
     return (b.referencePaths as NodePath[]).every((r) => calledBare(r) && useOk(r.parentPath!));
   };
   const validHolder = (b: any): boolean => {

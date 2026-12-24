@@ -26,8 +26,8 @@ export interface ChallengeFacts {
   chars: number;
   /** 外链脚本，按出现的先后 */
   scripts: ChallengeScript[];
-  /** 内联脚本给 $_ts 赋的值：nsd 的值、cd 的长度、赋值的字段名（按出现的先后） */
-  ts: { nsd: string | null; cdChars: number | null; keys: string[] } | null;
+  /** 内联脚本给 $_ts（或新版瑞数的 $_ss）赋的值：nsd 的值、cd 的长度、赋值的字段名（按出现的先后） */
+  ts: { nsd: string | null; cdChars: number | null; keys: string[]; /** 只有新版 $_ss 有；老版 $_ts 不写这个字段 */ varName?: '$_ss' } | null;
   /** 带 content 的 meta：r="m" 的，或有 id、content 32 个字符以上的 */
   metas: { id: string; chars: number; rm: boolean }[];
   /** 最后调用的入口函数（_$ 开头） */
@@ -63,11 +63,18 @@ export function lastEntryCall(body: string): string | null {
   }
   return name;
 }
+/** 新版瑞数（$_ss）的入口调用：$_ss.lcd() 这种全局对象上的无参方法（成员调用 x.$_ss.lcd( 不算） */
+export function lastSsEntryCall(body: string): string | null {
+  let name: string | null = null;
+  for (const c of body.matchAll(/(^|[^\w$.])(\$_(?:ss)\.[A-Za-z_$][\w$]*)\s*\(/g)) name = c[2];
+  return name;
+}
 
 export function challengeFacts(html: string, base: string): ChallengeFacts {
   const scripts: ChallengeScript[] = [];
   const metas: ChallengeFacts['metas'] = [];
   let ts = null as ChallengeFacts['ts'];
+  let tsSeen = false, ssSeen = false;
   let entry: string | null = null;
   let anyCall: string | null = null;
   let inline = 0;
@@ -82,11 +89,14 @@ export function challengeFacts(html: string, base: string): ChallengeFacts {
     }
     inline++;
     const body = m[2];
-    if (/\$_ts\b/.test(body)) {
-      const nsd = /\$_ts\.nsd\s*=\s*(-?\d+)/.exec(body)?.[1] ?? null;
-      const cd = /\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/.exec(body)?.[2];
-      const keys = [...new Set([...body.matchAll(/\$_ts\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((x) => x[1]))];
+    for (const name of ['$_ts', '$_ss'] as const) {
+      if (!body.includes(name)) continue;
+      const esc = '\\' + name;
+      const nsd = new RegExp(esc + '\\.nsd\\s*=\\s*(-?\\d+)').exec(body)?.[1] ?? null;
+      const cd = new RegExp(esc + '\\.cd\\s*=\\s*(["\\\'])((?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*)\\1').exec(body)?.[2];
+      const keys = [...new Set([...body.matchAll(new RegExp(esc + '\\.([A-Za-z_$][\\w$]*)\\s*=(?!=)', 'g'))].map((x) => x[1]))];
       if (nsd !== null || cd !== undefined || keys.length) {
+        if (name === '$_ss') ssSeen = true; else tsSeen = true;
         ts = {
           nsd: nsd ?? ts?.nsd ?? null,
           cdChars: cd !== undefined ? cd.length : ts?.cdChars ?? null,
@@ -95,10 +105,13 @@ export function challengeFacts(html: string, base: string): ChallengeFacts {
       }
     }
     const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
+    const sse = rm ? /(\$_(?:ss)\.[A-Za-z_$][\w$]*)\s*\(\s*\)\s*;?\s*$/.exec(body)?.[1] : undefined;
     if (e) entry = e[1];
-    // 回退：r="m" 的内联脚本里任意一处 _$xx( 调用
-    else if (rm) anyCall = lastEntryCall(body) ?? anyCall;
+    else if (sse) entry = sse;
+    // 回退：r="m" 的内联脚本里任意一处 _$xx( 调用；新版瑞数还可能是 $_ss.xxx() 调用
+    else if (rm) anyCall = lastSsEntryCall(body) ?? lastEntryCall(body) ?? anyCall;
   }
+  if (ts && ssSeen && !tsSeen) ts.varName = '$_ss';
   const entryHow: ChallengeFacts['entryHow'] = entry ? 'tail' : anyCall ? 'call' : null;
   if (!entry) entry = anyCall;
   for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {

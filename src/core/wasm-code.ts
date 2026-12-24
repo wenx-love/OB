@@ -372,6 +372,52 @@ export function dataHasText(bytes: Uint8Array, text: string, caseless: boolean):
   return false;
 }
 
+/**
+ * 2026-12-23 waimaoxia 登录接口 sign：sign 是 Go 编译的 WASM 在运行时挂到 window 上的函数，
+ * HMAC-SHA256 的密钥是 "waimaoxia.net-" + 请求字段...，消息是 "waimaoxia"。这些常量都在 WASM 数据段里，
+ * 但 Go 会把相邻字符串常量紧挨着放（十六进制表 0123456789abcdef 后面直接粘着 waimaoxia.net），
+ * 所以除了整段可打印串，还按常见形态拆出：格式模板（%s-%s-…）、域名/主机名、去掉前面粘着的十六进制字符后的域名、
+ * 域名的首段（Go 链接器会把相同前缀共享成同一个字符串，如 waimaoxia 与 waimaoxia.net）。
+ * 只读字节，不实例化；运行时加密/解出来的字符串这里找不到。
+ */
+export function wasmStringTokens(bytes: Uint8Array): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string): void => {
+    if (s.length < 3 || s.length > 80 || seen.has(s) || /[^\x20-\x7e]/.test(s)) return;
+    seen.add(s);
+    out.push(s);
+  };
+  let mod: Parsed;
+  try { mod = parseModule(bytes); } catch { return out; }
+  const scan = (run: string): void => {
+    // 格式模板：%s-%s-%s-%s-%s-%s-%s
+    for (const mt of run.matchAll(/%[sdvq](?:[-_.:/]%[sdvq])+/g)) add(mt[0]);
+    // 域名/主机名（及其去掉前置十六进制表、首段后的形态）
+    for (const mt of run.matchAll(/[A-Za-z0-9][A-Za-z0-9.-]{2,60}\.[A-Za-z]{2,10}/g)) {
+      const raw = mt[0];
+      const cleaned = raw.replace(/^[0-9a-f]+/, '');
+      const forms = cleaned !== raw && cleaned.length >= 4 ? [raw, cleaned] : [raw];
+      for (const form of forms) {
+        add(form);
+        const host = form.split('.')[0];
+        if (host.length >= 3 && /^[a-z][a-z0-9_-]*$/i.test(host)) add(host);
+      }
+    }
+  };
+  for (const d of mod.data) {
+    let run = '';
+    const flush = (): void => { if (run.length >= 4) scan(run); run = ''; };
+    for (let i = d.start; i < d.end; i++) {
+      const c = bytes[i];
+      if (c >= 0x20 && c <= 0x7e) run += String.fromCharCode(c);
+      else flush();
+    }
+    flush();
+  }
+  return out.slice(0, 160);
+}
+
 // ── 算式 ──────────────────────────────────────────────────────────────
 
 export type IntType = 'i32' | 'i64';

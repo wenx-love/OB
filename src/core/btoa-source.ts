@@ -61,7 +61,7 @@ function iifeArg(b: Binding): NodePath | null {
   if (par?.isMemberExpression() && par.node.object === fn.node && keyName(par.node.property, par.node.computed) === 'call') { callee = par; shift = 1; }
   const call = callee.parentPath;
   if (i < 0 || !call?.isCallExpression() || call.node.callee !== callee.node) return null;
-  return (call.get('arguments') as NodePath[])[i + shift] ?? null;
+  return (call.get('arguments') as unknown as NodePath[])[i + shift] ?? null;
 }
 /** 这里写的是不是全局对象：window、self、globalThis，或者只是它的另一个名字 */
 function isGlobalObject(p: NodePath, depth = 0): boolean {
@@ -80,8 +80,8 @@ function globalFn(p: NodePath, depth = 0): string | null {
     const v = valueOf(p as NodePath<t.Identifier>);
     return v && (v.isIdentifier() || v.isMemberExpression()) ? globalFn(v, depth + 1) : null;
   }
-  if (p.isSequenceExpression()) { const es = p.get('expressions') as NodePath[]; return globalFn(es[es.length - 1], depth + 1); }
-  if (p.isMemberExpression() || p.isOptionalMemberExpression()) return isGlobalObject(p.get('object') as NodePath) ? keyName(p.node.property, p.node.computed) : null;
+  if (p.isSequenceExpression()) { const es = p.get('expressions') as unknown as NodePath[]; return globalFn(es[es.length - 1], depth + 1); }
+  if (p.isMemberExpression() || p.isOptionalMemberExpression()) return isGlobalObject(p.get('object') as unknown as NodePath) ? keyName(p.node.property, p.node.computed) : null;
   return null;
 }
 
@@ -89,7 +89,7 @@ function globalFn(p: NodePath, depth = 0): string | null {
 function isText(p: NodePath, env: Env, depth = 0): boolean {
   if (depth > 6) return false;
   if (p.isStringLiteral() || p.isTemplateLiteral()) return true;
-  if (p.isBinaryExpression()) return p.node.operator === '+' && (isText(p.get('left') as NodePath, env, depth + 1) || isText(p.get('right') as NodePath, env, depth + 1));
+  if (p.isBinaryExpression()) return p.node.operator === '+' && (isText(p.get('left') as unknown as NodePath, env, depth + 1) || isText(p.get('right') as unknown as NodePath, env, depth + 1));
   if (p.isIdentifier()) {
     const b = p.scope.getBinding(p.node.name), got = b && env.get(b);
     if (got) return isText(got.p, got.env, depth + 1);
@@ -97,7 +97,7 @@ function isText(p: NodePath, env: Env, depth = 0): boolean {
     return !!v && isText(v, env, depth + 1);
   }
   if (p.isCallExpression()) {
-    const g = globalFn(p.get('callee') as NodePath);
+    const g = globalFn(p.get('callee') as unknown as NodePath);
     if (g && /^(?:btoa|atob|String|escape|unescape|(?:en|de)codeURI(?:Component)?)$/.test(g)) return true;
     const c = p.node.callee, k = t.isMemberExpression(c) ? keyName(c.property, c.computed) : null;
     return !!k && /^(?:toString|join|concat|replace|replaceAll|toUpperCase|toLowerCase|trim|substr|substring|fromCharCode|toFixed)$/.test(k);
@@ -109,15 +109,15 @@ const isConcat = (p: NodePath): p is NodePath<t.CallExpression> => p.isCallExpre
 /** 拼接的各段，照先后 */
 function flat(p: NodePath, env: Env, c: Ctx, depth: number): WrittenExpr[] {
   if (p.isTemplateLiteral()) {
-    const ex = p.get('expressions') as NodePath[];
+    const ex = p.get('expressions') as unknown as NodePath[];
     return p.node.quasis.flatMap((q, i) => [...(q.value.cooked ? [lit(q.value.cooked)] : []), ...(ex[i] ? flat(ex[i], env, c, depth + 1) : [])]);
   }
   if (p.isBinaryExpression() && p.node.operator === '+') {
     // 两个数相加（page + 1）：算出来是多少不知道
     if (!isText(p, env)) return [VAR];
-    return [...flat(p.get('left') as NodePath, env, c, depth + 1), ...flat(p.get('right') as NodePath, env, c, depth + 1)];
+    return [...flat(p.get('left') as unknown as NodePath, env, c, depth + 1), ...flat(p.get('right') as unknown as NodePath, env, c, depth + 1)];
   }
-  if (isConcat(p) && isText(p.get('callee.object') as NodePath, env)) return [p.get('callee.object') as NodePath, ...(p.get('arguments') as NodePath[])].flatMap((x) => flat(x, env, c, depth + 1));
+  if (isConcat(p) && isText(p.get('callee.object') as unknown as NodePath, env)) return [p.get('callee.object') as unknown as NodePath, ...(p.get('arguments') as unknown as NodePath[])].flatMap((x) => flat(x, env, c, depth + 1));
   if (p.isNumericLiteral()) return [lit(String(p.node.value))];
   const r = read(p, env, c, depth + 1);
   return r.k === 'cat' ? r.parts : [r];
@@ -140,23 +140,23 @@ function onlyB64Chars(n: t.Node | undefined): boolean {
 /** 先转成 UTF-8 的字节、每个字节一个字符的几种写法：给出转的是什么 */
 function utf8Of(p: NodePath): NodePath | null {
   if (!p.isCallExpression()) return null;
-  const args = p.get('arguments') as NodePath[];
-  const g = globalFn(p.get('callee') as NodePath);
-  const encoded = (x: NodePath | undefined): NodePath | null => (x?.isCallExpression() && globalFn(x.get('callee') as NodePath) === 'encodeURIComponent' ? (x.get('arguments') as NodePath[])[0] ?? null : null);
+  const args = p.get('arguments') as unknown as NodePath[];
+  const g = globalFn(p.get('callee') as unknown as NodePath);
+  const encoded = (x: NodePath | undefined): NodePath | null => (x?.isCallExpression() && globalFn(x.get('callee') as unknown as NodePath) === 'encodeURIComponent' ? (x.get('arguments') as unknown as NodePath[])[0] ?? null : null);
   if (g === 'unescape' && args.length === 1) return encoded(args[0]);
   const c = p.node.callee;
   if (!t.isMemberExpression(c)) return null;
   const k = keyName(c.property, c.computed);
   // encodeURIComponent(x).replace(/%([0-9A-F]{2})/g, function (m, h) { return String.fromCharCode("0x" + h) })
   if (k === 'replace' && args.length === 2 && t.isRegExpLiteral(args[0].node) && /^%/.test(args[0].node.pattern) && args[0].node.flags.includes('g') && args[1].isFunction() && /fromCharCode|fromCodePoint/.test(args[1].toString())) {
-    return encoded(p.get('callee.object') as NodePath);
+    return encoded(p.get('callee.object') as unknown as NodePath);
   }
   // String.fromCharCode(...new TextEncoder().encode(x))、String.fromCharCode.apply(null, new TextEncoder().encode(x))
   const bytesOf = (x: NodePath | undefined): NodePath | null => {
-    const y = x?.isSpreadElement() ? x.get('argument') as NodePath : x;
+    const y = x?.isSpreadElement() ? x.get('argument') as unknown as NodePath : x;
     if (!y?.isCallExpression() || !t.isMemberExpression(y.node.callee) || keyName(y.node.callee.property, y.node.callee.computed) !== 'encode') return null;
-    const enc = y.get('callee.object') as NodePath, made = enc.isIdentifier() ? valueOf(enc as NodePath<t.Identifier>) : enc;
-    return made?.isNewExpression() && t.isIdentifier(made.node.callee, { name: 'TextEncoder' }) ? (y.get('arguments') as NodePath[])[0] ?? null : null;
+    const enc = y.get('callee.object') as unknown as NodePath, made = enc.isIdentifier() ? valueOf(enc as NodePath<t.Identifier>) : enc;
+    return made?.isNewExpression() && t.isIdentifier(made.node.callee, { name: 'TextEncoder' }) ? (y.get('arguments') as unknown as NodePath[])[0] ?? null : null;
   };
   const isFrom = (n: t.Node): boolean => t.isMemberExpression(n) && t.isIdentifier(n.object, { name: 'String' }) && keyName(n.property, n.computed) === 'fromCharCode';
   if (isFrom(c) && args.length === 1) return bytesOf(args[0]);
@@ -169,14 +169,14 @@ function read(p: NodePath, env: Env, c: Ctx, depth = 0): WrittenExpr {
   if (depth > MAX_DEPTH || --c.left < 0) return CALL;
   if (p.isStringLiteral()) return lit(p.node.value.slice(0, MAX_LIT));
   if (p.isTemplateLiteral() || p.isBinaryExpression() || isConcat(p)) return joined(flat(p, env, c, depth));
-  if (p.isSequenceExpression()) { const es = p.get('expressions') as NodePath[]; return read(es[es.length - 1], env, c, depth + 1); }
-  if (p.isAssignmentExpression()) return p.node.operator === '=' ? read(p.get('right') as NodePath, env, c, depth + 1) : CALL;
+  if (p.isSequenceExpression()) { const es = p.get('expressions') as unknown as NodePath[]; return read(es[es.length - 1], env, c, depth + 1); }
+  if (p.isAssignmentExpression()) return p.node.operator === '=' ? read(p.get('right') as unknown as NodePath, env, c, depth + 1) : CALL;
   if (p.isConditionalExpression()) {
     // x ? btoa(x) : ""：发出去的值不是空的，走的就是另一支；两支都有值时不知道走的哪一支
-    const a = p.get('consequent') as NodePath, b = p.get('alternate') as NodePath;
+    const a = p.get('consequent') as unknown as NodePath, b = p.get('alternate') as unknown as NodePath;
     return isEmpty(b.node) ? read(a, env, c, depth + 1) : isEmpty(a.node) ? read(b, env, c, depth + 1) : CALL;
   }
-  if (p.isLogicalExpression()) return p.node.operator === '&&' ? read(p.get('right') as NodePath, env, c, depth + 1) : isEmpty(p.node.right) ? read(p.get('left') as NodePath, env, c, depth + 1) : CALL;
+  if (p.isLogicalExpression()) return p.node.operator === '&&' ? read(p.get('right') as unknown as NodePath, env, c, depth + 1) : isEmpty(p.node.right) ? read(p.get('left') as unknown as NodePath, env, c, depth + 1) : CALL;
   if (p.isIdentifier()) {
     const b = p.scope.getBinding(p.node.name), got = b && !b.constantViolations.length ? env.get(b) : undefined;
     if (got) return read(got.p, got.env, c, depth + 1);
@@ -184,11 +184,11 @@ function read(p: NodePath, env: Env, c: Ctx, depth = 0): WrittenExpr {
     return v ? read(v, env, c, depth + 1) : VAR;
   }
   if (!p.isCallExpression()) return p.isAwaitExpression() || p.isNewExpression() || p.isTaggedTemplateExpression() || p.isOptionalCallExpression() || p.isYieldExpression() ? CALL : VAR;
-  const args = p.get('arguments') as NodePath[];
+  const args = p.get('arguments') as unknown as NodePath[];
   const a0 = args[0] && (args[0].isExpression() ? args[0] : null);
   const u8 = utf8Of(p);
   if (u8) return { k: 'utf8', of: read(u8, env, c, depth + 1) };
-  const g = globalFn(p.get('callee') as NodePath);
+  const g = globalFn(p.get('callee') as unknown as NodePath);
   if (g && a0) {
     if (g === 'btoa') return { k: 'btoa', at: p.node.start ?? 0, text: snippet(c.code, p.node), of: read(a0, env, c, depth + 1) };
     if (g === 'encodeURIComponent') return { k: 'url', of: read(a0, env, c, depth + 1) };
@@ -197,17 +197,17 @@ function read(p: NodePath, env: Env, c: Ctx, depth = 0): WrittenExpr {
   const callee = p.node.callee;
   const k = t.isMemberExpression(callee) ? keyName(callee.property, callee.computed) : t.isIdentifier(callee) ? callee.name : null;
   if (t.isMemberExpression(callee)) {
-    const obj = p.get('callee.object') as NodePath;
+    const obj = p.get('callee.object') as unknown as NodePath;
     if (k === 'toString' && !args.length) return read(obj, env, c, depth + 1);
     if ((k === 'replace' || k === 'replaceAll') && args.length === 2 && onlyB64Chars(args[0].node)) return { k: 'swap', of: read(obj, env, c, depth + 1) };
     if (k === 'join' && args.length <= 1 && obj.isArrayExpression() && obj.node.elements.every((x) => t.isExpression(x)) && (!args.length || args[0].isStringLiteral())) {
       const sep = args.length ? (args[0].node as t.StringLiteral).value : ',';
-      const els = obj.get('elements') as NodePath[];
+      const els = obj.get('elements') as unknown as NodePath[];
       return joined(els.flatMap((x, i) => [...(i && sep ? [lit(sep)] : []), ...(x.isNumericLiteral() ? [lit(String(x.node.value))] : [read(x, env, c, depth + 1)])]).flatMap((x) => (x.k === 'cat' ? x.parts : [x])));
     }
   }
   // 同一个脚本里的函数、立即执行的函数：只有一个 return 的跟进去，参数对到这次的实参
-  const own = p.get('callee') as NodePath;
+  const own = p.get('callee') as unknown as NodePath;
   const fp = own.isFunctionExpression() || own.isArrowFunctionExpression() ? own as NodePath<t.Function> : resolveCallee(p as NodePath<t.CallExpression>).fp;
   if (fp && !fp.node.async && !fp.node.generator) {
     const ret = singleReturn(fp);
@@ -277,12 +277,12 @@ export function writtenExprs(ast: File, code: string, spots: WriteSpot[], field:
     if (!w) return null;
     const c: Ctx = { code, left: MAX_STEPS }, env: Env = new Map();
     try {
-      if (w.isObjectProperty()) return read(w.get('value') as NodePath, env, c);
+      if (w.isObjectProperty()) return read(w.get('value') as unknown as NodePath, env, c);
       if (w.isAssignmentExpression()) {
-        const right = w.get('right') as NodePath;
+        const right = w.get('right') as unknown as NodePath;
         return cookie ? afterName(flat(right, env, c, 0), named, stop) : read(right, env, c);
       }
-      if (w.isCallExpression()) { const v = (w.get('arguments') as NodePath[])[1]; return v ? read(v, env, c) : null; }
+      if (w.isCallExpression()) { const v = (w.get('arguments') as unknown as NodePath[])[1]; return v ? read(v, env, c) : null; }
       return afterName(flat(wholeConcat(w), env, c, 0), named, stop);
     } catch { return null; }
   });
@@ -458,7 +458,7 @@ export function replacesBtoa(ast: File): boolean {
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const l = p.node.left;
       if (p.node.operator !== '=' || keepsOwn(p.node.right)) return;
-      if (t.isIdentifier(l, { name: 'btoa' }) ? !p.scope.getBinding('btoa') : t.isMemberExpression(l) && keyName(l.property, l.computed) === 'btoa' && maybeGlobal(p.get('left.object') as NodePath)) found(p);
+      if (t.isIdentifier(l, { name: 'btoa' }) ? !p.scope.getBinding('btoa') : t.isMemberExpression(l) && keyName(l.property, l.computed) === 'btoa' && maybeGlobal(p.get('left.object') as unknown as NodePath)) found(p);
     },
     FunctionDeclaration(p: NodePath<t.FunctionDeclaration>) { if (p.node.id?.name === 'btoa' && p.parentPath.isProgram()) found(p); },
     VariableDeclarator(p: NodePath<t.VariableDeclarator>) {
@@ -466,7 +466,7 @@ export function replacesBtoa(ast: File): boolean {
     },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee, a = p.node.arguments;
-      if (t.isMemberExpression(c) && keyName(c.property, c.computed) === 'defineProperty' && t.isStringLiteral(a[1], { value: 'btoa' }) && maybeGlobal((p.get('arguments') as NodePath[])[0])) found(p);
+      if (t.isMemberExpression(c) && keyName(c.property, c.computed) === 'defineProperty' && t.isStringLiteral(a[1], { value: 'btoa' }) && maybeGlobal((p.get('arguments') as unknown as NodePath[])[0])) found(p);
     },
   } as any);
   return hit;

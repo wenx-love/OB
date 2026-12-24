@@ -416,7 +416,7 @@ export type PanelCommand =
   | { type: 'vm-trace-stop'; tabId: number }
   | { type: 'vm-trace-reader'; tabId: number; key: string; reader: VmTraceReader }
   /** 2026-12-05 开始、停止记录加密调用 */
-  | { type: 'call-record-start'; tabId: number; plan: CallRecordPlan }
+  | { type: 'call-record-start'; tabId: number; id?: number; plan: CallRecordPlan }
   | { type: 'call-record-add'; tabId: number; id: number; points: CallRecordPoint[] }
   /** 2026-12-17 用户（剑鱼标讯）：进去了还没返回的（async 函数返回时分不清是哪一次的也在里面）那些调用里，哪几次拿着这段文本 */
   | { type: 'call-record-open'; tabId: number; id: number; find: CallRecordFind }
@@ -425,7 +425,7 @@ export type PanelCommand =
   | { type: 'call-record-stop'; tabId: number }
   /** 2026-12-06 同花顺：现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数（定义位置），不用记录也能问 */
   | { type: 'call-record-hooks'; tabId: number; id: number }
-  | { type: 'ping' };
+  | { type: 'ping'; probe?: number };
 
 /** Background → Panel 命令响应 */
 export interface PanelCommandResponse {

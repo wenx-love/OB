@@ -19,7 +19,7 @@
  * 模拟出的执行序列就是展开后的语句顺序。
  *
  * 只有能证明行为等价时才展开，否则保留原结构并给出拒绝码：
- *   - 顺序表只在声明处由字符串字面量 split 得到，之后除调度处外没有任何读写（不会被改写、不会外泄）；
+ *   - 顺序表只在声明处由固定字符串 split 得到（含能验证的局部旋转表），之后除调度处外没有任何读写；
  *   - 下标的初值是非负整数字面量，之后只在调度处自增；
  *   - 两者的声明在循环之前、同一语句列表里（或在 for 的初始化里），所以每次进入循环时都是初值；
  *     不在脚本顶层（全局变量可被别的脚本读写）；下标不是 const（原程序的 I++ 会抛 TypeError）；
@@ -39,14 +39,10 @@
 import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
-import { traverse, generate, rec, type TransformRecord } from './_common.js';
+import { traverse, generate, rec, type SourceRange, type TransformRecord } from './_common.js';
 import { freshScopes, traverseWhere } from '../quick-walk.js';
-
-/** 节点在输入源码中的偏移区间；节点由前一步生成、没有位置时为 null */
-export interface SourceRange {
-  start: number | null;
-  end: number | null;
-}
+import { DispatchOrders } from './dispatch-order.js';
+import { OBJECT_ASSUMPTIONS } from './read-only-objects.js';
 
 export type DispatchExit = 'exhausted' | 'unmatched' | 'break' | 'return' | 'throw';
 
@@ -232,6 +228,7 @@ function literalSplit(init: t.Node | null | undefined): string[] | null {
 }
 
 interface Plan {
+  indirect: boolean;
   loopPath: NodePath<t.WhileStatement | t.ForStatement>;
   orderTable: string[];
   startIndex: number;
@@ -245,7 +242,7 @@ interface Plan {
   asBlock: boolean;
 }
 
-function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.SwitchStatement, disc: t.MemberExpression): Plan {
+function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.SwitchStatement, disc: t.MemberExpression, orders: DispatchOrders): Plan {
   const loop = loopPath.node;
   if (t.isForStatement(loop) && loop.update) throw new Reject('loop-shape', 'for 循环带更新表达式');
   if (!isTruthyConstant(loop.test)) throw new Reject('loop-shape', '循环条件不是恒真的字面量');
@@ -275,7 +272,8 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
   if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject('index-rewritten', '下标 ' + indexName + ' 不是变量声明');
 
   const orderDecl = orderBinding.path.node as t.VariableDeclarator;
-  const orderTable = literalSplit(orderDecl.init);
+  const literal = literalSplit(orderDecl.init);
+  const orderTable = literal ?? orders.resolve(orderBinding.path, sw);
   if (!orderTable) throw new Reject('order-not-literal', '调度表 ' + orderName + ' 的初值不是字符串字面量的 split');
   // 下标是 const 时，原程序第一次执行 I++ 就抛 TypeError；展开后不再抛
   if (indexBinding.kind === 'const') throw new Reject('index-rewritten', '下标 ' + indexName + ' 是 const：原程序的 ' + indexName + '++ 会抛 TypeError');
@@ -368,7 +366,8 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
       throw new Reject('dead-case-declaration', 'case "' + (c.test as t.StringLiteral).value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
     }
   }
-  return { loopPath, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
+  if (!literal && dropped.length) throw new Reject('order-not-literal', '间接顺序表没有执行到所有分支');
+  return { loopPath, indirect: !literal, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
 }
 
 function apply(plan: Plan): DispatchUnflattenRecord {
@@ -385,7 +384,7 @@ function apply(plan: Plan): DispatchUnflattenRecord {
     segments: plan.segments.map((s) => ({ key: s.key, caseRange: range(s.clause), statements: s.stmts.map(range) })),
     removedDeclarators: [range(plan.orderBinding.path.node), range(plan.indexBinding.path.node)],
     droppedCases: plan.dropped.map((c) => (c.test as t.StringLiteral).value),
-    assumptions: DISPATCH_ASSUMPTIONS,
+    assumptions: plan.indirect ? [...DISPATCH_ASSUMPTIONS, ...OBJECT_ASSUMPTIONS, '局部顺序表使用标准的 parseInt、数组 push 和 shift'] : DISPATCH_ASSUMPTIONS,
     original: generate(loop as any, { compact: true }).code.slice(0, 160),
   };
 
@@ -442,6 +441,7 @@ export function unflattenFixedDispatchers(ast: File): DispatchUnflattenResult {
   freshScopes(ast);
   const applied: DispatchUnflattenRecord[] = [];
   const rejected: DispatchUnflattenRejection[] = [];
+  const orders = new DispatchOrders();
   const seen = new WeakSet<t.Node>();
   const onLoop = (path: NodePath<t.WhileStatement | t.ForStatement>): void => {
     const loop = path.node;
@@ -450,7 +450,7 @@ export function unflattenFixedDispatchers(ast: File): DispatchUnflattenResult {
     const d = dispatchOf(loop);
     if (!d) return;
     try {
-      applied.push(apply(analyse(path, d.sw, d.disc)));
+      applied.push(apply(analyse(path, d.sw, d.disc, orders)));
     } catch (e) {
       if (!(e instanceof Reject)) throw e;
       rejected.push({ loop: range(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });

@@ -13,12 +13,52 @@
 import { hexOf, hexBytes, base64Bytes, base64Of, utf8Bytes, type Bytes } from './algo-kit.js';
 import { latin1Bytes } from './binary-payload.js';
 import { type CipherHit, type KeyMaterial, cipherName, describeHit } from './cipher-search.js';
+import { parseRsaKey, privatePartsOf, rsaPrivatePem, rsaPublicPem } from './rsa-key.js';
+import type { RsaOpened } from './local-analysis.js';
 
 export interface DecryptExport {
   name: string;
   text: string;
   /** 写不成代码时的原因 */
   unsupported?: string;
+}
+
+/** 导出整份响应体时，密钥链里的一层（按顺序：响应字段 → 第 1 层 → … → 最终密钥 → 解密 data） */
+export interface ExportRsaLayer {
+  kind: 'rsa';
+  /** 这一层解密的响应字段路径（JSON 字段，如 secretKey；不认字段名） */
+  path: string;
+  /** 沿用 rsa-decrypt-calls 的核对结果（填充、位数、模幂还原出的密钥都在里面） */
+  rsa: RsaOpened;
+  /** 记录到的 PEM / 私钥文本（和 keyLayerLines 传给 rsa-decrypt-calls 的 texts 同一份） */
+  texts?: string[];
+}
+
+/** 对称算法包着下一层密钥（AES/DES/3DES/SM4 解出下一层 key）：沿用本地核对出的 CipherHit */
+export interface ExportCipherLayer {
+  kind: 'cipher';
+  /** 这一层解密的响应字段路径 */
+  path: string;
+  hit: CipherHit;
+  /** true：这一层的密钥用上一层导出结果；默认用 hit.key（脚本/页面里认出的密钥） */
+  keyFromPrev?: boolean;
+  /** 这一层响应字段的原始值（用来判断是否 URL 安全 Base64，可不给） */
+  value?: string;
+}
+
+export type ExportKeyLayer = ExportRsaLayer | ExportCipherLayer;
+
+export interface DecryptExportContext {
+  /** 完整响应体（对象或字符串）；给了就生成 decryptResponse(resp)，解整个响应体 */
+  response?: unknown;
+  /** data 在响应里的路径；默认用 at.path */
+  dataPath?: string;
+  /** 密钥链，按顺序；空或未给全时退回直接写最终密钥并写注释 */
+  keyLayers?: ExportKeyLayer[];
+  /** 密钥来源分析里没能导出的说明（写进文件头注释） */
+  keyNote?: string;
+  /** 密钥来源的简短说明（记录到的哪次调用） */
+  keySource?: string;
 }
 
 /**
@@ -105,29 +145,43 @@ const GCM_COUNTER = [
 
 type Parts = { pre: string[]; helpers: string[]; fn: string[] } | { unsupported: string };
 
+interface PartOptions {
+  /** 密文表达式，默认 data（导出整份响应体时用 resp.xxx） */
+  dataExpr?: string;
+  /** 动态密钥表达式（CryptoJS 的 WordArray / SM4 的十六进制字符串）；给了就不写死密钥 */
+  keyExpr?: string;
+  /** 口令模式（h.derived）下的口令表达式 */
+  passphraseExpr?: string;
+  /** 中间层只要明文字节 Buffer，不要按文本/十六进制输出 */
+  returnBytes?: boolean;
+}
+
 /** 解出来的字节怎么交出去：压缩过的先解压；是文本按 UTF-8，不是文本写成十六进制 */
-function finishLines(h: CipherHit, bytesExpr: string | null, textExpr: string | null, hexExpr: string): string[] {
+function finishLines(h: CipherHit, bytesExpr: string | null, textExpr: string | null, hexExpr: string, returnBytes = false): string[] {
   if (h.compressed) {
     const out: string[] = [];
     if (bytesExpr) out.push('const bytes = ' + bytesExpr + ';   // 解出来的是 ' + h.compressed + ' 压缩数据：先转成字节');
-    out.push('return zlib.' + (h.compressed === 'gzip' ? 'gunzipSync' : 'inflateSync') + '(' + (bytesExpr ? 'bytes' : 'out') + ').toString(' + (h.text !== null ? "'utf8');   // 解压之后就是明文" : "'hex');   // 解压之后不是文本，输出十六进制"));
+    const raw = (bytesExpr ? 'bytes' : 'out');
+    out.push('return zlib.' + (h.compressed === 'gzip' ? 'gunzipSync' : 'inflateSync') + '(' + raw + ')' + (returnBytes ? ';   // 解压后的明文字节（Buffer）' : '.toString(' + (h.text !== null ? "'utf8');   // 解压之后就是明文" : "'hex');   // 解压之后不是文本，输出十六进制")));
     return out;
   }
+  if (returnBytes) return ['return ' + (bytesExpr ?? 'out') + ';   // 明文字节（Buffer）'];
   return h.text !== null ? ['return ' + textExpr + ';   // 字节 → UTF-8 文本'] : ['return ' + hexExpr + ';   // 明文不是文本（二进制），输出十六进制'];
 }
 
 /** AES、DES、3DES、RC4：crypto-js */
-function cryptoJsParts(h: CipherHit, raw: Bytes, urlSafe: boolean): Parts {
+function cryptoJsParts(h: CipherHit, raw: Bytes, urlSafe: boolean, o: PartOptions = {}): Parts {
   const bs = h.algo === 'AES' ? 16 : 8;
   const words = bs / 4;
   const bin = h.input === '二进制';
-  const parse = bin ? 'CryptoJS.lib.WordArray.create(data)'
-    : h.input === '十六进制' ? 'CryptoJS.enc.Hex.parse(data.trim())'
-    : 'CryptoJS.enc.Base64.parse(data.trim()' + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : '') + ')';
+  const d = o.dataExpr ?? 'data';
+  const parse = bin ? 'CryptoJS.lib.WordArray.create(' + d + ')'
+    : h.input === '十六进制' ? 'CryptoJS.enc.Hex.parse(' + d + '.trim())'
+    : 'CryptoJS.enc.Base64.parse(' + d + '.trim()' + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : '') + ')';
   const parseNote = bin ? '返回内容的字节 → WordArray（crypto-js 里的字节串）' : h.input === '十六进制' ? '十六进制 → 字节' : urlSafe ? 'URL 安全的 Base64：- _ 换回 + / 再解码成字节' : 'Base64 → 字节';
   const pre: string[] = [], helpers: string[] = [], fn: string[] = [];
   const done = (res: string): Parts => {
-    fn.push(...finishLines(h, 'Buffer.from(' + res + ".toString(CryptoJS.enc.Hex), 'hex')", res + '.toString(CryptoJS.enc.Utf8)', res + '.toString(CryptoJS.enc.Hex)'));
+    fn.push(...finishLines(h, 'Buffer.from(' + res + ".toString(CryptoJS.enc.Hex), 'hex')", res + '.toString(CryptoJS.enc.Utf8)', res + '.toString(CryptoJS.enc.Hex)', o.returnBytes === true));
     return { pre, helpers, fn };
   };
 
@@ -136,23 +190,23 @@ function cryptoJsParts(h: CipherHit, raw: Bytes, urlSafe: boolean): Parts {
     const pass = h.key.source.text ?? '';
     if (!wellFormed(pass)) return { unsupported: '口令里有不成对的代理字符，crypto-js 处理不了这样的口令；口令、派生出的密钥和 IV 见上面的说明' };
     pre.push('// 口令：传给 crypto-js 的是字符串时，它用口令和密文里的盐派生出密钥和 IV（EvpKDF：MD5，1 轮）');
-    pre.push('const passphrase = ' + str(pass) + ';');
-    const b64 = bin ? 'CryptoJS.lib.WordArray.create(data).toString(CryptoJS.enc.Base64)'
-      : h.input === '十六进制' ? 'CryptoJS.enc.Hex.parse(data.trim()).toString(CryptoJS.enc.Base64)'
-      : 'data.trim()' + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : '');
+    pre.push('const passphrase = ' + (o.passphraseExpr ?? str(pass)) + ';');
+    const b64 = bin ? 'CryptoJS.lib.WordArray.create(' + d + ').toString(CryptoJS.enc.Base64)'
+      : h.input === '十六进制' ? 'CryptoJS.enc.Hex.parse(' + d + '.trim()).toString(CryptoJS.enc.Base64)'
+      : d + '.trim()' + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : '');
     fn.push('// 密文开头是 "Salted__" 和 8 个字节的盐（写成 Base64 以 U2FsdGVkX1 开头）：crypto-js 认得这种格式');
     fn.push('const decrypted = ' + CJS_ALGO[h.algo] + '.decrypt(' + b64 + ', passphrase' + (h.mode === 'ECB' ? ', { mode: CryptoJS.mode.ECB }' : '') + ');');
     return done('decrypted');
   }
 
   if (h.algo === 'RC4') {
-    pre.push('const key = ' + cjsBytes(h.key) + ';');
+    pre.push('const key = ' + (o.keyExpr ?? cjsBytes(h.key)) + ';');
     fn.push('const ciphertext = ' + parse + ';   // ' + parseNote);
     fn.push('const decrypted = CryptoJS.RC4.decrypt({ ciphertext }, key);');
     return done('decrypted');
   }
 
-  pre.push('const key = ' + cjsBytes(h.key) + ';');
+  pre.push('const key = ' + (o.keyExpr ?? cjsBytes(h.key)) + ';');
   if (h.algo === '3DES' && h.key.bytes.length === 16) pre.push('key.concat(CryptoJS.lib.WordArray.create(key.words.slice(0, 2), 8));   // 16 字节是两把密钥 K1 K2，第三把与第一把相同：接上前 8 个字节凑成 24 字节（旧版 crypto-js 不会自己补）');
 
   if (h.mode === 'GCM') {
@@ -205,12 +259,13 @@ function cryptoJsParts(h: CipherHit, raw: Bytes, urlSafe: boolean): Parts {
 }
 
 /** SM4：sm-crypto（只有 ECB、CBC；CTR、CFB、OFB 按分组自己做） */
-function sm4Parts(h: CipherHit): Parts {
+function sm4Parts(h: CipherHit, o: PartOptions = {}): Parts {
   const bin = h.input === '二进制';
-  const toBytes = bin ? 'Buffer.from(data)' : h.input === '十六进制' ? "Buffer.from(data.trim(), 'hex')" : "Buffer.from(data.trim(), 'base64')";
+  const d = o.dataExpr ?? 'data';
+  const toBytes = bin ? 'Buffer.from(' + d + ')' : h.input === '十六进制' ? "Buffer.from(" + d + ".trim(), 'hex')" : "Buffer.from(" + d + ".trim(), 'base64')";
   const bytesNote = bin ? '返回内容的字节' : h.input === '十六进制' ? '十六进制 → 字节' : 'Base64 → 字节';
   const mode = h.mode ?? 'ECB';
-  const pre: string[] = ['// sm-crypto 的密钥、IV 都写成十六进制', 'const key = ' + smHex(h.key) + ';'];
+  const pre: string[] = ['// sm-crypto 的密钥、IV 都写成十六进制', 'const key = ' + (o.keyExpr ?? smHex(h.key)) + ';'];
   const fn: string[] = [];
   if (mode !== 'ECB') {
     if (h.iv) pre.push('const iv = ' + smHex(h.iv) + ';');
@@ -229,9 +284,9 @@ function sm4Parts(h: CipherHit): Parts {
       fn.push('const bytes = ' + toBytes + ';   // ' + bytesNote);
       fn.push("const iv = bytes.subarray(0, 16).toString('hex');   // 开头 16 个字节是 IV");
       hex = "bytes.subarray(16).toString('hex')";
-    } else hex = h.input === '十六进制' ? 'data.trim()' : toBytes + ".toString('hex')";
+    } else hex = h.input === '十六进制' ? d + '.trim()' : toBytes + ".toString('hex')";
     const opts = ["mode: '" + mode.toLowerCase() + "'", ...(mode === 'CBC' ? ['iv: iv'] : [])];
-    const simple = (h.padding === 'PKCS7' || h.padding === 'None') && !h.ivUnknown && !h.compressed && h.text !== null;
+    const simple = (h.padding === 'PKCS7' || h.padding === 'None') && !h.ivUnknown && !h.compressed && h.text !== null && !o.returnBytes;
     if (h.padding !== 'PKCS7') opts.push("padding: 'none'");
     if (simple) {
       fn.push('// sm-crypto 解密：输入写成十六进制，' + (h.padding === 'PKCS7' ? '默认去掉 PKCS#7 填充，' : '') + '默认输出 UTF-8 文本');
@@ -261,14 +316,322 @@ function sm4Parts(h: CipherHit): Parts {
     fn.push('}');
     fn.push(...strip(h.padding, false));
   }
-  fn.push(...finishLines(h, null, "out.toString('utf8')", "out.toString('hex')"));
+  fn.push(...finishLines(h, null, "out.toString('utf8')", "out.toString('hex')", o.returnBytes === true));
   return { pre, helpers: [], fn };
 }
 
+function responseFieldExpr(path: string): string {
+  return path === WHOLE ? 'resp' : 'resp' + accessor(path);
+}
+function responseDataExpr(h: CipherHit, path: string): string {
+  const f = responseFieldExpr(path);
+  return h.input === '二进制' ? 'Buffer.from(String(' + f + "), 'base64')" : f;
+}
+function padLabel(p: RsaOpened['padding']): string {
+  return p.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : p.kind === 'oaep' ? 'OAEP（' + p.hash + '）' : p.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' : p.kind === 'none' ? '无填充' : '未确认填充';
+}
+function normalizePemText(s: string): string {
+  // 页面里的 PEM 常写在缩进的模板字符串/拼接字符串里：每一行两头的空白不是密钥的一部分，去掉后 OpenSSL 才认
+  return s.replace(/\r\n/g, '\n').replace(/\\r/g, '').replace(/\\n/g, '\n').replace(/\r/g, '')
+    .split('\n').map((x) => x.trim()).filter((x) => x.length > 0).join('\n').trim();
+}
+function parsedKeyMatches(p: NonNullable<ReturnType<typeof parseRsaKey>>, key: NonNullable<RsaOpened['key']>): boolean {
+  if (p.kind !== key.kind) return false;
+  try { return p.n === BigInt('0x' + key.n); } catch { return false; }
+}
+function pemOfParsed(p: NonNullable<ReturnType<typeof parseRsaKey>>): string | null {
+  if (p.kind === 'public') return rsaPublicPem(p.n, p.e);
+  if (p.d === undefined) return null;
+  const parts = privatePartsOf([{ m: p.n, e: p.d }]);
+  return parts ? rsaPrivatePem(parts) : null;
+}
+interface ResolvedRsa {
+  op: 'privateDecrypt' | 'publicDecrypt';
+  keyName: 'privateKey' | 'publicKey';
+  pem: string;
+  pemSource: string;
+  paddingExpr: string;
+  oaepHash?: string;
+}
+function resolveRsaLayer(layer: ExportRsaLayer, idx: number): { ok: true; r: ResolvedRsa } | { ok: false; reason: string } {
+  const rsa = layer.rsa, key = rsa.key, pre = '第 ' + (idx + 1) + ' 层（响应字段 ' + layer.path + '）';
+  if (!key || (key.kind !== 'private' && key.kind !== 'public')) return { ok: false, reason: '密钥来源/私钥未取到：' + pre + '没有核对出 RSA 密钥' };
+  let paddingExpr: string, oaepHash: string | undefined;
+  if (rsa.padding.kind === 'pkcs1-enc' || rsa.padding.kind === 'pkcs1-sig') paddingExpr = 'crypto.constants.RSA_PKCS1_PADDING';
+  else if (rsa.padding.kind === 'oaep') {
+    paddingExpr = 'crypto.constants.RSA_PKCS1_OAEP_PADDING';
+    oaepHash = rsa.padding.hash === 'SHA-256' ? 'sha256' : rsa.padding.hash === 'SHA-1' ? 'sha1' : '';
+    if (!oaepHash) return { ok: false, reason: pre + '的 OAEP 摘要没有确认，未导出这一层' };
+  } else if (rsa.padding.kind === 'none') paddingExpr = 'crypto.constants.RSA_NO_PADDING';
+  else return { ok: false, reason: pre + '的 RSA 填充没有确认，未导出这一层' };
+  if (rsa.input !== 'Base64' && rsa.input !== '十六进制') return { ok: false, reason: pre + '的密文写法没有确认，未导出这一层' };
+  const texts = layer.texts ?? [], what = key.kind === 'private' ? '私钥' : '公钥';
+  let pem: string | null = null, pemSource = '';
+  const takeText = (rawText: string, from: string): void => {
+    const t = normalizePemText(rawText);
+    if (!t || t.length > 60_000) return;
+    const p = parseRsaKey(t);
+    if (!p || !parsedKeyMatches(p, key)) return;
+    if (/-----BEGIN /.test(t)) { pem = t; pemSource = from; return; }
+    const generated = pemOfParsed(p);
+    if (generated) { pem = generated; pemSource = from; }
+  };
+  // 优先级：记录到的 PEM 文本 → 记录到的模幂（p,dp,q,dq 或 n,d）经 privatePartsOf / rsaPrivatePem 还原的 PEM → 页面里的私钥字面量
+  if (key.text && texts[key.text.index] !== undefined) takeText(texts[key.text.index], what + '从页面记录到的 PEM 写入');
+  if (!pem && key.pem) {
+    const p = parseRsaKey(key.pem);
+    if (p && parsedKeyMatches(p, key)) { pem = key.pem; pemSource = what + (key.kind === 'private' ? '由页面记录到的模幂运算（p/dp、q/dq 或 n/d）经 privatePartsOf / rsaPrivatePem 还原成 PEM 写入' : '由页面记录到的模幂运算还原成 PEM 写入'); }
+  }
+  if (!pem) for (const t of texts) { takeText(t, what + '从页面里的私钥字面量写入'); if (pem) break; }
+  if (!pem) return { ok: false, reason: '密钥来源/私钥未取到：' + pre + '的 RSA ' + what + '未取到（记录里没有 PEM/私钥文本，也没能从模幂运算还原成 PEM）' };
+  return {
+    ok: true,
+    r: { op: key.kind === 'public' ? 'publicDecrypt' : 'privateDecrypt', keyName: key.kind === 'public' ? 'publicKey' : 'privateKey', pem, pemSource, paddingExpr, ...(oaepHash ? { oaepHash } : {}) },
+  };
+}
+function rsaMatchesKey(rsa: RsaOpened, km: KeyMaterial): boolean {
+  if (rsa.hex.toLowerCase() === hexOf(km.bytes).toLowerCase()) return true;
+  if (rsa.text !== null) {
+    if (km.source.text !== undefined && rsa.text === km.source.text) return true;
+    if (sameBytes(utf8Bytes(rsa.text), km.bytes)) return true;
+  }
+  return false;
+}
+function cipherMatchesKey(hit: CipherHit, km: KeyMaterial): boolean {
+  const plain = hit.inflated ?? hit.plain;
+  if (sameBytes(plain, km.bytes)) return true;
+  if (hit.text !== null) {
+    if (km.source.text !== undefined && hit.text === km.source.text) return true;
+    if (sameBytes(utf8Bytes(hit.text), km.bytes)) return true;
+  }
+  return false;
+}
+interface PreparedLayer { layer: ExportKeyLayer; rsa?: ResolvedRsa; }
+function prepareKeyLayers(layers: ExportKeyLayer[], finalKey: CipherHit): { ok: true; steps: PreparedLayer[] } | { ok: false; reason: string } {
+  const steps: PreparedLayer[] = [];
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i], pre = '第 ' + (i + 1) + ' 层（响应字段 ' + (layer.path || '?') + '）';
+    if (!layer.path || layer.path === WHOLE) return { ok: false, reason: pre + '没有对应的响应字段路径，未导出这一层' };
+    if (i + 1 < layers.length) {
+      const next = layers[i + 1];
+      if (next.kind !== 'cipher' || !next.keyFromPrev) return { ok: false, reason: '第 ' + (i + 2) + ' 层没有用到第 ' + (i + 1) + ' 层解出的密钥，密钥链不完整，未导出这些层' };
+    }
+    if (layer.kind === 'rsa') {
+      const rr = resolveRsaLayer(layer, i);
+      if (!rr.ok) return rr;
+      const target = i + 1 < layers.length ? (layers[i + 1] as ExportCipherLayer).hit.key : finalKey.key;
+      if (!rsaMatchesKey(layer.rsa, target)) return { ok: false, reason: pre + '解出的值与' + (i + 1 < layers.length ? '下一层密钥' : '最终密钥') + '对不上，未导出这一层' };
+      steps.push({ layer, rsa: rr.r });
+    } else {
+      if (i === 0 && layer.keyFromPrev) return { ok: false, reason: '第 1 层没有上一层密钥可用，未导出这一层' };
+      const target = i + 1 < layers.length ? (layers[i + 1] as ExportCipherLayer).hit.key : finalKey.key;
+      if (!cipherMatchesKey(layer.hit, target)) return { ok: false, reason: pre + '解出的内容与' + (i + 1 < layers.length ? '下一层密钥' : '最终密钥') + '对不上，未导出这一层' };
+      steps.push({ layer });
+    }
+  }
+  return { ok: true, steps };
+}
+/** 上一层解出的 Buffer 转换成这一层需要的密钥写法 */
+function keyExprFromPrev(hit: CipherHit, prevVar: string): string | undefined {
+  if (hit.derived) return undefined;
+  if (hit.algo === 'SM4') {
+    if (hit.key.how === 'UTF-8 文本') return "Buffer.from(" + prevVar + ".toString('utf8'), 'utf8').toString('hex')";
+    if (hit.key.how === '十六进制') return prevVar + ".toString('utf8')";
+    if (hit.key.how === 'Base64') return "Buffer.from(" + prevVar + ".toString('utf8'), 'base64').toString('hex')";
+    return prevVar + ".toString('hex')";
+  }
+  if (hit.key.how === 'UTF-8 文本') return "CryptoJS.enc.Utf8.parse(" + prevVar + ".toString('utf8'))";
+  if (hit.key.how === '十六进制') return "CryptoJS.enc.Hex.parse(" + prevVar + ".toString('utf8'))";
+  if (hit.key.how === 'Base64') return "CryptoJS.enc.Base64.parse(" + prevVar + ".toString('utf8'))";
+  return "CryptoJS.enc.Hex.parse(" + prevVar + ".toString('hex'))";
+}
+function finalKeyExpr(hit: CipherHit, textVar: string | null, bufVar: string | null): { cjs?: string; sm?: string; passphrase?: string } {
+  if (textVar) {
+    if (hit.derived) return { passphrase: textVar };
+    if (hit.algo === 'SM4') {
+      const sm = hit.key.how === '十六进制' ? textVar : hit.key.how === 'Base64' ? "Buffer.from(" + textVar + ", 'base64').toString('hex')" : "Buffer.from(" + textVar + ", 'utf8').toString('hex')";
+      return { sm };
+    }
+    const cls = hit.key.how === '十六进制' ? 'Hex' : hit.key.how === 'Base64' ? 'Base64' : 'Utf8';
+    return { cjs: 'CryptoJS.enc.' + cls + '.parse(' + textVar + ')' };
+  }
+  if (!bufVar) return {};
+  if (hit.algo === 'SM4') return { sm: bufVar + ".toString('hex')" };
+  return { cjs: 'CryptoJS.enc.Hex.parse(' + bufVar + ".toString('hex'))" };
+}
+function generateCipherLayer(step: PreparedLayer, idx: number): { ok: true; fnName: string; lines: string[]; requires: ('crypto-js' | 'sm-crypto' | 'zlib')[] } | { ok: false; reason: string } {
+  const layer = step.layer as ExportCipherLayer, hit = layer.hit, fnName = 'decryptKeyLayer' + (idx + 1);
+  const field = responseFieldExpr(layer.path);
+  const dataExpr = hit.input === '二进制' ? 'Buffer.from(String(' + field + "), 'base64')" : field;
+  const keyExpr = layer.keyFromPrev ? keyExprFromPrev(hit, 'prevKey') : undefined;
+  const o: PartOptions = {
+    dataExpr, returnBytes: true,
+    ...(keyExpr !== undefined ? { keyExpr } : {}),
+    ...(hit.derived && layer.keyFromPrev ? { passphraseExpr: "prevKey.toString('utf8')" } : {}),
+  };
+  const dummy = new Uint8Array(Math.max(16, hit.inputBytes));
+  const parts = hit.algo === 'SM4' ? sm4Parts(hit, o) : cryptoJsParts(hit, dummy, hit.input === 'Base64' && !!layer.value && /[-_]/.test(layer.value), o);
+  if ('unsupported' in parts) return { ok: false, reason: '第 ' + (idx + 1) + ' 层（响应字段 ' + layer.path + '）：' + parts.unsupported };
+  const requires: ('crypto-js' | 'sm-crypto' | 'zlib')[] = [hit.algo === 'SM4' ? 'sm-crypto' : 'crypto-js'];
+  if (hit.compressed) requires.push('zlib');
+  const body = [...parts.pre, ...parts.helpers, ...parts.fn].map((x) => I + x);
+  return { ok: true, fnName, lines: ['function ' + fnName + '(resp' + (layer.keyFromPrev ? ', prevKey' : '') + ') {', ...body, '}'], requires };
+}
+function pemConstLine(pem: string): string {
+  return '`' + pem.replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`';
+}
+function nodeDecryptResponseCode(h: CipherHit, where: string, at: CipherAt, ctx: DecryptExportContext): DecryptExport {
+  const name = 'decrypt-response.js';
+  const bin = h.input === '二进制';
+  const value = bin ? at.value : at.value.trim();
+  const raw = bin ? latin1Bytes(value) : h.input === '十六进制' ? hexBytes(value) : base64Bytes(value);
+  if (!raw || raw.length !== h.inputBytes) return { name, text: '', unsupported: '这段密文与解出来的那一段对不上（' + h.input + '，应当解码出 ' + h.inputBytes + ' 字节），没有导出' };
+  const dataPath = ctx.dataPath ?? at.path;
+  const reqs = new Set<'crypto' | 'crypto-js' | 'sm-crypto' | 'zlib'>();
+  reqs.add(h.algo === 'SM4' ? 'sm-crypto' : 'crypto-js');
+  if (h.compressed) reqs.add('zlib');
+  const top: string[] = [];
+  const chainBody: string[] = [];
+  let finalTextVar: string | null = null, finalBufVar: string | null = null;
+  let fallbackReason = '';
+  let layersOk = false;
+  let finalParts: Parts | null = null;
+
+  if (ctx.keyLayers && ctx.keyLayers.length) {
+    const prep = prepareKeyLayers(ctx.keyLayers, h);
+    if (!prep.ok) fallbackReason = prep.reason;
+    else {
+      let failed = '';
+      const pemVars = new Map<string, string>();
+      let prevVar = '';
+      const stepsLines: string[] = [];
+      for (let i = 0; i < prep.steps.length && !failed; i++) {
+        const step = prep.steps[i], isLast = i === prep.steps.length - 1;
+        if (step.layer.kind === 'rsa') {
+          reqs.add('crypto');
+          const r = step.rsa!, rsa = step.layer.rsa;
+          let pemVar = pemVars.get(r.pem);
+          if (!pemVar) {
+            pemVar = r.keyName;
+            if ([...pemVars.values()].includes(pemVar)) pemVar = r.keyName + (pemVars.size + 1);
+            pemVars.set(r.pem, pemVar);
+            top.push('// 来自响应字段 ' + step.layer.path + ' 的 RSA 解密；' + r.pemSource);
+            top.push('const ' + pemVar + ' = ' + pemConstLine(r.pem) + ';');
+            top.push('');
+          }
+          const textish = h.key.how !== '字节';
+          const useText = isLast && textish;
+          const varName = useText ? 'aesKey' : 'layer' + (i + 1);
+          const field = responseFieldExpr(step.layer.path);
+          const padOpts = '{ key: ' + pemVar + ', padding: ' + r.paddingExpr + (r.oaepHash ? ', oaepHash: ' + str(r.oaepHash) : '') + ' }';
+          stepsLines.push('// 第 ' + (i + 1) + ' 层：响应字段 ' + step.layer.path + ' 用 RSA ' + (r.op === 'privateDecrypt' ? '私钥解密' : '公钥解密') + '（' + padLabel(rsa.padding) + '）' + (useText ? '，解出的就是解密 ' + dataPath + ' 用的 ' + cipherName(h) + ' 密钥' : ''));
+          stepsLines.push('const ' + varName + ' = crypto.' + r.op + '(');
+          stepsLines.push(I + padOpts + ',');
+          stepsLines.push(I + 'Buffer.from(' + field + ', ' + (rsa.input === 'Base64' ? "'base64'" : "'hex'") + ')');
+          stepsLines.push(')' + (useText ? ".toString('utf8')" : '') + ';');
+          if (useText) finalTextVar = 'aesKey'; else { finalBufVar = varName; prevVar = varName; }
+        } else {
+          const gen = generateCipherLayer(step, i);
+          if (!gen.ok) { failed = gen.reason; break; }
+          for (const r of gen.requires) reqs.add(r);
+          top.push(...gen.lines);
+          top.push('');
+          const varName = 'layer' + (i + 1);
+          stepsLines.push('// 第 ' + (i + 1) + ' 层：响应字段 ' + step.layer.path + ' 用 ' + cipherName(step.layer.hit) + ' 解密，解出下一层 / 最终密钥');
+          stepsLines.push('const ' + varName + ' = ' + gen.fnName + '(resp' + (step.layer.keyFromPrev ? ', ' + prevVar : '') + ');');
+          finalBufVar = varName;
+          prevVar = varName;
+        }
+      }
+      if (failed) fallbackReason = failed;
+      else {
+        if (!finalTextVar) {
+          if (h.key.how !== '字节') {
+            if (!finalBufVar) fallbackReason = '密钥链没有解出最终密钥，未导出这些层';
+            else {
+              stepsLines.push('const aesKey = ' + finalBufVar + ".toString('utf8');");
+              finalTextVar = 'aesKey';
+            }
+          }
+        }
+        if (!fallbackReason) {
+          const keyExprs = finalKeyExpr(h, finalTextVar, finalBufVar);
+          // 先生成最终 data 解密部分，写不成（比如 CTR 进位）就整体退回写死密钥
+          const field = responseDataExpr(h, dataPath);
+          const po: PartOptions = { dataExpr: field, ...(keyExprs.cjs ? { keyExpr: keyExprs.cjs } : {}), ...(keyExprs.sm ? { keyExpr: keyExprs.sm } : {}), ...(keyExprs.passphrase ? { passphraseExpr: keyExprs.passphrase } : {}) };
+          const parts = h.algo === 'SM4' ? sm4Parts(h, po) : cryptoJsParts(h, raw, h.input === 'Base64' && /[-_]/.test(value), po);
+          if ('unsupported' in parts) fallbackReason = '解密 ' + dataPath + ' 的那一层：' + parts.unsupported;
+          else {
+            layersOk = true;
+            chainBody.push(...stepsLines);
+            finalParts = parts;
+          }
+        }
+      }
+    }
+  }
+
+  // 密钥层没能导出：退回直接写最终密钥，并在头注释说明是哪一层没导出
+  let parts: Parts;
+  if (layersOk && finalParts) {
+    parts = finalParts;
+  } else {
+    // 丢掉中间层需要的东西
+    reqs.clear();
+    reqs.add(h.algo === 'SM4' ? 'sm-crypto' : 'crypto-js');
+    if (h.compressed) reqs.add('zlib');
+    top.length = 0;
+    chainBody.length = 0;
+    const field = responseDataExpr(h, dataPath);
+    parts = h.algo === 'SM4' ? sm4Parts(h, { dataExpr: field }) : cryptoJsParts(h, raw, h.input === 'Base64' && /[-_]/.test(value), { dataExpr: field });
+    if ('unsupported' in parts) return { name, text: '', unsupported: parts.unsupported };
+  }
+
+  const L: string[] = [];
+  L.push('// OB-Recover 导出：解密整个返回内容（' + cipherName(h) + '）');
+  L.push('// 来源：' + oneLine(where));
+  for (const d of describeHit(h)) if (!d.startsWith('依据：') && !(layersOk && /^(?:密钥|口令)：/.test(d))) L.push('// ' + oneLine(d));
+  if (ctx.keySource) L.push('// 密钥来源：' + oneLine(ctx.keySource));
+  if (!layersOk && (fallbackReason || ctx.keyNote)) {
+    const why = [ctx.keyNote, fallbackReason].filter(Boolean).join('；');
+    L.push('// 密钥来源/私钥未取到或未能验证：' + oneLine(why) + '。');
+    L.push('// 这一层没有导出：下面退回直接写最终 ' + cipherName(h) + ' 密钥，只对当前响应里的这把密钥有效，不假装完整。');
+  } else if (layersOk) {
+    const chain = (ctx.keyLayers ?? []).map((x) => '响应字段 ' + x.path + '（' + (x.kind === 'rsa' ? 'RSA' : cipherName(x.hit)) + '）').join(' → ');
+    L.push('// 密钥链：' + oneLine(chain) + ' → 最终 ' + cipherName(h) + ' 密钥 → 解密 ' + dataPath);
+  } else if (!ctx.keyLayers?.length && ctx.keySource) {
+    L.push('// 密钥来源没有更上层的响应字段可以导出，下面直接写最终密钥。');
+  }
+  if (reqs.has('crypto')) L.push("const crypto = require('crypto');");
+  if (reqs.has('crypto-js')) L.push("const CryptoJS = require('crypto-js');");
+  if (reqs.has('sm-crypto')) L.push("const { sm4 } = require('sm-crypto');");
+  if (reqs.has('zlib')) L.push("const zlib = require('zlib');   // 解压用 Node 自带的 zlib");
+  if (top.length) L.push('', ...top);
+  L.push('');
+  L.push('/** 解密整个响应体：resp 可以是响应 JSON 对象或 JSON 字符串，返回解密后的文本/十六进制 */');
+  L.push('function decryptResponse(resp) {');
+  L.push(I + "if (typeof resp === 'string') resp = JSON.parse(resp);");
+  if (chainBody.length) { L.push(''); L.push(...chainBody.map((x) => I + x)); }
+  L.push('');
+  L.push(...parts.pre.map((x) => I + x));
+  if (parts.helpers.length) { L.push(''); L.push(...parts.helpers.map((x) => I + x)); }
+  L.push(...parts.fn.map((x) => I + x));
+  L.push('}');
+  L.push('');
+  L.push('// response：这里放的是这次抓到的整份响应体；换别的响应时把它换掉，或直接调用 decryptResponse(resp)');
+  L.push('const response = ' + JSON.stringify(ctx.response) + ';');
+  L.push('');
+  L.push('console.log(decryptResponse(response));');
+  L.push("if (typeof module !== 'undefined') module.exports = { decryptResponse };");
+  return { name, text: L.join('\n') + '\n' };
+}
+
 /**
- * 一个能单独运行的解密文件。where：这段密文是哪里来的（请求地址，写在文件头的说明里）；at：密文本身和它在返回内容里的位置
+ * 一个能单独运行的解密文件。where：这段密文是哪里来的（请求地址，写在文件头的说明里）；at：密文本身和它在返回内容里的位置；
+ * ctx：给了完整响应体/keyLayers 时导出 decryptResponse(resp)，按密钥链从响应字段解出密钥再解 data。
  */
-export function nodeDecryptCode(h: CipherHit, where: string, at: CipherAt): DecryptExport {
+export function nodeDecryptCode(h: CipherHit, where: string, at: CipherAt, ctx?: DecryptExportContext): DecryptExport {
+  if (ctx && ctx.response !== undefined) return nodeDecryptResponseCode(h, where, at, ctx);
   const name = 'decrypt-response.js';
   const lib = h.algo === 'SM4' ? 'sm-crypto' : 'crypto-js';
   const bin = h.input === '二进制';
