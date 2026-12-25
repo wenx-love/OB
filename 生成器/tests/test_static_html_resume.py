@@ -18,8 +18,10 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 import 生成采集器 as g  # noqa: E402
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
-SAMPLE = Path(r"D:\我的资料库\Desktop\瑞数测试\www.cebbank.com-20261222-232834")
+SAMPLE = sample("www.cebbank.com")
 BASE = "https://www.cebbank.com/site/ceb/gddt/xnxw52/093f0b2a-"
 UA = "Mozilla/5.0 test"
 
@@ -83,6 +85,7 @@ def run_main(mod, end_page):
     mod.PAGE_DELAY = 0
     mod._ACTIVE_PAGE_DELAY = 0
     mod.prepare_round = fake_prepare
+    mod.API_URL = mod.PAGE_URL = BASE + "1.html"   # 本测试按「从第 1 页导出」写，不跟着导出时停在第几页变
     mod._needs_captcha = lambda resp: False
     fetched = []
 

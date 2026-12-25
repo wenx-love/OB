@@ -6,6 +6,8 @@ import math
 from threading import local
 
 from ..schema import Confidence, DataError, Diagnostic, ParseResult
+from ..writers.json_file import error_document
+from ..writers.progress import PAGE_ERRORS, PAGE_NOTICES, valid_progress
 
 
 def _object(pairs):
@@ -97,8 +99,7 @@ def parse_json(text: str, *, primary=False) -> ParseResult:
         return ParseResult('JSON', _rows(obj), '根节点是数组')
     if not isinstance(obj, dict):
         raise DataError('no_list', 'JSON 根节点不是列表或对象。')
-    if (obj.get('success') is False or obj.get('errors') or obj.get('error') or
-            str(obj.get('status', '')).casefold() in ('error', 'fail', 'failed', 'failure')):
+    if error_document(obj):
         raise DataError('error_document', '文件包含错误标记，不能当作正常列表。')
     matches = []
     for prefix, parent in [('', obj), ('data.', obj.get('data')), ('result.', obj.get('result'))]:
@@ -114,7 +115,25 @@ def parse_json(text: str, *, primary=False) -> ParseResult:
     path, parent, items = matches[0]
     if primary and path != 'rows':
         raise DataError('invalid_primary', '主结果必须是数组或含有顶层 rows 数组的对象。')
-    return ParseResult('JSON', _rows(items), f'记录路径：{path}', **metadata(parent, obj))
+    meta = metadata(parent, obj)
+    if path == 'rows':
+        if not valid_progress(obj, len(items)):
+            meta['diagnostics'] += (Diagnostic('invalid_progress', PAGE_ERRORS['invalid_progress'], 'error'),)
+        else:
+            if 'pageCounts' in obj:
+                meta['page_counts'] = tuple(obj['pageCounts'])
+            notices = []
+            for item in obj.get('pageWarnings', ()):
+                code = item['code']
+                message = f"第 {item['page']} 页：{PAGE_NOTICES[code]}"
+                if 'expected' in item and 'actual' in item:
+                    message += f"（{item['expected']} → {item['actual']}）"
+                elif 'count' in item:
+                    message += f"（{item['count']} 条）"
+                notices.append(Diagnostic(code, message + '。'))
+            meta['diagnostics'] += tuple(notices)
+            meta.update(run_status=obj.get('runStatus'), stop_reason=obj.get('stopReason'))
+    return ParseResult('JSON', _rows(items), f'记录路径：{path}', **meta)
 
 
 def parse_jsonl(text: str) -> ParseResult:

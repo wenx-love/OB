@@ -11,6 +11,8 @@ from .dom import (
     html_find_date,
     html_find_heading,
     html_first_match,
+    html_normalize_url,
+    html_onclick_url,
     html_is_date_only,
     html_iter_elements,
     html_text_of,
@@ -27,20 +29,18 @@ def extract_html_rows(html_text, spec, base_url="", root=None, *, deduplicate=Tr
     cont = spec.get("container") or {}
     tag = cont.get("tag")
     want_cls = set(cont.get("classes") or [])
-    if not tag or (not want_cls and tag not in ("tr", "li")):
+    if not tag or (not want_cls and tag not in ("tr", "li", "dl")):
         return []
     if root is None:
         root = parse_html_dom(html_text)
     scope = cont.get("scope")
     nodes = []
     for n in html_iter_elements(root):
-        if n.tag != tag:
+        if n.tag != tag or _html_in_bad_context(n):
             continue
         if want_cls and not want_cls.issubset(set(html_class_tokens(n))):
             continue
         if scope and not _html_has_scope(n, scope):
-            continue
-        if not want_cls and _html_in_bad_context(n):
             continue
         nodes.append(n)
     node_ids = set(id(x) for x in nodes)
@@ -145,6 +145,8 @@ def extract_html_rows(html_text, spec, base_url="", root=None, *, deduplicate=Tr
             source = html_text_of(src_el) if src_el is not None else ""
             lab_el = html_first_match(n, spec.get("label"))
             category = html_text_of(lab_el) if lab_el is not None else ""
+        if not url:
+            url = html_onclick_url(n)
         if not title or len(title) < 2:
             continue
         # 无 class 的 li 分组可能把另一个短导航列表混进来（都是普通 ul）：没有日期、没有 heading、
@@ -152,6 +154,7 @@ def extract_html_rows(html_text, spec, base_url="", root=None, *, deduplicate=Tr
         if not want_cls and not cells and not date.strip() and hd is None and spec.get("title") is None and len(title) < 12:
             continue
         url_abs = _up.urljoin(base_url, url) if (base_url and url) else url
+        url_abs = html_normalize_url(url_abs) if url_abs else url_abs
         date = date.strip()
         # 有 URL 时按 url+title 去重；无 URL 时把日期/摘要也算进 key，避免同名不同日期记录被吞
         key = (url_abs, title, date if not url_abs else "", summary if not url_abs else "")

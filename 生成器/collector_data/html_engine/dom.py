@@ -20,6 +20,34 @@ _HTML_DATE_RE = _html_re.compile(r"(?<!\d)((?:19|20)\d{2})\s*([-/.年])\s*(\d{1,
 _HTML_JUNK_HREF = _html_re.compile(r"^\s*(?:javascript:|#|mailto:|tel:)", _html_re.I)
 
 
+def html_normalize_url(url):
+    """去掉 http/https 默认端口（:80 / :443），把等价链接统一后再用于记录和跨页去重。"""
+    import urllib.parse as _up
+    if not isinstance(url, str):
+        return url
+    s = url.strip()
+    if not s:
+        return url
+    try:
+        sp = _up.urlsplit(s)
+        scheme = sp.scheme.lower()
+        if scheme not in ("http", "https") or not sp.netloc:
+            return s
+        port = sp.port
+        default = 443 if scheme == "https" else 80
+        if port != default:
+            return s
+        host = sp.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
+        userinfo = ""
+        if sp.username is not None:
+            userinfo = sp.username + (":" + sp.password if sp.password is not None else "") + "@"
+        return _up.urlunsplit((sp.scheme, userinfo + host, sp.path, sp.query, sp.fragment))
+    except Exception:
+        return s
+
+
 def html_find_date(text):
     """在文本里找第一个合法日期（校验月份/天数/闰年，避免 2026-45-95 或 2026-12-12345 被截断）。"""
     for m in _HTML_DATE_RE.finditer(text or ""):
@@ -154,6 +182,24 @@ def html_best_anchor(node):
     return first or best
 
 
+_HTML_ONCLICK_URL_RE = _html_re.compile(
+    r"""(?:window\.open|window\.location(?:\.href)?|location(?:\.href)?)\s*(?:=|\()\s*['"]([^'"]+)['"]""",
+    _html_re.I)
+
+
+def html_onclick_url(node):
+    """记录没有 <a href>、把详情地址写在 onclick 直接跳转里时取目标 URL；不认 goPage(...) 这类自定义函数。"""
+    for n in html_iter_elements(node):
+        oc = (n.attrs.get("onclick") or "").strip()
+        if not oc:
+            continue
+        for m in _HTML_ONCLICK_URL_RE.finditer(oc):
+            url = m.group(1).strip()
+            if url and not _HTML_JUNK_HREF.match(url):
+                return url
+    return ""
+
+
 def html_anchor_for_title(node, title, title_el=None):
     """按标题关系找详情链接：标题元素本身/内部链接 → 文本等于标题的链接；不再盲取最长链接。"""
     want = _html_re.sub(r"\s+", " ", title or "").strip()
@@ -242,6 +288,9 @@ def _html_in_bad_context(node):
     while p is not None and p.tag != "#root" and depth < 8:
         pcls = ((p.attrs.get("class") or "") + " " + (p.attrs.get("id") or "")).lower()
         if p.tag in ("nav", "header", "footer", "aside") or _HTML_HINT_BAD.search(pcls):
+            return True
+        if "hidden" in p.attrs or _html_re.search(r"display\s*:\s*none|visibility\s*:\s*hidden",
+                                                   p.attrs.get("style") or "", _html_re.I):
             return True
         p = p.parent
         depth += 1

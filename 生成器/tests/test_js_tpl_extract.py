@@ -9,6 +9,8 @@ from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen_js_tpl", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
@@ -22,7 +24,10 @@ assert shape.get("b") == ("lit", "x") and shape["c"]["d"] == ("lit", True), shap
 assert isinstance(end, int) and end > brace
 
 # 2) 生产代码 body_template_from_js 对 eps 导出件的解析
-d = Path(r"D:\我的资料库\Desktop\瑞数测试\eps.cntaiping.com-20261219-221308")
+d = sample("eps.cntaiping.com")
+if not (d / "round.json").is_file():
+    print("SKIP: 缺少样本目录", d)
+    raise SystemExit(0)
 meta = json.loads((d / "round.json").read_text(encoding="utf-8"))
 tpl = g.body_template_from_js(d, meta, "/cms/api/dynamicData/queryContentPage")
 print("tpl:", json.dumps(tpl, ensure_ascii=False)[:300])

@@ -14,6 +14,7 @@ from .dom import (
     html_find_heading,
     html_is_date_only,
     html_iter_elements,
+    html_onclick_url,
     html_text_of,
     parse_html_dom,
 )
@@ -34,11 +35,11 @@ def infer_html_list_spec(html_text, root=None):
     groups = {}
     for n in html_iter_elements(root):
         cls = html_class_tokens(n)
-        if n.tag not in _HTML_RECORD_TAGS:
+        if n.tag not in _HTML_RECORD_TAGS or _html_in_bad_context(n):
             continue
         if cls:
             key = (n.tag, cls, "", (), "", ())
-        elif n.tag in ("tr", "li"):
+        elif n.tag in ("tr", "li", "dl"):
             p = n.parent
             if p is None or p.tag not in ("table", "tbody", "thead", "ul", "ol", "div", "dl", "section", "main"):
                 continue
@@ -102,6 +103,8 @@ def infer_html_list_spec(html_text, root=None):
                         title_txt = fb[:200]
                 if not title_txt:
                     continue
+            if not has_url:
+                has_url = bool(html_onclick_url(n))
             if len(title_txt) < 4:
                 continue
             ok += 1
@@ -173,6 +176,19 @@ def infer_html_list_spec(html_text, root=None):
             sub.setdefault(k, []).append(d)
     need = max(2, len(nodes) * 0.4)
     best_title = best_summary = best_date = best_label = best_source = None
+    if best["key"][0] == "dl":
+        dt_hits = 0
+        for n in nodes:
+            dt = next((c for c in n.children if not isinstance(c, str) and getattr(c, "tag", None) == "dt"), None)
+            if dt is None:
+                continue
+            for a in html_iter_elements(dt):
+                if a.tag == "a":
+                    if len(html_text_of(a)) >= 4:
+                        dt_hits += 1
+                    break
+        if dt_hits >= max(2, len(nodes) * 0.4):
+            best_title = (1000, ("a", ()))
     for k, els in sub.items():
         if len(els) < need:
             continue
@@ -190,8 +206,9 @@ def infer_html_list_spec(html_text, root=None):
                 sc = min(avg, 60) * cov + (40 if _html_re.search(r"title|tit", cls_l) else 0)
                 if best_title is None or sc > best_title[0]:
                     best_title = (sc, k)
-            if ne_cov >= 0.4 and 1 <= avg <= 30 and _html_re.search(r"source|from|author|origin|publish", cls_l):
-                sc = (35 if _html_re.search(r"source|from|author|origin", cls_l) else 0) + cov * 10
+            if (ne_cov >= 0.4 and 1 <= avg <= 30 and len(real) >= need
+                    and _html_re.search(r"source|from|author|origin|publish", cls_l)):
+                sc = (35 if _html_re.search(r"source|from|origin|publish", cls_l) else 0) + cov * 10
                 if best_source is None or sc > best_source[0]:
                     best_source = (sc, k)
         else:
@@ -221,10 +238,42 @@ def infer_html_list_spec(html_text, root=None):
                     sc = cov * 10 + 40 * date_ok - min(avg, 20) * 0.2
                     if best_date is None or sc > best_date[0]:
                         best_date = (sc, k)
-            if cov >= 0.5 and avg <= 20 and _html_re.search(r"label|tag|cat|type|column|channel|kind|badge", cls_l):
+            if ne_cov >= 0.4 and 1 <= avg <= 30 and _html_re.search(r"source|from|origin|publish", cls_l):
+                sc = 35 + cov * 10
+                if best_source is None or sc > best_source[0]:
+                    best_source = (sc, k)
+            if (len(els) <= len(nodes) * 1.2 and cov >= 0.5 and avg <= 20
+                    and _html_re.search(r"label|tag|cat|type|column|channel|kind|badge", cls_l)):
                 sc = cov * 10 + 20
                 if best_label is None or sc > best_label[0]:
                     best_label = (sc, k)
+    if best_title is None:
+        # 有些站点的记录标题放在 div.cont/div.name 等普通文本块里（如成都政务公开列表），
+        # 没有任何 a/h 标签或 title 类名；从重复子元素中选较长、非日期、非单位的文本块作标题。
+        fallback_title = None
+        for k, els in sub.items():
+            tag, cls = k
+            cls_l = " ".join(cls).lower()
+            if not cls or tag in ("a", "img", "br", "hr", "input") or _html_re.search(
+                    r"date|time|summary|abstract|desc|intro|digest|excerpt|unit", cls_l):
+                continue
+            texts = [html_text_of(e) for e in els]
+            nonempty = [t for t in texts if t]
+            cov = len(els) / len(nodes)
+            if cov < 0.4 or not nonempty:
+                continue
+            if sum(1 for t in nonempty if html_find_date(t) and len(t) <= 20) >= len(nonempty) * 0.5:
+                continue
+            avg = sum(len(t) for t in nonempty) / len(nonempty)
+            if not (3 <= avg <= 160):
+                continue
+            sc = cov * 20 + min(avg, 80) * 0.5
+            if _html_re.search(r"(?:^|[-_ ])(?:cont|content|name|txt|text|info|caption|subject)(?:$|[-_ ])", cls_l):
+                sc += 25
+            if fallback_title is None or sc > fallback_title[0]:
+                fallback_title = (sc, k)
+        if fallback_title is not None:
+            best_title = fallback_title
     if best_date is None:
         for k, els in sub.items():
             cls_l = " ".join(k[1]).lower()
@@ -252,6 +301,8 @@ def infer_html_list_spec(html_text, root=None):
     }
     if tag == "tr" and not cls:
         spec["table"] = True
+    elif tag == "dl" and not cls:
+        spec["list"] = True
     rows = extract_html_rows(html_text, spec, root=root)
     good = [r for r in rows if r.get("title") and len(r["title"]) >= 3]
     if len(good) < 3 or len(good) < best["count"] * 0.5:

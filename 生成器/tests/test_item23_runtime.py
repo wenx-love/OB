@@ -7,9 +7,15 @@ proj = Path(_tmpdir.name) / "proj"
 code_dir = proj / "运行代码"
 _repo = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(_repo))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 _spec = importlib.util.spec_from_file_location("gen_for_item23", str(_repo / "生成采集器.py"))
 _g = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_g)
-_rd = Path(r"D:\我的资料库\Desktop\瑞数测试\www.ouyeel.com-20261219-113536")
+_rd = sample("www.ouyeel.com")
+if not (_rd / "round.json").is_file():
+    _tmpdir.cleanup()
+    print("SKIP: 缺少样本目录", _rd)
+    raise SystemExit(0)
 _g.generate(_rd, proj, start_page=1, end_page=0, info=_g.analyze_round(_rd))
 sys.path.insert(0, str(code_dir))
 sys.modules.pop("common", None)
@@ -21,6 +27,9 @@ m.PAGE_DELAY = 0.0
 m.PAGE_DELAY_MAX = 0.0
 m.PAGE_DELAY_STEPS = (0.0,)
 m.PAGE_DELAY_JITTER = 0.0
+# 下面的假响应按「页码从 0 开始、每页 10 条」写，固定住，不跟着当前导出点开的接口变
+m.PAGING = {**m.PAGING, "zeroBased": True}
+m.PAGE_SIZE = 10
 
 class FakeResp:
     def __init__(self, payload):

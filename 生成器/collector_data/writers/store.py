@@ -1,6 +1,7 @@
 """单个输出任务的存储状态。调用方显式传路径和偏好；不同任务不共享表头和重建记录。"""
 from .json_file import count_state, save_json_result
 from .outputs import EXPORT_LABELS, save_exports
+from .progress import valid_progress
 
 
 class ResultStore:
@@ -41,8 +42,9 @@ class ResultStore:
     def commit(self, primary, paths, rows, metadata, formats, clean_html, *, new_rows=None, reset=False):
         """先原子提交主结果，再按格式提交。返回条数状态、错误列表。"""
         result = dict(metadata)
-        if int(result['endPage']) < int(result['startPage']):
-            return None, ['没有有效页码，未写入 result.json']
+        if (not rows or int(result['endPage']) < int(result['startPage'])
+                or not valid_progress(result, len(rows))):
+            return None, ['result.json 写入失败：记录为空或保存进度不一致，已保留原文件。']
         state = count_state(len(rows), result.get('totalCount'), result.get('completed'))
         result.update(rows=rows, countCheck=state)
         try:

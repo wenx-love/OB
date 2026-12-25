@@ -5,11 +5,16 @@ from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
-gs = Path(r"D:\我的资料库\Desktop\瑞数测试\ggzyjy.gansu.gov.cn-20261219-223404")
+gs = sample("ggzyjy.gansu.gov.cn")
+if not (gs / "round.json").is_file():
+    print("SKIP: 缺少样本目录", gs)
+    raise SystemExit(0)
 root = g.create_root()
 errors = []
 root.report_callback_exception = lambda *exc: errors.append(exc)

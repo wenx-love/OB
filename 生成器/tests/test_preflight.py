@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """离线验证：扫描/生成时的通用预判输出（不带站点硬编码）。"""
 import importlib.util
+import json
 import pathlib
 import sys
 import tempfile
@@ -10,10 +11,16 @@ import atexit
 repo = pathlib.Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(repo))
 import 生成采集器 as gen
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
-eps = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\eps.cntaiping.com-20261219-221308")
-ecp = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\ecp.sgcc.com.cn-20261219-215227")
-credit = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\www.creditchina.gov.cn-20261219-185153")
+eps = sample("eps.cntaiping.com")
+ecp = sample("ecp.sgcc.com.cn")
+credit = sample("www.creditchina.gov.cn")
+missing = [p for p in (eps, ecp, credit) if not (p / "round.json").is_file()]
+if missing:
+    print("SKIP: 缺少样本目录", *missing)
+    raise SystemExit(0)
 
 lines = gen.preflight_lines(gen.analyze_round(eps))
 print("=== eps preflight ===")
@@ -34,7 +41,10 @@ lines = gen.preflight_lines(gen.analyze_round(credit))
 print("=== credit preflight ===")
 for x in lines:
     print(" ", x)
-assert any("分页字段 page / pageSize，每页 10 条" in x for x in lines), lines
+if (json.loads((credit / "round.json").read_text(encoding="utf-8")).get("clickedRequest") or {}).get("type") == "Document":
+    assert any("分页在页面链接里" in x for x in lines), lines      # 导出点开的是页面文档：静态列表页
+else:
+    assert any("分页字段 page / pageSize，每页 10 条" in x for x in lines), lines
 assert any("图形验证码接口" in x for x in lines), lines
 
 # 通用降级提示

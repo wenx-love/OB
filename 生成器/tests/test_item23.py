@@ -4,9 +4,11 @@ from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-rd = Path(r"D:\我的资料库\Desktop\瑞数测试\www.ouyeel.com-20261219-113536")
+rd = sample("www.ouyeel.com")
 tmpdir = tempfile.TemporaryDirectory(prefix="item23-live-")
 out = Path(tmpdir.name) / "proj"
 info = g.analyze_round(rd)

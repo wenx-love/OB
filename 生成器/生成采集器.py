@@ -37,7 +37,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
-from urllib.parse import parse_qs, parse_qsl, urljoin, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlsplit
 
 import tkinter as tk
 from tkinter import filedialog
@@ -48,10 +48,11 @@ if not getattr(sys, "frozen", False):
         sys.path.insert(0, str(HERE))
 from selftest_temp import cleanup_stale_selftests, selftest_workspace
 from project_files import ProjectError, SettingsSnapshot, write_text_atomic as _write_text_atomic
-from collector_data.diagnostics import inspect_saved_result, output_failure, data_failure_tip, data_warnings
+from collector_data.diagnostics import inspect_raw_pages, inspect_saved_result, output_failure, report_failure, data_failure_tip, data_warnings
 from collector_data.writers.standalone import writer_source
 from collector_data.settings import local_options
-from collector_data.components import settings_source
+from collector_data.components import export_analysis_source, runtime_part, settings_source
+from collector_data.export_analysis import decrypt_apply, decrypt_check, signer_check
 
 try:
     import main as repro  # round_file / load_round
@@ -345,6 +346,32 @@ def looks_dynamic_token(v) -> bool:
     return bool(re.search(r"\d", s)) and bool(re.search(r"[A-Za-z]", s))
 
 
+def strip_dynamic_url_params(raw_url: str, names=None) -> str:
+    """去掉地址里保护脚本现加的动态参数（名字在 names 里，或值像动态 token），其余参数原文保留。
+    瑞数的动态参数也可能加在页面地址本身（如 www.acftu.org 的 ?JBO7hFaq=<130 字符>）：导出件里插件没有 XHR
+    可以对照时 addedParams 为空，但拿这个旧值重新过挑战后页面会跳回不带它的地址，带旧值请求仍是 412。"""
+    from urllib.parse import unquote_plus, urlunsplit
+    sp = urlsplit(raw_url)
+    if not sp.query:
+        return raw_url
+    skip = {str(x) for x in (names or ())}
+    kept = []
+    dropped = False
+    for part in sp.query.split("&"):
+        if not part:
+            continue
+        name, _, value = part.partition("=")
+        key = unquote_plus(name)
+        val = unquote_plus(value)
+        if key in skip or looks_dynamic_token(val):
+            dropped = True
+            continue
+        kept.append(part)
+    if not dropped:
+        return raw_url
+    return urlunsplit((sp.scheme, sp.netloc, sp.path, "&".join(kept), sp.fragment))
+
+
 # 分页/搜索参数名（不区分大小写；带点号的字段按最后一段认）
 PAGE_KEYS = {"pageindex", "pageno", "pagenum", "page", "pageidx", "currpage", "currentpage", "pagenumber"}
 OFFSET_KEYS = {"start", "offset", "begin", "from"}
@@ -354,6 +381,93 @@ AMBIG_PAGE_KEYS = {"index", "idx"}  # 模糊名字，只在没有任何明确页
 SIZE_KEYS = {"limit", "pagesize", "size", "rows", "perpage", "rowsperpage", "turnpageshownum"}
 SEARCH_KEYS = {"search", "keyword", "keywords", "key", "q", "key_search", "keysearch", "query", "searchvalue"}
 CURSOR_KEYS = {"cursor", "nextcursor", "scrollid", "searchafter", "pagetoken", "nexttoken", "continuationtoken", "marker", "nextmark"}
+
+# 插件导出格式版本（round.json 的 reproContract）。约定见 docs/插件对接需求.md
+SUPPORTED_CONTRACT = 5
+PAGE_SHORT_KEYS = {"p", "pn", "pg", "cp", "pi", "cur", "curr", "current"}  # 只在两条样例确实在变时才当页码
+
+
+def _sample_request(sample: dict, part: str, skip=()) -> dict:
+    """一条样例实际发出的参数（part 是 query 或 body），嵌套对象和 JSON 字符串展开成 {路径: 值}。"""
+    out: dict = {}
+
+    def walk(value, path):
+        if isinstance(value, str) and value.strip()[:1] in "{[":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, path + (k,))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, path + (i,))
+        elif path:
+            out[path] = value
+
+    if part == "query":
+        walk(query_fields(str(sample.get("query") or ""), skip), ())
+    else:
+        raw = str(sample.get("body") or "").strip()
+        try:
+            walk(json.loads(raw), ())
+        except ValueError:
+            walk(dict(parse_qsl(raw, keep_blank_values=True)), ())
+    return out
+
+
+def _diff_paging(first: dict, second: dict):
+    """两次请求里唯一在变的页码/偏移字段：(路径, 第一条的值, 第二条的值, "index"/"offset")；认不准返回 None。"""
+    def number(v):
+        if isinstance(v, str) and re.fullmatch(r"\d{1,7}", v.strip()):
+            return int(v)
+        return v if type(v) is int and 0 <= v < 10**7 else None
+
+    sizes = {number(v) for p, v in first.items() if str(p[-1]).lower() in SIZE_KEYS} - {None}
+    page_names = PAGE_KEYS | OFFSET_KEYS | OFFSET_BASE1_KEYS | AMBIG_PAGE_KEYS | PAGE_SHORT_KEYS
+    found = []
+    for path in set(first) | set(second):
+        name = str(path[-1]).lower()
+        # id 结尾的是编号：两条样例常常只是打开了两篇不同的内容
+        if name in SIZE_KEYS or re.search(r"sign|time|stamp|nonce|rand|token|^_|id$", name):
+            continue
+        a, b = number(first.get(path)), number(second.get(path))
+        pagey = name in page_names or "page" in name
+        if path not in first or path not in second:
+            if pagey and (a is None) != (b is None):   # 第 1 页常常不带页码：只认名字像页码的
+                found.append((path, a, b))
+        elif a is not None and b is not None and a != b:
+            # 名字不像页码的，只认正好差一页条数的偏移量（切换分类之类的数字也会变）
+            if pagey or abs(a - b) in sizes:
+                found.append((path, a, b))
+    if len(found) != 1:
+        return None
+    path, a, b = found[0]
+    name = str(path[-1]).lower()
+    offset = name in OFFSET_KEYS | OFFSET_BASE1_KEYS or (
+        name not in PAGE_KEYS and a is not None and b is not None and abs(a - b) > 1 and abs(a - b) in sizes)
+    return path, a, b, "offset" if offset else "index"
+
+
+def _set_default_path(obj, path, value) -> bool:
+    """模板里缺这个字段时补上（第 1 页不带页码的接口）；上层结构对不上返回 False。"""
+    for key in path[:-1]:
+        if isinstance(obj, dict) and key in obj:
+            obj = obj[key]
+        elif isinstance(obj, list) and isinstance(key, int) and key < len(obj):
+            obj = obj[key]
+        else:
+            return False
+    if isinstance(obj, dict):
+        obj.setdefault(path[-1], value)
+        return True
+    return isinstance(obj, list) and isinstance(path[-1], int) and path[-1] < len(obj)
+
+
+def _header_values(sample) -> dict:
+    return {str(h["name"]).lower(): str(h.get("value") or "")
+            for h in ((sample or {}).get("headers") or []) if isinstance(h, dict) and h.get("name")}
 
 
 def _last_name(name) -> str:
@@ -940,6 +1054,16 @@ def _vue_data_defaults(src: str) -> dict:
     return out
 
 
+def _sent_without_params(meta: dict, api_path: str) -> bool:
+    """这个接口抓到过、而且每次都没带任何地址参数：没有什么被加密，不能去页面脚本里找参数。
+
+    2026-12-25 jsph：点开的是静态列表页本身，却套上了页面里搜索组件的 keyWord、token。
+    """
+    seen = [r for r in meta.get("observedRequests") or [] if isinstance(r, dict) and r.get("path") == api_path
+            and str(r.get("method") or "").upper() == "GET" and "paramNames" in r]
+    return bool(seen) and not any(r["paramNames"] for r in seen)
+
+
 def _resolve_param_shape(shape, inputs: dict, js_vars: dict, vue_defaults: dict) -> dict:
     """把 JS 参数对象里的 this.xxx / _this.xxx 换成页面初始数据或隐藏 input 的值。"""
     def lookup(raw: str, key: str):
@@ -995,12 +1119,22 @@ def params_template_from_js(round_dir: Path, meta: dict, api_path: str):
     if not api_path:
         return None
     inputs = _html_input_defaults(round_dir, meta)
+    api_leaf = api_path.rstrip("/").rsplit("/", 1)[-1]
     for _name, txt in _page_script_sources(round_dir, meta):
-        if api_path not in txt:
+        if api_path in txt:
+            hits = list(re.finditer(re.escape(api_path), txt))
+        elif api_leaf and len(api_leaf) >= 3:
+            # 2026-12-24 zxgk：页面用 base + '/getPage' 拼接口地址，脚本里只出现最后一段；
+            # 匹配引号里的路径片段，避免把 unwrapGetPagePayload 这类同名函数当接口位置。
+            leaf_pat = re.compile(r"""(['"`])(?:[^'"`\s]*/)?%s(?:[?#][^'"`\s]*)?\1""" % re.escape(api_leaf))
+            hits = list(leaf_pat.finditer(txt))
+        else:
+            hits = []
+        if not hits:
             continue
         js_vars = _js_var_defaults(txt)
         vue_defaults = _vue_data_defaults(txt)
-        for m in re.finditer(re.escape(api_path), txt):
+        for m in hits:
             w0 = max(0, m.start() - 400)
             w1 = min(len(txt), m.end() + 3200)
             chunk = txt[w0:w1]
@@ -1179,6 +1313,14 @@ def _detect_form_cipher(body_kind: str, body_template, resp_obj):
     if not key_field or not re.search(r"chiphe|ciphe|crypt|enc", (str(data_field) + str(key_field)).lower()):
         return None
     return {"dataField": str(data_field), "keyField": str(key_field)}
+
+
+def _export_defines_signer(round_dir: Path, meta: dict) -> bool:
+    """导出件的页面脚本里有没有运行时默认签名要用的 getSign 和 jsonMD5ToStr（药监这类站的 ajax.js）。"""
+    texts = [text for _name, text in _page_script_sources(round_dir, meta)]
+    return all(
+        any(re.search(rf"\bfunction\s+{name}\s*\(|\b{name}\s*[=:]\s*(?:async\s+)?(?:function\b|\()", t) for t in texts)
+        for name in ("getSign", "jsonMD5ToStr"))
 
 
 def _detect_body_sign(round_dir: Path, meta: dict, body_template):
@@ -1540,27 +1682,8 @@ def _tls_policy_error(text: str) -> bool:
     return any(x in text.upper() for x in ("UNSAFE_LEGACY_RENEGOTIATION_DISABLED", "CERTIFICATE_VERIFY_FAILED", "TLS_POLICY_BLOCKED"))
 
 
-def analyze_round(round_dir: Path, extra_sources=None) -> dict:
-    """读导出的这一轮，抽出生成采集器需要的全部信息。
-    extra_sources 仅由 generate 在表单加密接口现场取到页面脚本后传入，用于还原明文请求模板和公共默认字段。"""
-    round_dir = Path(round_dir)
-    if repro is None:
-        raise RuntimeError("找不到 main.py（同目录或 D:\\AI-TEST）")
-    meta_path = repro.round_file(round_dir, "meta")
-    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
-    url = meta.get("url") or ""
-    host = urlsplit(url).hostname or ""
-    known = KNOWN_SITES.get(host, {})
-
-    secret = {}
-    try:
-        secret = json.loads(repro.round_file(round_dir, "secret").read_text(encoding="utf-8-sig"))
-    except Exception:  # noqa: BLE001
-        secret = {}
-
-    # 挑战类型：瑞数 / 加速乐 / 双层（jiasule 在前，瑞数在后）
-    challenge = detect_challenge_kinds(round_dir, meta, secret)
-    has_ruishu = challenge["hasRuishu"]
+def _cookie_names(has_ruishu, meta, secret):
+    """种子 cookie 名和瑞数的 O/P/enable 配对名。"""
 
     # 种子 cookie 名（值不读，只读名字；P 名按末位+1 推）。纯加速乐轮没有瑞数 O/P 配对。
     seed_names = []
@@ -1594,7 +1717,11 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             if cand:
                 p_name = next((n for n in cand if len(n) >= 8), cand[0])
         enable_name = ("enable_" + o_name[:-1]) if len(o_name) > 1 else ""
+    return enable_name, o_name, p_name
 
+
+def _pick_interface(known, meta, round_dir, secret, url):
+    """要采集哪个接口：地址、方法、字段名、匹配串、来源。"""
     # 请求线索：observedRequests（两段导出的索引）优先，老导出回落 KNOWN_SITES
     observed = [r for r in (meta.get("observedRequests") or []) if isinstance(r, dict)]
     # 本站的排前面：瑞数只改发给本站的请求，别的网站的（统计之类）不是业务接口
@@ -1602,6 +1729,12 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
     observed.sort(key=lambda r: (r.get("host") or page_host) != page_host)
     # 保护脚本给每个请求加的参数（导出件里有名字）：发请求时它自己会加，不算接口的字段
     added = {str(x) for x in (meta.get("addedParams") or [])}
+    # 2026-12-23 www.acftu.org：动态参数加在页面地址本身（?JBO7hFaq=<长串>），导出件没有 XHR 可对照时
+    # addedParams 里没有它；值像动态 token 的地址参数同样不算业务字段，生成挑战/页面地址时要去掉。
+    from urllib.parse import parse_qsl as _parse_qsl
+    for _k, _v in _parse_qsl(urlsplit(url).query, keep_blank_values=True):
+        if looks_dynamic_token(_v):
+            added.add(_k)
     api_path, body_fields, api_match, api_host = "", [], "", page_host
     http_method = "POST"
     api_origin = ""  # clicked / observed / post / known / observed_get / page_url / form
@@ -1611,6 +1744,60 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
     chosen = clicked if isinstance(clicked, dict) and clicked.get("path") else None
     if chosen is not None:
         api_origin = "clicked"
+    # 2026-12-24 zxgk：点开的是页面文档（如 secondPage.html?system=..&page=2），但同站 XHR 样例已经返回
+    # 带总数/列表的 JSON，说明页面只是壳、真正数据在 XHR 里；优先采用该 XHR，避免把静态页面当数据接口。
+    if chosen is not None and str(chosen.get("type") or "").lower() == "document":
+        _raw_samples = [x for x in (secret.get("observedSamples") or []) if isinstance(x, dict)]
+        _best_xhr = None
+        for _xs in _raw_samples:
+            _xspath = str(_xs.get("path") or "")
+            if not _xspath or _xspath == str(chosen.get("path") or ""):
+                continue
+            _xsmethod = str(_xs.get("method") or "GET").upper()
+            _xrct = str(_xs.get("responseContentType") or "").lower()
+            _xrtext = _xs.get("response")
+            if "json" not in _xrct and not str(_xrtext or "").lstrip().startswith(("{", "[")):
+                continue
+            try:
+                _xsobj = json.loads(_xrtext)
+            except Exception:
+                continue
+            if not _has_object_rows(_xsobj):
+                continue
+            _xsreq = next((r for r in observed
+                           if (r.get("path") or "") == _xspath
+                           and str(r.get("method") or "").upper() == _xsmethod
+                           and str(r.get("type") or "").lower() in ("xhr", "fetch")), None)
+            if _xsreq is None:
+                continue
+            _xkeys = set()
+
+            def _collect_sample_keys(x, _d=0):
+                if _d > 5 or not isinstance(x, dict):
+                    return
+                for _k, _v in x.items():
+                    _xkeys.add(re.sub(r"[^a-z0-9]", "", str(_k).lower()))
+                    if isinstance(_v, dict):
+                        _collect_sample_keys(_v, _d + 1)
+
+            _collect_sample_keys(_xsobj)
+            _xsc = 0.0
+            _xsc += sum(2.0 for _k in _xkeys if _k in (
+                "total", "totalcount", "totalsize", "totalrecords", "totalrecord",
+                "recordcount", "totalnum", "rowcount", "itemcount"))
+            _xsc += sum(1.5 for _k in _xkeys if _k in (
+                "pagesize", "pagecount", "totalpages", "totalpage", "currentpage",
+                "pagination", "paging", "page", "pagenum", "limit"))
+            if _xkeys & {"result", "list", "rows", "records", "items"}:
+                _xsc += 1.0
+            if _xsmethod == "GET":
+                _xsc += 0.2
+            # 至少要像分页数据接口（有总数或分页字段），避免切到无关的侧栏 JSON 列表
+            if _xsc >= 3.0 and (_best_xhr is None or _xsc > _best_xhr[0]):
+                _best_xhr = (_xsc, _xsreq)
+        if _best_xhr is not None:
+            chosen = _best_xhr[1]
+            api_origin = "observed_json"
     if chosen is None and known.get("apiPath"):
         chosen = next((r for r in observed if r.get("path") == known["apiPath"]), None)
         if chosen is not None:
@@ -1685,7 +1872,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             api_origin = "observed_get"
     if not api_path and urlsplit(url).query:
         # 没有 observedRequests 时，页面地址自己带分页参数的 GET 页面也可以当接口
-        pq = query_fields(urlsplit(url).query)
+        pq = query_fields(strip_dynamic_url_params(url, added).query, added)
         if {_last_name(k) for k in pq} & (PAGE_KEYS | OFFSET_KEYS):
             api_path = urlsplit(url).path or ""
             api_match = api_path
@@ -1720,7 +1907,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
     # 2026-12-20：导出时的页面地址本身是 POST 接口/非 GET 数据接口（如 epub 的 /Dxb/IndexQuery 或点开的翻页接口
     # /Dxb/PageQuery，GET 这些路径只回 400）→ 挑战/加载页面改用站点根。只要页面地址路径出现在 observedRequests
     # 的非 GET 请求里（Document POST 等）也算，不只跟 clickedRequest 的 api_path 比。
-    page_url = url
+    page_url = strip_dynamic_url_params(url, added)
     _pu = urlsplit(url)
     _non_get_paths = set()
     if api_path and http_method != "GET":
@@ -1730,7 +1917,12 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             _non_get_paths.add(str(_r["path"]).split("?")[0].rstrip("/"))
     if _non_get_paths and _pu.path.rstrip("/") in _non_get_paths:
         page_url = f"{_pu.scheme}://{_pu.netloc}/"
+    return (added, api_host, api_match, api_origin, api_path, body_fields, chosen, clicked, form_api, http_method,
+            observed, page_url)
 
+
+def _page_sign_mode(api_path, chosen, has_ruishu, http_method, meta, observed, round_dir):
+    """接口带不带 sign 头、页面里有没有现成的签名函数。"""
     # 2026-12-18：接口带 sign 头（页面 ajax.js 用 MD5+secret 自己算的，如药监）→ 需要走 SIGN_MODE
     sign_mode = False
     hdr_src = chosen if isinstance(chosen, dict) and chosen.get("headerNames") else None
@@ -1740,7 +1932,13 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
     if hdr_src:
         hnames = {str(h).lower() for h in (hdr_src.get("headerNames") or [])}
         sign_mode = bool(hnames & {"sign", "signature", "x-sign"})
+    # 有 sign 头不等于页面有现成的签名函数：两个函数都在导出件里，采集时才算得出来
+    signer_found = sign_mode and has_ruishu and _export_defines_signer(round_dir, meta)
+    return sign_mode, signer_found
 
+
+def _pick_samples(api_path, http_method, secret):
+    """做模板的样例，以及同一接口用来对比的第二条。"""
     # ── 从 observedSamples 拿请求体模板、Content-Type、响应样例（reproContract 4）──
     samples = [x for x in (secret.get("observedSamples") or []) if isinstance(x, dict)]
     sample = None
@@ -1750,6 +1948,53 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             break
     if sample is None:
         sample = next((x for x in samples if (x.get("path") or "") == api_path), None)
+    # 版本 5 起同一接口可以有两条：用点开的那条做模板，另一条拿来对比出分页字段和每次在变的请求头
+    pair = None
+    if sample is not None:
+        same = [x for x in samples if (x.get("path") or "") == (sample.get("path") or "")
+                and (x.get("method") or "").upper() == (sample.get("method") or "").upper()]
+        sample = next((x for x in same if x.get("opened")), sample)
+        pair = next((x for x in same if x is not sample), None)
+    return pair, sample, samples
+
+
+def _exported_analysis(api_path, http_method, sample, secret):
+    """导出件带的分析结果；核对通过的解密函数先用上，后面认分页和总数要看明文。"""
+    # 导出件带的分析结果（约定见 docs/插件对接需求.md）。解密函数先用上：下面认分页、总数要看明文响应
+    analysis = secret.get("analysis") if isinstance(secret.get("analysis"), dict) else {}
+
+    def _analysis_for_api(kind):
+        items = analysis.get(kind) if isinstance(analysis.get(kind), list) else []
+        here, elsewhere = [], []
+        for entry in items:
+            endpoint = entry.get("endpoint") if isinstance(entry, dict) else None
+            if not isinstance(endpoint, dict):
+                continue
+            if str(endpoint.get("method") or "").upper() == http_method and endpoint.get("path") == api_path:
+                here.append(entry)
+            else:
+                elsewhere.append(f"{endpoint.get('method')} {endpoint.get('path')}")
+        return here, elsewhere
+
+    export_decrypts, decrypt_problems = [], []
+    for entry in _analysis_for_api("decrypts")[0]:
+        reason = decrypt_check(entry)
+        if reason:
+            decrypt_problems.append(reason)
+        else:
+            export_decrypts.append(entry)
+    if export_decrypts and sample and isinstance(sample.get("response"), str):
+        try:
+            sample = {**sample, "response": decrypt_apply(export_decrypts, http_method, api_path, sample["response"])}
+        except Exception as exc:  # 函数来自导出件
+            decrypt_problems.append(f"解不开样例响应：{str(exc)[:120]}")
+            export_decrypts = []
+    return _analysis_for_api, decrypt_problems, export_decrypts, sample
+
+
+def _request_template(added, api_path, body_fields, chosen, extra_sources, form_api, http_method, meta, observed,
+                      page_url, round_dir, sample, url, why):
+    """请求体格式和请求参数模板。"""
 
     ct = ""
     if chosen and chosen.get("contentType"):
@@ -1772,6 +2017,11 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         body_kind = "json"
 
     body_template = None
+
+    def _note(source):
+        if body_template is not None:
+            why.setdefault("请求参数", source)
+
     raw_body = sample.get("body") if sample else None
     if isinstance(raw_body, str) and raw_body.strip():
         txt = raw_body.strip()
@@ -1781,8 +2031,8 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 body_template = obj
         except Exception:
             if body_kind == "form":
-                from urllib.parse import parse_qsl
                 body_template = {k: v for k, v in parse_qsl(txt, keep_blank_values=True)}
+    _note("导出的请求样例")
 
     # GET 接口的参数在地址里：样例的 query 是地址「?」后面的原文，瑞数加的那个导出时已经去掉（2026-12-17 以前的导出没有这一项）
     # 2026-12-19：有的站保护脚本把业务参数整个加密成一个长动态参数（如 creditchina 的 rcwCQitg），样例里只剩这一串：
@@ -1792,16 +2042,19 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         qf = query_fields(sample["query"], added)
         qf = {k: v for k, v in qf.items() if not looks_dynamic_token(v)}
         body_template = qf or None
-    if body_template is None and http_method == "GET" and api_path:
+        _note("导出的请求样例")
+    if body_template is None and http_method == "GET" and api_path and not _sent_without_params(meta, api_path):
         js_params = params_template_from_js(round_dir, meta, api_path)
         if isinstance(js_params, dict) and js_params:
             body_template = js_params
             params_from = "js"
+            _note("页面脚本里的参数（推测）")
     if body_template is None and http_method == "GET" and url:
-        pq = query_fields(urlsplit(url).query)
+        pq = query_fields(urlsplit(page_url).query, added)
         pq = {k: v for k, v in pq.items() if not looks_dynamic_token(v)}
         if pq:
             body_template = pq
+            _note("页面地址上的参数")
 
     # 2026-12-19：接口返回 HTML（不是 JSON）时插件不给样例（如 qikan.cqvip.com 的 /Search/SearchList）。
     # 退一步从阶段二页面的隐藏 input 里找 JSON 值（名字和请求的正文/参数名对得上，如 preSearchParamModelJson → searchParamModel）。
@@ -1838,6 +2091,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 break
             if body_template is not None:
                 break
+        _note("页面隐藏字段（推测）")
 
     # 2026-12-23：没样例时先找页面 JS 里的请求参数对象（如 var param_77162 = {col:1,...}），键要覆盖 bodyNames；
     # 找不到再用页面表单（避免把无关搜索表单的 5 个字段当成接口模板）。
@@ -1845,11 +2099,13 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         js_param_tpl = _inline_js_param_template(round_dir, meta, body_fields)
         if isinstance(js_param_tpl, dict) and js_param_tpl:
             body_template = js_param_tpl
+            _note("页面脚本里的参数对象（推测）")
     # 没有样例、页面里也没有同名 hidden JSON → 用页面表单（action 对得上 / 字段重叠）组请求体
     if body_template is None and body_fields and api_path:
         form_tpl = form_template_from_html(round_dir, meta, api_path, body_fields)
         if form_tpl:
             body_template = form_tpl
+            _note("页面表单（推测）")
 
     # 2026-12-19：瑞数 XHR 加密站：样例请求体/响应体都是「随机字段=0...」加密串，不是 JSON。
     # 请求模板从页面 JS 的 data: JSON.stringify({...}) 反推（默认值取隐藏 input）；采集时走 iv8 XHR 往返：
@@ -1863,6 +2119,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         js_tpl = body_template_from_js(round_dir, meta, api_path)
         if isinstance(js_tpl, dict) and js_tpl:
             body_template = js_tpl
+            _note("从页面脚本反推（推测）")
 
     resp_obj = None
     if sample and isinstance(sample.get("response"), str):
@@ -1878,6 +2135,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         form_cipher = _detect_form_cipher(body_kind, {k: None for k in body_fields if isinstance(k, str)}, None)
     if form_cipher:
         body_template, body_fields, resp_obj = None, [], None
+        why.pop("请求参数", None)
         if api_path:
             js_tpl = body_template_from_js(round_dir, meta, api_path, extra_sources=extra_sources)
             if isinstance(js_tpl, dict) and js_tpl:
@@ -1886,7 +2144,25 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 merged.update(js_tpl)
                 body_template = merged
                 body_fields = list(merged.keys())
+                _note("页面脚本里还原的明文请求（推测）")
 
+    # 2026-12-24 zxgk：GET 参数模板从页面脚本还原时（base + '/getPage' 的 data:{system,page}），
+    # 变量初始值可能只是空或 0 占位；页面地址上的同名非动态参数才是当前真实值（system=zxzx&page=2），
+    # 用它补全模板，既能带对固定筛选条件，也能让页码按 1 起而非误判成 0 起。
+    if http_method == "GET" and isinstance(body_template, dict) and body_template and page_url:
+        try:
+            _url_q = query_fields(urlsplit(page_url).query, added)
+        except Exception:
+            _url_q = {}
+        for _qk, _qv in _url_q.items():
+            if _qk in body_template and not looks_dynamic_token(str(_qv)):
+                body_template[_qk] = _qv
+    return (body_fields, body_kind, body_template, ct, form_cipher, params_from, request_wrapped, resp_obj,
+            response_wrapped, wrapped_xhr)
+
+
+def _paging_from_template(added, body_template, http_method, pair, sample, why):
+    """在请求模板里认页码、每页条数、搜索词；两条样例对比的结果优先。"""
     json_fields: list[list[str]] = []
 
     def _parse_nested(obj, prefix):
@@ -1911,6 +2187,8 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
     ambig_page = []  # [(路径, 样例值)]
     fuzzy_page = []  # [(路径, 样例值, 名字)]：名字里带 page 但不在 PAGE_KEYS 里（如 currPageX / pageCurrent）
     cursor_page = []  # [(路径, 名字)]：请求模板里像游标/翻页 token 的字符串字段（nextCursor/scrollId/searchAfter 等）
+    page_cands = []  # [(优先级, 路径, mode, zeroBased, 额外字段)]：多个同名 page 字段时选更具体的
+    size_cands = []  # [(优先级, 路径, 名字)]
 
     def _find_paging(obj, prefix):
         if isinstance(obj, dict):
@@ -1927,27 +2205,24 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                     num, vnum = True, int(v)
                 else:
                     num, vnum = False, None
-                if paging["page"] is None and num:
+                if num:
                     if kl in PAGE_KEYS:
-                        paging["page"] = prefix + [k]
-                        paging["mode"] = "index"
-                        paging["zeroBased"] = (vnum == 0)
+                        # 2026-12-24 欧冶宝华：同时有顶层 page 和嵌套 searchRequestVo.pageNum 时，
+                        # 带 num/no/index 的字段或嵌套请求对象里的分页字段更具体，优先于泛化的 page。
+                        _psc = (2 if kl != "page" else 1) + (1 if prefix else 0)
+                        page_cands.append((_psc, prefix + [k], "index", vnum == 0, {}))
                     elif kl in OFFSET_KEYS:
-                        paging["page"] = prefix + [k]
-                        paging["mode"] = "offset"
-                        paging["zeroBased"] = True
+                        page_cands.append((2 + (1 if prefix else 0), prefix + [k], "offset", True, {}))
                     elif kl in OFFSET_BASE1_KEYS:
-                        paging["page"] = prefix + [k]
-                        paging["mode"] = "offset"
-                        paging["zeroBased"] = True
-                        paging["offsetBase"] = 1
+                        page_cands.append((2 + (1 if prefix else 0), prefix + [k], "offset", True, {"offsetBase": 1}))
                     elif kl in AMBIG_PAGE_KEYS and not ambig_page:
                         ambig_page.append((prefix + [k], vnum))
                     elif "page" in kl and not re.search(r"size|limit|count|total|rows|perpage|length|sum|pages", kl):
                         # 2026-12-20：找不到标准分页字段时的兜底——名字里带 page 的数字字段（排除 pageSize/totalPage/pageCount 等）
                         fuzzy_page.append((prefix + [k], vnum, kl))
-                if paging["size"] is None and num and kl in SIZE_KEYS:
-                    paging["size"] = prefix + [k]
+                    if kl in SIZE_KEYS:
+                        _ssc = (2 if kl in ("pagesize", "perpage", "rowsperpage") else 1) + (1 if prefix else 0)
+                        size_cands.append((_ssc, prefix + [k], kl))
                 if paging["search"] is None and kl in SEARCH_KEYS and not isinstance(v, (dict, list)):
                     _skip_search = False
                     if not prefix and _is_graphql and kl in ("query", "operationname", "variables"):
@@ -1974,7 +2249,47 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         for _i, _item in enumerate(body_template):
             if isinstance(_item, dict):
                 _find_paging(_item, [_i])
+    if page_cands:
+        _pbest = max(range(len(page_cands)), key=lambda i: (page_cands[i][0], -i))
+        _psc, _ppath, _pmode, _pzero, _pextra = page_cands[_pbest]
+        paging["page"] = _ppath
+        paging["mode"] = _pmode
+        paging["zeroBased"] = _pzero
+        paging.update(_pextra)
+        why["分页"] = "请求里的字段名"
+    if size_cands:
+        _pprefix = (paging.get("page") or [])[:-1]
+        _spool = [it for it in size_cands if _pprefix and it[1][:-1] == _pprefix] or size_cands
+        _sbest = max(range(len(_spool)), key=lambda i: (_spool[i][0], -i))
+        paging["size"] = _spool[_sbest][1]
 
+    # 两条样例对比出来的分页字段是实证，盖过按名字猜的。采集器只改 GET 的地址参数或其他方法的请求体，只比这一部分
+    pair_paging = None
+    if pair is not None and (body_template is None or isinstance(body_template, dict)):
+        _part = "query" if http_method == "GET" else "body"
+        _found = _diff_paging(_sample_request(sample, _part, added), _sample_request(pair, _part, added))
+        if _found:
+            _path, _va, _vb, _mode = _found
+            _tpl = {} if body_template is None else body_template
+            if _set_default_path(_tpl, list(_path), _va if _va is not None else _vb):
+                body_template = _tpl
+                _values = [v for v in (_va, _vb) if v is not None]
+                if paging["page"] != list(_path):
+                    paging.pop("offsetBase", None)
+                paging["page"] = list(_path)
+                paging["mode"] = _mode
+                # 只有一次带页码、且值是 1：不带的那次是第 1 页，页码从 0 起
+                paging["zeroBased"] = _mode == "offset" or min(_values) == 0 or _values == [1]
+                if str(_path[-1]).lower() in OFFSET_BASE1_KEYS:
+                    paging["offsetBase"] = 1
+                why["分页"] = "两条样例对比"
+                pair_paging = {"path": list(_path), "values": [_va, _vb]}
+    return ambig_page, body_template, cursor_page, fuzzy_page, json_fields, paging, pair_paging
+
+
+def _paging_elsewhere(ambig_page, api_path, body_template, cursor_page, form_cipher, fuzzy_page, http_method, meta,
+                      observed, paging, params_from, resp_obj, round_dir, why):
+    """请求模板里认不出时，从响应回显、页面地址、页面表单、游标里找分页。"""
     # 模板里没有分页字段（如华能电商抓到的请求只发了 type）→ 从响应回显补
     if isinstance(resp_obj, dict):
         if body_template is None:
@@ -1986,6 +2301,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                     paging["page"] = [k]
                     paging["mode"] = "offset" if k.lower() in OFFSET_KEYS else "index"
                     paging["zeroBased"] = (resp_obj[k] == 0)
+                    why["分页"] = "响应里回显的页码"
                     break
         if paging["size"] is None and isinstance(body_template, dict):
             for k in ("limit", "pageSize", "size"):
@@ -1993,6 +2309,103 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                     body_template.setdefault(k, resp_obj[k])
                     paging["size"] = [k]
                     break
+
+    # 2026-12-24 cnipa：POST 搜索请求体本身不带页码，但响应在嵌套对象里回显了分页信息
+    # （如 t.pagination = {page:1, limit:10, totalCount:...}）；递归找「页码键 + 每页条数键」同处一个
+    # 对象的回显，按响应字段名补进请求模板对应容器（pagination/pageInfo 等）顶层或顶层字段。
+    if paging["page"] is None and isinstance(resp_obj, dict) and isinstance(body_template, dict):
+        def _echo_num(v):
+            if isinstance(v, bool) or v is None:
+                return None
+            if isinstance(v, (int, float)):
+                return int(v)
+            if isinstance(v, str) and re.fullmatch(r"-?\d+", v.strip()):
+                return int(v.strip())
+            return None
+
+        _pe_cands = []
+        _page_name_rank = {k: i for i, k in enumerate(
+            ("page", "pagenum", "pageno", "pagenumber", "currentpage", "currpage", "pageindex", "pageidx"))}
+        _size_name_rank = {k: i for i, k in enumerate(
+            ("limit", "pagesize", "perpage", "rowsperpage", "size", "rows"))}
+
+        def _walk_pagination_echo(x, prefix, depth):
+            if depth > 5 or not isinstance(x, dict):
+                return
+            _ph, _oh, _sh = [], [], []
+            for _k, _v in x.items():
+                _kn = re.sub(r"[^a-z0-9]", "", str(_k).lower())
+                _n = _echo_num(_v)
+                if _n is None:
+                    continue
+                if _kn in PAGE_KEYS:
+                    _ph.append((_k, _kn, _n))
+                elif _kn in OFFSET_KEYS:
+                    _oh.append((_k, _kn, _n))
+                elif _kn in OFFSET_BASE1_KEYS:
+                    _oh.append((_k, _kn, _n))
+                if _kn in SIZE_KEYS:
+                    _sh.append((_k, _kn, _n))
+            if _sh and (_ph or _oh):
+                _ctx = ""
+                if prefix:
+                    _ctx = re.sub(r"[^a-z0-9]", "", str(prefix[-1]).lower())
+                _sc = 0.0
+                if any(tok in _ctx for tok in ("pagination", "paging", "pageinfo", "page")):
+                    _sc += 8.0
+                if _ph:
+                    _sc += 4.0
+                    _sc += 1.0 if any(it[1] in _page_name_rank for it in _ph) else 0.0
+                elif _oh:
+                    _sc += 2.0
+                _sc -= depth * 0.25
+                _best_page = sorted(_ph, key=lambda it: (_page_name_rank.get(it[1], 9), -it[2]))[0] if _ph else None
+                _best_off = sorted(_oh, key=lambda it: (0 if it[1] in OFFSET_BASE1_KEYS else 1, -it[2]))[0] if _oh else None
+                _best_size = sorted(_sh, key=lambda it: (_size_name_rank.get(it[1], 9), -it[2]))[0]
+                _pe_cands.append((_sc, prefix, _best_page, _best_off, _best_size))
+            for _k, _v in x.items():
+                if isinstance(_v, dict):
+                    _walk_pagination_echo(_v, prefix + [_k], depth + 1)
+
+        _walk_pagination_echo(resp_obj, [], 0)
+        if _pe_cands:
+            _pe_cands.sort(key=lambda it: -it[0])
+            _wsc, _wprefix, _wpage, _woff, _wsize = _pe_cands[0]
+            _wctx_key = ""
+            if _wprefix:
+                _ctx_last = str(_wprefix[-1])
+                _ctx_norm = re.sub(r"[^a-z0-9]", "", _ctx_last.lower())
+                if any(tok in _ctx_norm for tok in ("pagination", "paging", "pageinfo")) or _ctx_norm == "page":
+                    _wctx_key = _ctx_last
+            _wtgt = body_template
+            _wbase = []
+            if _wctx_key and isinstance(body_template.get(_wctx_key), dict):
+                _wtgt = body_template[_wctx_key]
+                _wbase = [_wctx_key]
+            elif _wctx_key and _wctx_key not in body_template:
+                _wtgt = {}
+                body_template[_wctx_key] = _wtgt
+                _wbase = [_wctx_key]
+            if _wpage:
+                _wpk, _wpnorm, _wpv = _wpage
+                _wmode, _wzero, _wextra = "index", (_wpv == 0), {}
+            else:
+                _wpk, _wpnorm, _wpv = _woff
+                _wmode = "offset"
+                if _wpnorm in OFFSET_BASE1_KEYS:
+                    _wzero, _wextra = True, {"offsetBase": 1}
+                else:
+                    _wzero, _wextra = (_wpv == 0), {}
+            _wsk, _wsnorm, _wsv = _wsize
+            if _wsv > 0:
+                _wtgt.setdefault(_wpk, _wpv)
+                _wtgt.setdefault(_wsk, _wsv)
+                paging["page"] = _wbase + [_wpk]
+                paging["mode"] = _wmode
+                paging["zeroBased"] = _wzero
+                paging.update(_wextra)
+                paging["size"] = _wbase + [_wsk]
+                why["分页"] = "响应里回显的分页信息"
 
     # 2026-12-19：GET 接口的请求模板里仍没有页码（如页面地址只带搜索条件）→ 看响应 JSON 回显的 page/pageNum（可嵌套，如 data.page）；
     # 每页条数在模板/响应里都没有时，页面脚本里出现过 pageSize 之类的名字就补上（值取响应列表条数，取不到写 10）。
@@ -2023,6 +2436,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 paging["page"] = [kk]
                 paging["mode"] = "offset" if kl in OFFSET_KEYS else "index"
                 paging["zeroBased"] = (val == 0) if kl in PAGE_KEYS else True
+                why["分页"] = "响应里回显的页码"
         if paging["size"] is None and paging["page"] and params_from != "js":
             js_blob = ""
             try:
@@ -2080,6 +2494,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             paging["action"] = _act_path
             paging["method"] = (_fm["method"] or "post").upper()
             paging["viaForm"] = True
+            why["分页"] = "页面里的翻页表单"
             paging["formFields"] = dict(_fm["fields"])
     # 2026-12-20：导出时点开的是翻页接口（如 /Dxb/PageQuery）时，第 1 页的搜索表单提交是另一个接口
     # （如 /Dxb/IndexQuery）：从 observedRequests 里的非 GET 表单提交（Document POST，带 bodyNames）或导出页面
@@ -2140,6 +2555,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         paging["page"] = _path
         paging["mode"] = "index"
         paging["zeroBased"] = (_val == 0)
+        why["分页"] = "名字里带 page 的字段（推测）"
     # 2026-12-20：没有页码字段、但请求模板里有 nextCursor/scrollId/pageToken/searchAfter 这类游标字段时，
     # 走游标翻页：每页把响应里的下一页游标填回该字段（响应里没游标或 hasNext=false 时停）。
     if paging["page"] is None and cursor_page:
@@ -2148,6 +2564,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         cursor_page.sort(key=lambda it: _cur_order.get(str(it[1]).replace("_", ""), 9))
         paging["cursor"] = cursor_page[0][0]
         paging["mode"] = "cursor"
+        why["分页"] = "请求里的游标字段"
     # 2026-12-19：请求体里没有明确页码字段、只有 index 这类模糊名字时（如 ecp.sgcc.com.cn 的
     # {"index":2,"size":20}，响应里 rownum 从 21 开始说明 index 是 1 起的页码），没有其它页码线索才用它；
     # 像 creditchina 同时有 index 和 page 时，明确的 page 优先，不会被 index 抢走。
@@ -2156,6 +2573,12 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         paging["page"] = _path
         paging["mode"] = "index"
         paging["zeroBased"] = (_val == 0)
+        why["分页"] = "index 这类含义不明的字段名（推测）"
+    return body_template
+
+
+def _finish_template(body_fields, body_template, meta, paging, resp_obj, round_dir):
+    """收尾：字段名、请求体签名、图片型响应、每页条数推断。"""
     if body_template is None:
         body_template = {}
     if isinstance(body_template, dict) and body_template:
@@ -2186,7 +2609,12 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 page_size_inferred = int(nxt - cur)
         if not page_size_inferred and image_item_count:
             page_size_inferred = image_item_count
+    return body_fields, body_sign, body_template, image_item_count, image_spec, image_total, page_size_inferred
 
+
+def _html_list(api_path, body_template, chosen, form_cipher, http_method, meta, page_size_inferred, page_url,
+               paging, round_dir, sample, url, why):
+    """接口返回的是网页时：路径翻页、列表结构、XML 记录集。"""
     # 2026-12-19：数据接口是页面文档（Document GET）或样例返回 HTML 的站：从导出的第 1 页 HTML 推断通用列表结构
     # （容器/标题/日期/摘要/来源/栏目标签），采集时把每页 HTML 解析成行写入 result.json；认不出就维持原来的存 HTML 行为。
     first_page_html = ""
@@ -2212,6 +2640,30 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 (urlsplit(url).path or "").rstrip("/") == api_path.rstrip("/"):
             # 页面即接口：没有 JSON 样例，数据请求就是当前页面 URL 的 GET 请求
             resp_is_html = True
+    # 2026-12-24 www.chengdu.gov.cn：页码在 URL 路径里（column-index-2.shtml?page=2），
+    # 只在 query 里替换 page 会反复拿到同一页；从当前页码和路径里同名数字推出路径模板。
+    if (resp_is_html and http_method == "GET" and isinstance(body_template, dict)
+            and paging.get("page") and not paging.get("cursor") and paging.get("mode") == "index"
+            and not paging.get("viaForm") and api_path):
+        _path_page = _dig_path(body_template, paging.get("page"))
+        if isinstance(_path_page, bool):
+            _path_page = None
+        elif isinstance(_path_page, (int, float)):
+            _path_page = int(_path_page)
+        elif isinstance(_path_page, str) and _path_page.strip().lstrip("-").isdigit():
+            _path_page = int(_path_page.strip())
+        else:
+            _path_page = None
+        if _path_page is not None and paging.get("zeroBased"):
+            _path_page += 1
+        if _path_page is not None and _path_page > 0:
+            _path_hits = list(re.finditer(r"(?<![0-9])" + str(_path_page) + r"(?![0-9])", api_path))
+            if _path_hits:
+                _path_hit = _path_hits[-1]
+                paging["urlPathTemplate"] = (api_path[:_path_hit.start()] + "{page}"
+                                             + api_path[_path_hit.end():])
+                why["分页"] = "地址路径和参数里的页码（推测）"
+
     html_spec, html_total, html_pages = None, None, 0
     if resp_is_html and first_page_html:
         try:
@@ -2223,7 +2675,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         except Exception:
             html_total = None
         try:
-            html_pages = html_pagination_pages(first_page_html)
+            html_pages = html_pagination_pages(first_page_html, page_url)
         except Exception:
             html_pages = 0
 
@@ -2240,6 +2692,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             paging["page"] = None
             paging["size"] = None
             paging["mode"] = "record_range"
+            why["分页"] = "XML 记录集页面的翻页参数"
             paging["zeroBased"] = False
             paging["recordRange"] = {"start": _rr["names"][0], "end": _rr["names"][1], "per": _rr["names"][2]}
             paging["perPage"] = _rr["perPage"]
@@ -2259,10 +2712,14 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                 html_pages = xml_rec["pages"]
                 paging["totalPages"] = xml_rec["pages"]
             page_size_inferred = _rr["perPage"]
+    return html_pages, html_spec, html_total, page_size_inferred
 
+
+def _captured_headers(meta, secret, signer_found):
+    """导出时实际带的请求头里，哪些采集时要带上。"""
     # 2026-12-20：插件导出的「点开请求的实际请求头值」（round.secret.json 的 clickedRequestHeaders，仅 secret 文件）：
-    # 用于登录态/鉴权接口（Authorization、EncryptAesKey、language、自定义签名头等）；采集时写进 common.py 的
-    # EXTRA_HEADERS 带上（Cookie 拆进 EXTRA_COOKIES 并进 session）。也支持手改 common.py 的 EXTRA_HEADERS 补值。
+    # 用于登录态/鉴权接口（Authorization、EncryptAesKey、language、自定义签名头等）；生成时写进
+    # 运行代码/登录凭据.json（不进代码和 config.json），采集时读出来带上（Cookie 拆开并进 session）。也可手改那个文件补值。
     extra_headers, extra_cookies = {}, {}
     raw_ch = secret.get("clickedRequestHeaders")
     if raw_ch is None:
@@ -2288,6 +2745,10 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
             continue
         if _nl in _added_dynamic:
             continue
+        # 2026-12-24 药监：sign/timestamp 由页面脚本现场计算，导出里的旧值不能带上覆盖新签名。
+        # 只有导出件里确实有那两个签名函数才丢（zfcg.jxf 有 sign 头但页面没有它们，丢了就一个签名都发不出去）。
+        if signer_found and _nl in {"sign", "signature", "x-sign", "timestamp"}:
+            continue
         if _nl == "cookie":
             for _part in _val.split(";"):
                 if "=" in _part:
@@ -2299,13 +2760,69 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         if _nl in _skip_replay_hdrs or len(_val) > 16384:
             continue
         extra_headers[_nm.strip()] = _val
+    return extra_cookies, extra_headers
+
+
+def _request_signing(_analysis_for_api, added, body_kind, body_sign, body_template, clicked, extra_headers,
+                     http_method, pair, sample, signer_found):
+    """导出件带的签名函数；认不出算法、只能带旧值的请求头。"""
+    # 导出件带的签名函数：接口对得上、自带对照全部算对才用
+    export_signers, signer_problems, api_query = [], [], ""
+    here_signers, other_signers = _analysis_for_api("signers")
+    for entry in here_signers:
+        reason = signer_check(entry)
+        if not reason and http_method != "GET" and entry.get("body") and entry["body"] != body_kind:
+            reason = f"它按 {entry['body']} 请求体签名，接口是 {body_kind}"
+        if reason:
+            signer_problems.append(reason)
+        else:
+            export_signers.append(entry)
+    signed_fields = [f for s in export_signers for f in s["fields"]]
+    signed_headers = {str(f["name"]).lower() for f in signed_fields if f["at"] == "header"}
+    heuristic_sign_js = (body_sign or {}).get("js") or ""
+    if export_signers:
+        body_sign = None  # 按页面猜的请求体签名让位给核对过的
+        extra_headers = {k: v for k, v in extra_headers.items() if k.lower() not in signed_headers}
+        signed_params = {f["name"] for f in signed_fields if f["at"] != "header"}
+        sample_query = str((sample or {}).get("query") or "")
+        if http_method == "GET" and isinstance(body_template, dict):
+            # 很长的签名值会被当成动态参数滤掉：按样例里原来的位置把键放回去，采集时填现算的值
+            order = list(query_fields(sample_query, added))
+            missing = (signed_params & set(order)) - set(body_template)
+            if missing:
+                keys = [k for k in order if k in body_template or k in missing]
+                keys += [k for k in body_template if k not in order]
+                body_template = {k: body_template.get(k, "") for k in keys}
+        elif http_method != "GET" and sample_query:
+            api_query = urlencode([(k, v) for k, v in parse_qsl(sample_query, keep_blank_values=True)
+                                   if k not in added and k not in signed_params and not looks_dynamic_token(v)])
+    # 认不出算法的签名类请求头只能带导出那一刻的旧值（整组带上，别一半丢一半留），预判里要说清楚
+    changed_headers, fixed_headers = set(), set()
+    if pair is not None:
+        _h1, _h2 = _header_values(sample), _header_values(pair)
+        for _n in _h1.keys() & _h2.keys():
+            (changed_headers if _h1[_n] != _h2[_n] else fixed_headers).add(_n)
+    stale_sign_headers = []
+    if not signer_found:
+        _signish = [k for k in extra_headers if re.search(r"sign|nsssjss", k, re.I)]
+        if changed_headers or fixed_headers:
+            # 有两次请求的头可比：看实际在不在变，两次一样的不算过期值
+            stale_sign_headers = [k for k in extra_headers if k.lower() in changed_headers
+                                  or (k in _signish and k.lower() not in fixed_headers)]
+        elif _signish:
+            stale_sign_headers = _signish + [k for k in extra_headers if k.lower() in ("time", "timestamp", "nonce")]
     clicked_hdr_names = []
     if isinstance(clicked, dict):
         clicked_hdr_names = [str(x) for x in (clicked.get("headerNames") or [])]
-    _covered_hdrs = {k.lower() for k in extra_headers}
+    _covered_hdrs = {k.lower() for k in extra_headers} | signed_headers
     missing_auth_headers = [h for h in clicked_hdr_names
                             if re.search(r"authorization|auth-|token|encryptaeskey", h, re.I) and h.lower() not in _covered_hdrs]
+    return (api_query, body_sign, body_template, changed_headers, export_signers, extra_headers, heuristic_sign_js,
+            missing_auth_headers, other_signers, signed_fields, signer_problems, stale_sign_headers)
 
+
+def _detect_captcha(api_host, api_path, round_dir, url):
+    """页面脚本里有没有图形验证码接口。"""
     # 2026-12-19：页面脚本里认出图形验证码接口（verify/getVerify + verify/checkVerify + verifyInput 之类）。
     # 生成的项目碰到接口要求验证码时用 ddddocr 自动识别提交；其它站点认不出就留空，不影响原流程。
     captcha = {}
@@ -2367,10 +2884,79 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
                        **({"yfxId": yfx_m.group(1)} if yfx_m else {})}
     except Exception:
         captcha = {}
+    return captcha
 
+
+# 接口是怎么定下来的（analyze_round 里的 api_origin）；带“推测”的，预判会提醒核对
+INTERFACE_EVIDENCE = {
+    "clicked": "导出时点开的请求",
+    "observed_json": "点开的是网页本身，改用同一页面返回数据的请求（推测）",
+    "observed": "内置站点表指定的请求",
+    "known": "内置站点表",
+    "post": "抓到的第一个带正文的 POST（推测）",
+    "observed_get": "按分页参数从抓到的请求里挑的（推测）",
+    "page_url": "页面地址本身（推测）",
+    "form": "页面里的表单（推测）",
+}
+
+
+def analyze_round(round_dir: Path, extra_sources=None) -> dict:
+    """读导出的这一轮，抽出生成采集器需要的全部信息。
+    extra_sources 仅由 generate 在表单加密接口现场取到页面脚本后传入，用于还原明文请求模板和公共默认字段。"""
+    round_dir = Path(round_dir)
+    if repro is None:
+        raise RuntimeError("找不到 main.py（同目录或 D:\\AI-TEST）")
+    meta_path = repro.round_file(round_dir, "meta")
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    url = meta.get("url") or ""
+    host = urlsplit(url).hostname or ""
+    known = KNOWN_SITES.get(host, {})
+
+    secret = {}
+    try:
+        secret = json.loads(repro.round_file(round_dir, "secret").read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        secret = {}
+
+    # 挑战类型：瑞数 / 加速乐 / 双层（jiasule 在前，瑞数在后）
+    challenge = detect_challenge_kinds(round_dir, meta, secret)
+    has_ruishu = challenge["hasRuishu"]
+    why = {}  # 各步骤记下凭什么这么判断，预判里列出来
+    enable_name, o_name, p_name = _cookie_names(has_ruishu, meta, secret)
+    (added, api_host, api_match, api_origin, api_path, body_fields, chosen, clicked, form_api, http_method,
+     observed, page_url) = _pick_interface(known, meta, round_dir, secret, url)
+    sign_mode, signer_found = _page_sign_mode(api_path, chosen, has_ruishu, http_method, meta, observed, round_dir)
+    pair, sample, samples = _pick_samples(api_path, http_method, secret)
+    (_analysis_for_api, decrypt_problems, export_decrypts, sample) = _exported_analysis(
+        api_path, http_method, sample, secret)
+    (body_fields, body_kind, body_template, ct, form_cipher, params_from, request_wrapped, resp_obj,
+     response_wrapped, wrapped_xhr) = _request_template(
+        added, api_path, body_fields, chosen, extra_sources, form_api, http_method, meta, observed, page_url,
+        round_dir, sample, url, why)
+    (ambig_page, body_template, cursor_page, fuzzy_page, json_fields, paging, pair_paging) = _paging_from_template(
+        added, body_template, http_method, pair, sample, why)
+    body_template = _paging_elsewhere(ambig_page, api_path, body_template, cursor_page, form_cipher, fuzzy_page,
+                                      http_method, meta, observed, paging, params_from, resp_obj, round_dir, why)
+    (body_fields, body_sign, body_template, image_item_count, image_spec, image_total, page_size_inferred) = _finish_template(
+        body_fields, body_template, meta, paging, resp_obj, round_dir)
+    (html_pages, html_spec, html_total, page_size_inferred) = _html_list(
+        api_path, body_template, chosen, form_cipher, http_method, meta, page_size_inferred, page_url, paging,
+        round_dir, sample, url, why)
+    extra_cookies, extra_headers = _captured_headers(meta, secret, signer_found)
+    (api_query, body_sign, body_template, changed_headers, export_signers, extra_headers, heuristic_sign_js,
+     missing_auth_headers, other_signers, signed_fields, signer_problems, stale_sign_headers) = _request_signing(
+        _analysis_for_api, added, body_kind, body_sign, body_template, clicked, extra_headers, http_method, pair,
+        sample, signer_found)
+    captcha = _detect_captcha(api_host, api_path, round_dir, url)
     # 第 1/2 段脚本文件的真实名字（给 源码文件/ 用）
     files = sorted(p.name for p in round_dir.iterdir() if p.is_file())
     scripts = [n for n in files if re.match(r"^\d{3}_.*\.m?js$", n, re.I)]
+    if api_origin in INTERFACE_EVIDENCE:
+        why["接口"] = INTERFACE_EVIDENCE[api_origin]
+    if not body_template:
+        why.pop("请求参数", None)
+    if not (paging.get("page") or paging.get("cursor") or paging.get("mode") == "record_range"):
+        why.pop("分页", None)
     return {
         "roundDir": str(round_dir),
         "meta": meta,
@@ -2382,7 +2968,8 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         "enableName": enable_name,
         "apiPath": api_path,
         "apiMatch": api_match,
-        "apiUrl": (f"{urlsplit(url).scheme}://{api_host}{api_path}" if api_path else ""),
+        "apiUrl": (f"{urlsplit(url).scheme}://{api_host}{api_path}" + (f"?{api_query}" if api_query else "")
+                   if api_path else ""),
         "bodyFields": body_fields,
         "httpMethod": http_method,
         "signMode": sign_mode,
@@ -2413,11 +3000,26 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
         "wrappedRequest": bool(request_wrapped),
         "wrappedResponse": bool(response_wrapped),
         "apiFrom": api_origin,
+        "evidence": {k: why[k] for k in ("接口", "请求参数", "分页") if k in why},
         "htmlSpec": html_spec,
         "htmlTotal": html_total,
         "htmlPages": html_pages,
         "extraHeaders": extra_headers,
         "extraCookies": extra_cookies,
+        "signerFound": signer_found,
+        "staleSignHeaders": stale_sign_headers,
+        "changedHeaders": [k for k in extra_headers if k.lower() in changed_headers],
+        "pairPaging": pair_paging,
+        "exportSigners": [{k: s[k] for k in ("endpoint", "fields", "js", "body") if s.get(k)} for s in export_signers],
+        "signerTests": sum(len(s["tests"]) for s in export_signers),
+        "signerUnsure": [str(x) for s in export_signers for x in (s.get("unsure") or [])],
+        "signerProblems": signer_problems,
+        "exportDecrypts": [{k: d[k] for k in ("endpoint", "input", "js") if d.get(k)} for d in export_decrypts],
+        "decryptProblems": decrypt_problems,
+        "otherSigners": other_signers,
+        "signCoveredByExport": any(str(f["name"]).lower() in ("sign", "signature", "x-sign") for f in signed_fields),
+        "heuristicSignJs": heuristic_sign_js,
+        "contract": int(meta["reproContract"]) if str(meta.get("reproContract") or "").isdigit() else 0,
         "missingAuthHeaders": missing_auth_headers,
         "challengeKind": challenge["kind"],
         "hasJiasule": challenge["hasJiasule"],
@@ -2426,7 +3028,7 @@ def analyze_round(round_dir: Path, extra_sources=None) -> dict:
 
 
 # ───────────────────────── 模板（在 templates.py） ─────────────────────────
-from templates import COMMON_T, COLLECT_T, RUN_CMD_T
+from templates import COMMON_T, COLLECT_T, RUN_CMD_T, RUN_CMD_EXE_T
 def q(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
@@ -2434,6 +3036,9 @@ def q(s: str) -> str:
 def preflight_lines(info: dict) -> list[str]:
     """根据导出件的离线分析结果给出生成前预判（只读导出件，不发网络请求）。"""
     out = []
+    if (info.get("contract") or 0) > SUPPORTED_CONTRACT:
+        out.append(f"预判：导出件版本是 {info['contract']}，比生成器支持的 {SUPPORTED_CONTRACT} 新，"
+                   "新增的内容可能认不出；请更新生成器。")
     if info.get("formCipher"):
         fc = info.get("formCipher") or {}
         if fc.get("page"):
@@ -2480,7 +3085,7 @@ def preflight_lines(info: dict) -> list[str]:
         elif info.get("bodyFields"):
             shown = "、".join(str(x) for x in (info.get("bodyFields") or [])[:8])
             out.append(f"预判：没识别出请求体模板（接口字段：{shown}），可能需要手改 BODY_TEMPLATE。")
-        if method == "GET" and not fields:
+        if method == "GET" and not fields and not info.get("htmlSpec"):
             out.append("预判：GET 接口没有可用参数模板，可能需要重新导出带 query 的样例。")
         if info.get("paramsFrom") == "js" and fields:
             shown = "、".join(str(x) for x in fields[:8]) + ("…" if len(fields) > 8 else "")
@@ -2496,9 +3101,9 @@ def preflight_lines(info: dict) -> list[str]:
         act = paging.get("action") or ""
         p1 = paging.get("pageAction") or ""
         if p1 and p1.rstrip("/") != act.rstrip("/"):
-            out.append(f"预判：识别到表单翻页（第 1 页提交 {p1}，翻页走 {act}），自检会跑 2 页。")
+            out.append(f"预判：识别到表单翻页（第 1 页提交 {p1}，翻页走 {act}），自检最多核对 2 页。")
         else:
-            out.append(f"预判：识别到表单翻页（{act}），自检会跑 2 页。" if act else "预判：识别到表单翻页，自检会跑 2 页。")
+            out.append(f"预判：识别到表单翻页（{act}），自检最多核对 2 页。" if act else "预判：识别到表单翻页，自检最多核对 2 页。")
     elif page_path:
         def _path_txt(p):
             return ".".join(str(x) for x in p) if isinstance(p, (list, tuple)) else str(p)
@@ -2520,9 +3125,9 @@ def preflight_lines(info: dict) -> list[str]:
     else:
         if info.get("htmlSpec"):
             if (info.get("htmlPages") or 0) or info.get("htmlTotal"):
-                out.append("预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页。")
+                out.append("预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。")
             else:
-                out.append("预判：没识别出接口分页字段（PAGING.page 为空）；静态 HTML 列表页会按页面上的首页/下一页链接翻页，找不到链接时只抓第 1 页。")
+                out.append("预判：没识别出接口分页字段（PAGING.page 为空）；静态 HTML 列表页会按页面上的首页/下一页链接翻页（停在中间页会先回到第 1 页），找不到链接时只抓导出时那一页。")
         else:
             out.append("预判：没识别出分页字段（PAGING.page 为空），可能只能抓到第 1 页，需要手改 BODY_TEMPLATE/PAGING。")
     if info.get("imageSpec"):
@@ -2575,12 +3180,44 @@ def preflight_lines(info: dict) -> list[str]:
     if info.get("missingAuthHeaders"):
         _miss = "、".join((info.get("missingAuthHeaders") or [])[:6])
         out.append(f"预判：接口请求头里有登录/鉴权字段（{_miss}），但导出件没有它们的值；采集会缺少登录态（401/跳登录）。"
-                   "可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS。")
-    if info.get("signMode"):
-        if info.get("hasRuishu", True):
+                   f"可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或手填到生成项目的 运行代码/{CREDENTIALS_NAME}。")
+    if info.get("exportSigners"):
+        _names = "、".join(str(f["name"]) for s in info["exportSigners"] for f in s["fields"])
+        out.append(f"预判：导出件带签名函数（{_names}），自带的 {info.get('signerTests')} 组对照全部算对，采集时每次现算。")
+        if info.get("signerUnsure"):
+            out.append("预判：插件对这个签名函数有保留：" + "；".join(info["signerUnsure"][:4]) + "。")
+    if info.get("signerProblems"):
+        out.append(f"预判：导出件带的签名函数没通过核对（{info['signerProblems'][0]}），没有使用。")
+    if info.get("otherSigners") and not info.get("exportSigners") and not info.get("signerProblems"):
+        out.append("预判：导出件里的签名函数是别的接口的（" + "、".join(info["otherSigners"][:3])
+                   + "），没有用在要采集的接口上。")
+    if info.get("exportDecrypts"):
+        out.append("预判：导出件带解密函数，自带对照全部解对，响应会先解密再解析。")
+    if info.get("decryptProblems"):
+        out.append(f"预判：导出件带的解密函数没通过核对（{info['decryptProblems'][0]}），没有使用。")
+    if info.get("signMode") and not info.get("signCoveredByExport"):
+        if info.get("signerFound"):
             out.append("预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。")
-        else:
-            out.append("预判：接口要页面签名（sign 头），但当前是纯加速乐模式，没有页面 JS 上下文算签名，接口可能请求失败。")
+        elif not info.get("staleSignHeaders"):
+            out.append("预判：接口要 sign 请求头，但导出件里认不出算法、也没有它的值，接口很可能请求失败。"
+                       "可在 运行代码/config.json 的 sign 段补 js 或 algo。")
+    if info.get("pairPaging"):
+        _pp = info["pairPaging"]
+        _field = ".".join(str(x) for x in _pp["path"])
+        _seen = "、".join("没带" if v is None else str(v) for v in _pp["values"])
+        out.append(f"预判：对比两条样例确认分页字段是 {_field}（两次请求分别是 {_seen}）。")
+    if info.get("staleSignHeaders"):
+        _names = "、".join(info["staleSignHeaders"][:6])
+        _what = ("这些请求头每次请求都在变" if set(info["staleSignHeaders"]) <= set(info.get("changedHeaders") or [])
+                 else "接口带签名类请求头")
+        out.append(f"预判：{_what}（{_names}），导出件里认不出算法，采集时只能带导出那一刻的旧值，"
+                   "服务器要是核对时效或请求内容（比如翻到别的页），请求会失败。"
+                   "导出前在插件面板里点开这些字段、认出算法就能带出；也可以在 运行代码/config.json 的 sign 段补 js 或 algo。")
+        _computed = [str(f["name"]) for s in info.get("exportSigners") or [] for f in s["fields"]
+                     if f["at"] == "header"]
+        if _computed:
+            out.append(f"预判：{'、'.join(_computed)} 由签名函数现算，{_names} 还是旧值，两边可能对不上；"
+                       "服务器要是核对它们是否配套，请求会直接失败。")
     _bs = info.get("bodySign")
     if isinstance(_bs, dict) and _bs.get("fn"):
         out.append(f"预判：请求体里有签名字段（{'、'.join(_bs.get('fields') or [])}），"
@@ -2589,6 +3226,13 @@ def preflight_lines(info: dict) -> list[str]:
         out.append("预判：识别到图形验证码接口，采集时会尝试多算法识别投票校验。")
     if not info.get("hasSamples"):
         out.append("预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。")
+    evidence = info.get("evidence") or {}
+    if evidence:
+        line = "预判：判断依据 —— " + "；".join(f"{k}：{v}" for k, v in evidence.items()) + "。"
+        if any("推测" in v for v in evidence.values()):
+            line += ("带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；"
+                     "接口不对要在插件里点开正确的请求重新导出。")
+        out.append(line)
     return out
 
 
@@ -2652,6 +3296,15 @@ def set_project_pages(project_dir: Path, start_page: int | None, end_page: int) 
         updates = {'endPage': int(end_page)}
         if start_page is not None:
             updates['startPage'] = int(start_page)
+        _start = int(updates.get('startPage', settings.values.get('startPage') or 1))
+        _end = int(end_page)
+        _needed = _end - _start + 1 if _end >= _start else 0
+        try:
+            _old_max = int(settings.values.get('maxPages') or 200)
+        except (TypeError, ValueError):
+            _old_max = 0
+        if _needed > 0 and _old_max < _needed:
+            updates['maxPages'] = _needed
         if p.is_file():
             t = p.read_text(encoding="utf-8")
             t2 = t
@@ -2660,12 +3313,69 @@ def set_project_pages(project_dir: Path, start_page: int | None, end_page: int) 
             t2 = re.sub(r"(?m)^END_PAGE = .*$",
                         f"END_PAGE = {int(end_page)}  # 0 = 自动抓完全部页；默认填最大页数，可手改",
                         t2, count=1)
+            if 'maxPages' in updates:
+                t2 = re.sub(r"(?m)^MAX_PAGES = .*$",
+                            f"MAX_PAGES = {int(updates['maxPages'])}  # 自动模式安全上限（防止接口异常时无限翻页）",
+                            t2, count=1)
             if t2 != t:
                 changes[p] = t2
         settings.save(updates if settings.original is not None else None, changes, writer=_write_text_atomic)
         return True
     except (ProjectError, OSError, TypeError, ValueError):
         return False
+
+
+CREDENTIALS_NAME = "登录凭据.json"
+ANALYSIS_NAME = "导出分析.json"   # 导出件带的签名、解密函数（生成时已用自带对照核对过）
+
+
+def _read_credentials(path: Path) -> dict | None:
+    """项目里已有的 登录凭据.json；没有返回 None。读不懂就报错，别把手改过的内容覆盖掉。"""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return {"site": str(data.get("site") or ""),
+                "extraHeaders": dict(data.get("extraHeaders") or {}),
+                "extraCookies": dict(data.get("extraCookies") or {})}
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise ProjectError(f"{path.name} 读不懂（不是合法 JSON），请修好或删掉后再生成。") from None
+
+
+def _split_credentials(info: dict, existing_cfg: dict, old: dict | None) -> tuple[dict, dict, dict]:
+    """登录请求头和 Cookie 只进 登录凭据.json；config.json 里的同名两项留给用户手填。
+    返回（凭据文件内容, config.extraHeaders, config.extraCookies）。"""
+    site = urlsplit(urljoin(info.get("pageUrl") or "", info.get("apiUrl") or "")).hostname or ""
+    headers = dict(info.get("extraHeaders") or {})
+    cookies = dict(info.get("extraCookies") or {})
+    cfg_headers = dict(existing_cfg.get("extraHeaders") or {})
+    cfg_cookies = dict(existing_cfg.get("extraCookies") or {})
+    if old is None:
+        # 旧版生成的项目把值写在 config.json 里：整体搬进凭据文件
+        old = {"extraHeaders": cfg_headers, "extraCookies": cfg_cookies}
+        cfg_headers, cfg_cookies = {}, {}
+    elif old["site"] and old["site"] != site:
+        old, cfg_headers, cfg_cookies = {}, {}, {}   # 同一个输出目录换了站点，旧站的登录信息不带过去
+    credentials = {
+        "说明": "导出时点开的请求带的请求头和 Cookie（含登录信息）。分享项目前删掉这个文件。",
+        "site": site,
+        "extraHeaders": headers or old.get("extraHeaders") or {},
+        "extraCookies": cookies or old.get("extraCookies") or {},
+    }
+    fresh = {str(k).lower() for k in headers}
+    return (credentials,
+            {k: v for k, v in cfg_headers.items() if k.lower() not in fresh},
+            {k: v for k, v in cfg_cookies.items() if k not in cookies})
+
+
+def run_cmd_text() -> str:
+    """一键运行.cmd：记下生成时用的解释器（打包版记 exe 本身），不写死某台机器的路径。"""
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return RUN_CMD_EXE_T.substitute(APP=str(exe).replace("%", "%%"))
+    if exe.name.lower() == "pythonw.exe":
+        exe = exe.with_name("python.exe")   # 界面常用 pythonw 启动；批处理里要看得到输出
+    return RUN_CMD_T.substitute(PYTHON=str(exe).replace("%", "%%"))
 
 
 def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_size=None, info=None) -> dict:
@@ -2701,8 +3411,12 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
 
     options = local_options(settings.values, start_page=int(start_page), end_page=int(end_page),
                             page_size=int(page_size))
+    if options.get('endPage'):
+        _need_pages = int(options['endPage']) - int(options['startPage']) + 1
+        if _need_pages > int(options.get('maxPages') or 0):
+            options['maxPages'] = _need_pages
     common_text = COMMON_T.safe_substitute(
-        SETTINGS_LIB=settings_source(),
+        SETTINGS_LIB=settings_source(), ANALYSIS_LIB=export_analysis_source(),
         UA=q(info["userAgent"]), CHALLENGE_URL=q(info["challengeUrl"]), PAGE_URL=q(info["pageUrl"]),
         API_URL=q(info["apiUrl"]), API_MATCH=q(info["apiMatch"]), O_NAME=q(info["oName"]),
         P_NAME=q(info["pName"]), ENABLE_NAME=q(info["enableName"]),
@@ -2711,8 +3425,6 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
         FORM_CIPHER=repr(dict(info.get("formCipher") or {})),
         SIGN_BODY_FIELDS=repr(list(info.get("signBodyFields") or [])),
         HAS_RUISHU=repr(bool(info.get("hasRuishu", True))),
-        EXTRA_HEADERS=repr(dict(info.get("extraHeaders") or {})),
-        EXTRA_COOKIES=repr(dict(info.get("extraCookies") or {})),
     )
 
     config_note = "# 固定值（type 等）：从导出件没读到就填这里\n# 接口字段：" + "、".join(body_fields)
@@ -2729,7 +3441,7 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
         CAPTCHA=repr(info.get("captcha") or {}),
         HTML_SPEC=repr(info.get("htmlSpec") or {}),
         IMAGE_SPEC=repr(info.get("imageSpec") or {}),
-        HTML_LIB=html_source(), WRITER_LIB=writer_source(),
+        HTML_LIB=html_source(), WRITER_LIB=writer_source(), PICKING_LIB=runtime_part("picking"),
     )
 
     # 2026-12-20：结构化配置 config.json（运行代码/common.py 与 翻页获取数据.py 启动时读取覆盖代码默认值）
@@ -2737,6 +3449,9 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
         "algo": "", "js": str(info.get("signJs") or ""), "secret": "", "header": "sign",
         "timeHeader": "timestamp", "pathHeader": "", "extraHeaders": {},
     }
+    existing_cfg = settings.values
+    credentials_path = code_dir / CREDENTIALS_NAME
+    credentials, cfg_headers, cfg_cookies = _split_credentials(info, existing_cfg, _read_credentials(credentials_path))
     config = {
         **options,
         "pageDelay": 0.5, "pageDelayMax": 5.0,
@@ -2751,21 +3466,22 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
         "imageSpec": info.get("imageSpec") or {},
         "totalPath": "", "totalPagesPath": "", "pageField": "", "pageZeroBased": None,
         "requestTimeout": 30, "proxy": "",
-        "extraHeaders": dict(info.get("extraHeaders") or {}),
-        "extraCookies": dict(info.get("extraCookies") or {}),
+        "extraHeaders": cfg_headers,
+        "extraCookies": cfg_cookies,
         "sign": sign_cfg,
     }
-    existing_cfg = settings.values
     if settings.original is not None:
         # 重新生成：结构模板/分页按新导出更新；用户运行参数尽量保留（界面可通过结束页同步再改）
         for _pk in ("pageDelay", "pageDelayMax",
                     "wafRetryWaits", "pageDelaySteps", "search", "totalPath", "totalPagesPath",
                     "pageField", "pageZeroBased",
-                    "requestTimeout", "proxy", "extraHeaders", "extraCookies", "bodyKind"):
+                    "requestTimeout", "proxy", "bodyKind"):
             if _pk in existing_cfg:
                 config[_pk] = existing_cfg[_pk]
         if isinstance(existing_cfg.get("sign"), dict):
             _es = existing_cfg["sign"]
+            if info.get("exportSigners") and _es.get("js") and _es.get("js") == info.get("heuristicSignJs"):
+                _es = {**_es, "js": ""}  # 上一版按页面猜的签名函数，让位给核对过的
             for _sk2 in ("header", "timeHeader", "pathHeader", "extraHeaders"):
                 if _sk2 in _es:
                     config["sign"][_sk2] = _es[_sk2]
@@ -2773,15 +3489,23 @@ def generate(round_dir: Path, out_dir: Path, *, start_page=1, end_page=0, page_s
                 for _sk3 in ("algo", "js", "secret"):
                     if _sk3 in _es:
                         config["sign"][_sk3] = _es[_sk3]
-        if info.get("extraHeaders"):
-            config["extraHeaders"] = dict(info.get("extraHeaders") or {})
-        if info.get("extraCookies"):
-            config["extraCookies"] = dict(info.get("extraCookies") or {})
-    settings.save(config, {
+    project_files = {
         code_dir / 'common.py': common_text,
         code_dir / '翻页获取数据.py': collect_text,
-        code_dir / '一键运行.cmd': RUN_CMD_T,
-    }, writer=_write_text_atomic)
+        code_dir / '一键运行.cmd': run_cmd_text(),
+        credentials_path: json.dumps(credentials, ensure_ascii=False, indent=2),
+    }
+    analysis_path = code_dir / ANALYSIS_NAME
+    signers, decrypts = info.get("exportSigners") or [], info.get("exportDecrypts") or []
+    if signers or decrypts:
+        project_files[analysis_path] = json.dumps({"signers": signers, "decrypts": decrypts},
+                                                  ensure_ascii=False, indent=2)
+    settings.save(config, project_files, writer=_write_text_atomic)
+    if not (signers or decrypts):
+        analysis_path.unlink(missing_ok=True)   # 按这次的导出件来，别用上一份的函数
+    # 2026-12-24：重新生成可能在同一秒内写入同长度的 common.py/翻页脚本，
+    # 运行时若命中旧 __pycache__ 会执行上一版代码；生成后清掉项目字节码缓存。
+    shutil.rmtree(code_dir / "__pycache__", ignore_errors=True)
 
     # 源码文件：把导出件里两段 HTML 和脚本复制过去（给人看）
     for name in info["files"]:
@@ -2820,29 +3544,40 @@ class _TeeWriter:
         pass
 
 
+# 原样重试、换请求体格式都不会成功的失败
+FINAL_REASONS = frozenset({"tls_blocked", "no_challenge_script"})
+FINAL_HTTP_STATUS = frozenset({400, 401, 404, 405, 406, 410, 422})
+
+
 def _selftest_failure_is_final(st: dict) -> bool:
     """非瞬时/无意义的失败：重试或切换 BODY_KIND 都不太可能成功，直接返回省得白等。"""
     if st.get("dataCode") and not st.get("ok"):
         return True  # 数据或文件层的确定性失败
     if st.get("blocked") or _tls_policy_error(str(st.get("detail")) + " " + str(st.get("log"))):
         return True
+    if st.get("structured"):
+        return st.get("reason") in FINAL_REASONS or st.get("httpStatus") in FINAL_HTTP_STATUS
+    # 旧项目没有结构化状态，只能看日志字样
     text = "\n".join(str(st.get(k) or "") for k in ("detail", "log"))
     if re.search(r"接口状态码：\s*(?:400|401|404|405|406|410|422)\b", text):
         return True
-    if "页面上没有找到" in text and ("r='m'" in text or 'r="m"' in text or "外链脚本" in text):
-        return True
-    return False
-
+    return "页面上没有找到" in text and ("r='m'" in text or 'r="m"' in text or "外链脚本" in text)
 
 
 def selftest(project_dir: Path, on_output=None, *, temp_parent: Path | None = None) -> dict:
-    """生成后自检：把生成的采集器在独立临时输出目录里跑第 1 页（viaForm 跑 2 页）。
+    """生成后自检：从指定起始页开始，在临时输出目录中最多核对两页。
     绝不在正式「响应数据」目录里读写/删除任何文件；成功、失败、取消、重试都不污染正式结果。"""
     with selftest_workspace(temp_parent) as tmp_root:
         return _selftest_in_dir(project_dir, tmp_root, on_output)
 
 
 def _selftest_in_dir(project_dir: Path, tmp_root: Path, on_output) -> dict:
+    state = {}   # 运行代码给的状态和项目事实，跟结果一起返回
+    result = _selftest_run(project_dir, tmp_root, on_output, state)
+    return {**result, **state}
+
+
+def _selftest_run(project_dir: Path, tmp_root: Path, on_output, state: dict) -> dict:
     import contextlib
     import importlib.util
     import io
@@ -2863,11 +3598,33 @@ def _selftest_in_dir(project_dir: Path, tmp_root: Path, on_output) -> dict:
         sys.path.insert(0, str(code_dir))
         sys.modules.pop("common", None)
         try:
+            # 自检每次在独立临时目录运行；脚本可能是同一秒内重写的同长度文件，
+            # 先移除可能过期的字节码缓存，避免调试/测试读取上一版脚本。
+            for _src in (script, code_dir / "common.py"):
+                try:
+                    if _src.is_file():
+                        _pyc = Path(importlib.util.cache_from_source(str(_src)))
+                        if _pyc.is_file():
+                            _pyc.unlink()
+                except Exception:
+                    pass
             spec = importlib.util.spec_from_file_location("_selftest_collector", str(script))
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
+            # 新项目运行时可能从第一页识别出分页；单页、已到末页时由脚本提前结束。
+            has_progress = hasattr(mod, "SELFTEST_MODE")
             pg = getattr(mod, "PAGING", None) or {}
-            two_pages = bool(pg.get("viaForm") and pg.get("action"))
+            via_form = bool(pg.get("viaForm") and pg.get("action"))
+            state["facts"] = {"viaForm": via_form, "method": str(getattr(mod, "HTTP_METHOD", "") or "").upper(),
+                              "bodyKind": str(getattr(mod, "BODY_KIND", "") or "")}
+            check_pair = has_progress or via_form
+            start = int(mod.START_PAGE)
+            end = int(getattr(mod, "END_PAGE", 0) or 0)
+            limit = int(getattr(mod, "MAX_PAGES", 0) or 0)
+            sample_end = start + int(bool(check_pair) and limit != 1)
+            if end:
+                sample_end = min(sample_end, end)
+            mod.SELFTEST_MODE = True
             mod.OUTPUT_DIR = selftest_out
             mod.OUTPUT_FILE = selftest_out / "result.json"
             mod.OUTPUT_JSONL = selftest_out / "result.jsonl"
@@ -2876,96 +3633,54 @@ def _selftest_in_dir(project_dir: Path, tmp_root: Path, on_output) -> dict:
             if hasattr(mod, "SQLITE_FILE"):
                 mod.SQLITE_FILE = selftest_out / "result.db"
             mod.RESUME = False
-            mod.END_PAGE = mod.START_PAGE + (1 if two_pages else 0)
+            mod.END_PAGE = sample_end
             with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
                 rc = mod.main()
-        except Exception:
+        except Exception as exc:
+            if hasattr(mod, "RUN_REPORT"):
+                state.update(_report_state(mod.RUN_REPORT), reason=mod.error_code(exc) if hasattr(mod, "error_code") else "")
             return {"ok": False, "how": "fail", "detail": traceback.format_exc(limit=3), "log": buf.getvalue()}
         log = buf.getvalue()
         out_dir = selftest_out
-        failure = output_failure(log, rc)
+        report = getattr(mod, "RUN_REPORT", None)   # 旧项目没有
+        if report is not None:
+            state.update(_report_state(report))
+        failure = output_failure(log, rc) if report is None else report_failure(report, rc)
         if failure:
             return {**failure, "log": log}
+        if rc == 7:
+            failure = getattr(mod, "DATA_FAILURE", None) or {}
+            return {"ok": False, "how": "fail", "dataCode": failure.get("dataCode", "invalid_progress"),
+                    "detail": failure.get("detail", "数据核对未通过。"), "log": log}
         if rc == 0:
             jf = out_dir / "result.json"
             if jf.exists():
-                res = inspect_saved_result(jf)
-                res["log"] = log
-                if not res["ok"]:
-                    return res
-                if two_pages:
-                    actual_end = res.get("endPage") or 0
-                    expected_end = int(mod.START_PAGE) + 1
-                    if actual_end < expected_end:
-                        return {"ok": False, "how": "fail", "log": log,
-                                "detail": f"表单翻页自检没跑完两页（endPage={actual_end}，期望至少 {expected_end}）。"}
-                    p1 = out_dir / f"page-{mod.START_PAGE}.html"
-                    p2 = out_dir / f"page-{mod.START_PAGE + 1}.html"
-                    if p1.exists() and p2.exists():
-                        try:
-                            same = p1.read_text(encoding="utf-8", errors="replace").strip() == p2.read_text(encoding="utf-8", errors="replace").strip()
-                        except OSError:
-                            return {"ok": False, "how": "fail", "dataCode": "read_failed",
-                                    "detail": "无法核对两份本地样本。", "log": log}
-                        if same:
-                            return {"ok": False, "how": "fail", "dataCode": "repeated_pages",
-                                    "detail": "第 2 页和第 1 页内容一样（翻页没生效）", "log": log}
-                mpg = re.search(r"最大页数：\s*(\d+)", log)
-                if mpg:
-                    res["maxPages"] = int(mpg.group(1))
-                return res
-            good = []
-            probes = []
-            try:
-                def _collect(v, depth=0):
-                    if depth > 4:
-                        return
-                    if isinstance(v, dict):
-                        for x in v.values():
-                            _collect(x, depth + 1)
-                    elif isinstance(v, list):
-                        for x in v[:10]:
-                            _collect(x, depth + 1)
-                    elif isinstance(v, str):
-                        sv = v.strip()
-                        if 1 < len(sv) <= 120 and sv[:1] not in "{[\"":
-                            probes.append(sv)
-
-                _collect(getattr(mod, "BODY_TEMPLATE", None))
-            except Exception:
-                probes = []
-            for p in sorted(out_dir.glob("page-*")):
-                if p.suffix.lower() not in (".html", ".txt"):
-                    continue
-                try:
-                    t = p.read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    continue
-                if "$_ts" in t or "r='m'" in t or 'r="m"' in t:
-                    continue
-                if len(t) <= 200:
-                    continue
-                if probes and not any(x in t for x in probes) and len(t) < 50000:
-                    if not (two_pages and p.name == f"page-{mod.START_PAGE + 1}.html"):
-                        continue
-                good.append(p.name)
-            if good:
-                if two_pages:
-                    p1 = out_dir / f"page-{mod.START_PAGE}.html"
-                    p2 = out_dir / f"page-{mod.START_PAGE + 1}.html"
-                    if p1.name not in good or p2.name not in good:
-                        tail = [ln for ln in log.strip().splitlines() if ln.strip()][-4:]
-                        return {"ok": False, "how": "fail", "detail": "表单翻页自检没拿到两页：" + "；".join(tail), "log": log}
-                    try:
-                        same = p1.read_text(encoding="utf-8", errors="replace").strip() == p2.read_text(encoding="utf-8", errors="replace").strip()
-                    except Exception:
-                        same = False
-                    if same:
-                        return {"ok": False, "how": "fail", "detail": "第 2 页和第 1 页内容一样（翻页没生效）", "log": log}
-                return {"ok": True, "how": "html", "detail": "、".join(good), "log": log}
+                res = inspect_saved_result(jf, expected_range=(start, sample_end), require_progress=has_progress,
+                                           key_path=getattr(mod, "DEDUPE_KEY", "") or "",
+                                           formats=getattr(mod, "OUTPUT_FORMATS", ()) or ())
+                if (res.get("ok") and not has_progress and via_form and sample_end > start
+                        and all((out_dir / f"page-{n}.html").is_file() for n in (start, sample_end))):
+                    pair = inspect_raw_pages(out_dir, start, sample_end, legacy_pair=True)
+                    if not pair["ok"]:
+                        return {**pair, "log": log}
+                    res["detail"] += "，已核对两页 HTML 不同"
+            else:
+                # 仅在脚本正常退出且没有主结果时启用原始页兜底。显式空列表或坏 JSON 不能被掩盖。
+                raw_end = sample_end if via_form or pg.get("page") or pg.get("cursor") else start
+                res = inspect_raw_pages(out_dir, start, raw_end, body=getattr(mod, "BODY_TEMPLATE", None), form=via_form)
+            if res.get("ok") and not res.get("maxPages"):
+                if report is None:
+                    match = re.search(r"(?m)^最大页数：\s*(\d{1,12})\s*$", log)
+                    pages = int(match[1]) if match else 0
+                else:
+                    pages = int(report.get("maxPages") or 0)
+                if pages and pages >= (res.get("endPage") or start):
+                    res["maxPages"] = pages
+            return {**res, "log": log}
         tail = [ln for ln in log.strip().splitlines() if ln.strip()][-3:]
         detail = "；".join(tail) or f"退出码 {rc}"
-        if any(k in log for k in ("验证码", "请刷新后重试", '"status":40001', '"status":10001', "验证码已失效")):
+        if state.get("captcha") or any(
+                k in log for k in ("验证码", "请刷新后重试", '"status":40001', '"status":10001', "验证码已失效")):
             detail += "（接口返回业务校验错误，可能需要图形验证码或有效会话，不是生成器参数问题）"
         return {"ok": False, "how": "fail", "detail": detail, "log": log}
     finally:
@@ -2976,13 +3691,19 @@ def _selftest_in_dir(project_dir: Path, tmp_root: Path, on_output) -> dict:
             pass
 
 
+def _report_state(report: dict) -> dict:
+    """运行代码的状态里，决定要不要重试、给什么提示的那几项。"""
+    state = {"structured": True}
+    for key in ("reason", "httpStatus", "captcha"):
+        if report.get(key):
+            state[key] = report[key]
+    return state
+
+
 def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None, *, temp_parent: Path | None = None) -> dict:
     """自检；第 1 页失败时按情况尝试 BODY_KIND 变体。
-    变体试验先快照 collect/common/config 三个文件；失败、取消、异常都恢复原样，只有确认成功才保留改动。"""
-    code_dir = Path(project_dir) / "运行代码"
-    collect = code_dir / "翻页获取数据.py"
-    common = code_dir / "common.py"
-    cfg_path = code_dir / "config.json"
+    变体只改 config.json（运行代码从它读 bodyKind）；失败、取消、异常都恢复原样，只有确认成功才保留改动。"""
+    cfg_path = Path(project_dir) / "运行代码" / "config.json"
 
     def is_cancelled() -> bool:
         return bool(cancel_event is not None and cancel_event.is_set())
@@ -3004,21 +3725,21 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None,
             accepts = True
         return fn(project_dir, on_output=on_output) if accepts else fn(project_dir)
 
-    snapshots = {}
-    for fp in (collect, common, cfg_path):
-        if fp.is_file():
-            try:
-                snapshots[fp] = fp.read_bytes()
-            except Exception:
-                pass
+    def read_config() -> dict:
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        return cfg if isinstance(cfg, dict) else {}
 
-    def restore_snapshots() -> None:
-        for fp, data in snapshots.items():
-            try:
-                if fp.read_bytes() != data:
-                    fp.write_bytes(data)
-            except Exception:
-                pass
+    original = cfg_path.read_bytes() if cfg_path.is_file() else None
+
+    def restore_config() -> None:
+        try:
+            if original is not None and cfg_path.read_bytes() != original:
+                cfg_path.write_bytes(original)
+        except Exception:
+            pass
 
     if is_cancelled():
         return cancelled_result()
@@ -3030,19 +3751,9 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None,
     if _selftest_failure_is_final(first):
         first["tried"] = []
         return first
-    try:
-        collect_text = collect.read_text(encoding="utf-8")
-    except Exception:
-        collect_text = ""
-    via_form = bool(re.search(r"""['"]viaForm['"]\s*:\s*True""", collect_text))
-    if not via_form and cfg_path.is_file():
-        try:
-            _cfg0 = json.loads(cfg_path.read_text(encoding="utf-8"))
-            _pg0 = _cfg0.get("paging") if isinstance(_cfg0, dict) else None
-            if isinstance(_pg0, dict) and _pg0.get("viaForm") and _pg0.get("action"):
-                via_form = True
-        except Exception:
-            pass
+    paging = read_config().get("paging")
+    via_form = bool((first.get("facts") or {}).get("viaForm")
+                    or isinstance(paging, dict) and paging.get("viaForm") and paging.get("action"))
     if via_form:
         first["tried"] = []
         return first
@@ -3058,55 +3769,32 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None,
     if _selftest_failure_is_final(first):
         first["tried"] = []
         return first
-    current = ""
-    try:
-        if cfg_path.is_file():
-            _cfg_cur = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(_cfg_cur, dict) and _cfg_cur.get("bodyKind") in ("json", "form", "multipart"):
-                current = str(_cfg_cur["bodyKind"])
-    except Exception:
-        current = ""
-    if not current:
-        try:
-            m = re.search(r'(?m)^BODY_KIND = "([^"]+)"', collect.read_text(encoding="utf-8"))
-            current = m.group(1) if m else "json"
-        except Exception:
-            return first
-    # GET 接口的参数在地址里，换 BODY_KIND 没意义
-    try:
-        mm = re.search(r'(?m)^HTTP_METHOD = "([^"]+)"', common.read_text(encoding="utf-8"))
-        if mm and mm.group(1).upper() == "GET":
-            first["tried"] = []
-            return first
-    except Exception:
-        pass
+    facts = first.get("facts") or {}
+    # GET 接口的参数在地址里，换 BODY_KIND 没意义；很早以前生成的项目没有 config.json，没地方改
+    if facts.get("method") == "GET" or original is None:
+        first["tried"] = []
+        return first
+    current = read_config().get("bodyKind") or facts.get("bodyKind") or "json"
 
     def set_kind(kind: str) -> None:
-        for fp in (collect, common):
-            if not fp.is_file():
-                continue
-            t = fp.read_text(encoding="utf-8")
-            fp.write_text(re.sub(r'(?m)^BODY_KIND = .*$', f'BODY_KIND = "{kind}"', t, count=1), encoding="utf-8")
-        if cfg_path.is_file():
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if not isinstance(cfg, dict):
-                raise ValueError("config.json 根不是对象")
-            cfg["bodyKind"] = kind
-            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("config.json 根不是对象")
+        cfg["bodyKind"] = kind
+        _write_text_atomic(cfg_path, json.dumps(cfg, ensure_ascii=False, indent=2))
 
     tried = []
     for kind in ("json", "form", "multipart"):
         if kind == current:
             continue
         if is_cancelled():
-            restore_snapshots()
+            restore_config()
             return cancelled_result(first)
         try:
             set_kind(kind)
             res = run_once()
             tried.append({"kind": kind, "ok": bool(res.get("ok")), "detail": res.get("detail", "")})
             if res.get("ok"):
-                # 确认 config.json 和脚本都已是 kind；成功则保留
                 res["changed"] = kind
                 res["tried"] = tried
                 return res
@@ -3114,9 +3802,63 @@ def selftest_with_variants(project_dir: Path, on_output=None, cancel_event=None,
                 break
         except Exception:
             continue
-    restore_snapshots()
+    restore_config()
     first["tried"] = tried
     return first
+
+
+SELFTEST_TIPS = {
+    "auth": ("自检失败：接口需要登录态（401/跳登录）。请确认导出时已登录并让插件导出请求头值（round.secret.json 的 "
+             f"clickedRequestHeaders），或手填到 运行代码/{CREDENTIALS_NAME} 的 extraHeaders"
+             "（如 \"Authorization\": \"Bearer ...\"）后重试。"),
+    "captcha": "自检失败：接口要求图形验证码或业务校验。看日志里的验证码提示，可稍后重试或手改 CAPTCHA 配置。",
+    "waf": "自检失败：被 WAF/限流拦截（403/429）。稍等一会儿再生成，或把 运行代码/config.json 里的 pageDelay / pageDelayMax 调大后重试。",
+    "no_challenge_script": ("自检失败：挑战页/页面没找到 r='m' 保护脚本。看日志里的 HTTP 状态：400/空页面常见于被限流、"
+                            "CHALLENGE_URL/PAGE_URL 不对；稍后重试或检查 common.py 的 CHALLENGE_URL / PAGE_URL。"),
+    "challenge_page": "自检失败：挑战/加载页面没返回 200 完整页面。检查 common.py 的 CHALLENGE_URL / PAGE_URL，或稍后重试。",
+    "http_400": "自检失败：接口返回 HTTP 400（参数/表单字段或 token 可能过期，也可能站点限流）。看日志里的接口返回；可重新导出最新一轮再生成。",
+    "xhr_not_captured": ("自检失败：页面脚本没改写/没捕获到目标 XHR。确认 common.py 的 API_URL/API_MATCH 与页面请求一致，"
+                         "或重新导出并点开要采集的接口。"),
+    "network": "自检失败：网络连接超时/SSLError。检查网络或代理后重试。",
+}
+
+
+def _tip_reason(st: dict, text: str) -> str:
+    """失败归到哪一类提示。先看运行代码给的状态，再看日志和返回内容里的字样。"""
+    status, reason = st.get("httpStatus"), st.get("reason")
+    if status == 401:
+        return "auth"
+    if st.get("captcha"):
+        return "captcha"
+    if status in (403, 429):
+        return "waf"
+    if reason in ("network", "tls"):
+        return "network"
+    if reason in SELFTEST_TIPS:
+        return reason
+    if status == 400:
+        return "http_400"
+    old = not st.get("structured")   # 旧项目只有日志，状态码也只能从字样认
+    if any(k in text for k in ("sso.", "登录状态", "未登录", "Unauthorized")) or "authorization" in text.lower() \
+            or old and "401" in text:
+        return "auth"
+    if "验证码" in text:
+        return "captcha"
+    if any(k in text for k in ("创宇盾", "WAF", "限流", "Too Many Requests", "访问被拦截")) \
+            or old and ("403" in text or "429" in text):
+        return "waf"
+    if "页面上没有找到" in text and ("r='m'" in text or 'r="m"' in text or "外链脚本" in text):
+        return "no_challenge_script"
+    if "带 P 请求仍返回" in text or "返回的不是带保护脚本的完整页面" in text:
+        return "challenge_page"
+    if old and ("接口状态码： 400" in text or "接口状态码：400" in text):
+        return "http_400"
+    if "拿签名后的请求失败" in text or "没有捕获到接口 XHR" in text:
+        return "xhr_not_captured"
+    if any(k in text for k in ("超时", "Timeout", "SSLError", "ConnectionError")):
+        return "network"
+    return ""
+
 
 def selftest_failure_tip(st: dict) -> str:
     """自检失败后给可操作的下一步提示（界面最后一行）。"""
@@ -3125,28 +3867,10 @@ def selftest_failure_tip(st: dict) -> str:
     if st.get("dataCode"):
         return data_failure_tip(st["dataCode"])
     text = "\n".join(str(st.get(k) or "") for k in ("detail", "log"))
-    low = text.lower()
     if _tls_policy_error(text):
         return "自检失败：TLS 安全校验未通过。请检查证书链或联系服务方更新 TLS 配置。"
-    if any(k in text for k in ("401", "sso.", "登录状态", "未登录", "Unauthorized")) or "authorization" in low:
-        return ("自检失败：接口需要登录态（401/跳登录）。请确认导出时已登录并让插件导出请求头值（round.secret.json 的 "
-                "clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS（如 \"Authorization\": \"Bearer ...\"）后重试。")
-    if "验证码" in text:
-        return "自检失败：接口要求图形验证码或业务校验。看日志里的验证码提示，可稍后重试或手改 CAPTCHA 配置。"
-    if any(k in text for k in ("403", "429", "创宇盾", "WAF", "限流", "Too Many Requests", "访问被拦截")):
-        return "自检失败：被 WAF/限流拦截（403/429）。稍等一会儿再生成，或把翻页获取数据.py 里的 PAGE_DELAY / PAGE_DELAY_MAX 调大后重试。"
-    if "页面上没有找到" in text and ("r='m'" in text or 'r="m"' in text or "外链脚本" in text):
-        return ("自检失败：挑战页/页面没找到 r='m' 保护脚本。看日志里的 HTTP 状态：400/空页面常见于被限流、CHALLENGE_URL/PAGE_URL 不对；"
-                "稍后重试或检查 common.py 的 CHALLENGE_URL / PAGE_URL。")
-    if "带 P 请求仍返回" in text or "返回的不是带保护脚本的完整页面" in text:
-        return "自检失败：挑战/加载页面没返回 200 完整页面。检查 common.py 的 CHALLENGE_URL / PAGE_URL，或稍后重试。"
-    if "接口状态码： 400" in text or "接口状态码：400" in text:
-        return "自检失败：接口返回 HTTP 400（参数/表单字段或 token 可能过期，也可能站点限流）。看日志里的接口返回；可重新导出最新一轮再生成。"
-    if "拿签名后的请求失败" in text or "没有捕获到接口 XHR" in text:
-        return "自检失败：页面脚本没改写/没捕获到目标 XHR。确认 common.py 的 API_URL/API_MATCH 与页面请求一致，或重新导出并点开要采集的接口。"
-    if "超时" in text or "Timeout" in text or "SSLError" in text or "ConnectionError" in text:
-        return "自检失败：网络连接超时/SSLError。检查网络或代理后重试。"
-    return "自检失败：看操作日志最后几行；按提示检查 common.py 的 CHALLENGE_URL / API_URL / EXTRA_HEADERS，或重新导出后再生成。"
+    return SELFTEST_TIPS.get(_tip_reason(st, text)) or (
+        f"自检失败：看操作日志最后几行；按提示检查 common.py 的 CHALLENGE_URL / API_URL 和 {CREDENTIALS_NAME}，或重新导出后再生成。")
 
 
 _REAL_ANALYZE_ROUND = analyze_round
@@ -3761,7 +4485,7 @@ class App:
                     self.log(f"站点配置：运行代码/{payload['commonName']}", 'detail')
                     if payload["missing"]:
                         self.log("缺少配置：" + "、".join(payload["missing"]) + "。请在 common.py 顶部补充。", 'warning')
-                    self.log("自检（第 1 页）：运行中…", 'section')
+                    self.log("自检（第 1 页）：运行中…（最多核对两页）", 'section')
                 elif kind == "done":
                     if payload.get("token") != self._gen_token:
                         continue
@@ -3989,6 +4713,8 @@ class App:
             self.log("采集已停止。已完成的页面会保留，当前未完成的页面不会保存。", 'warning')
         elif code == 0:
             self.log("采集结束（退出码 0）。", 'success')
+        elif code == 7:
+            self.log("数据核对未通过（退出码 7）。请查看上方页码和停止原因。", 'error')
         else:
             self.log(f"采集结束（退出码 {code}）。任务异常退出，请查看上方错误信息。", 'error')
         outputs = _saved_outputs(self._result_dir)
@@ -4017,6 +4743,21 @@ def main() -> None:
     root = create_root()
     App(root)
     root.mainloop()
+
+
+def _ensure_console() -> None:
+    """打包版（窗口程序）和 pythonw 没有标准输出：从 一键运行.cmd 启动时接到那个控制台上，采集日志才看得见。"""
+    if os.name != "nt" or (sys.stdout is not None and sys.stderr is not None):
+        return
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    if not kernel32.AttachConsole(-1):      # -1：父进程的控制台
+        kernel32.AllocConsole()
+    kernel32.SetConsoleOutputCP(65001)
+    try:
+        sys.stdout = sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        pass
 
 
 def _cli(argv: list[str]) -> int | None:
@@ -4151,6 +4892,7 @@ def _cli(argv: list[str]) -> int | None:
             return 2
         return 0 if st.get("ok") else 1
     if argv[0] == "--run" and len(argv) >= 2:
+        _ensure_console()
         code_dir = Path(argv[1]) / "运行代码"
         blocked = _project_safety_error(code_dir)
         if blocked:

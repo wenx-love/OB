@@ -4,6 +4,8 @@ from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 _tmp = tempfile.TemporaryDirectory(prefix="fuzzy-page-")
@@ -44,29 +46,33 @@ for name, q, page, size, zb in cases:
     if zb is not None: assert pg["zeroBased"] == zb, (name, pg)
 print("synthetic fuzzy paging tests OK")
 
-# 回归：真实导出件的分页识别保持不变
+# 回归：真实导出件的分页识别保持不变（按域名取最新一份导出）
 real = {
-    "datasearch.nmpa.gov.cn-20261219-113304": ["pageNum"],
-    "ec.chng.com.cn-20261219-113724": ["start"],
-    "ecp.sgcc.com.cn-20261219-215227": ["index"],
-    "eps.cntaiping.com-20261219-221308": ["pageNo"],
-    "epub.cnipa.gov.cn-20261219-124527": ["pageModel.pageNum"],
-    "ggzyjy.gansu.gov.cn-20261219-223404": ["pageNum"],
-    "qikan.cqvip.com-20261219-120905": ["searchParamModel", "PageNum"],
-    "www.chinaunicombidding.cn-20261219-204316": ["pageNo"],
-    "www.creditchina.gov.cn-20261219-185153": ["page"],
-    "www.obei.com.cn-20261219-115042": ["page"],
-    "www.ouyeel.com-20261219-113536": ["criteriaJson", "pageIndex"],
-    "www.singlewindow.cn-20261219-214844": ["Data", "pageNo"],
-    "zfcg.jxf.gov.cn-20261220-003035": ["currPage"],
-    "epub.cnipa.gov.cn-20261220-000423": ["pageModel.pageNum"],
+    "datasearch.nmpa.gov.cn": ["pageNum"],
+    "ec.chng.com.cn": ["start"],
+    "ecp.sgcc.com.cn": ["index"],
+    "eps.cntaiping.com": ["pageNo"],
+    "epub.cnipa.gov.cn": ["pageModel.pageNum"],
+    "ggzyjy.gansu.gov.cn": ["pageNum"],
+    "qikan.cqvip.com": ["searchParamModel", "PageNum"],
+    "www.chinaunicombidding.cn": ["pageNo"],
+    # 2026-12-24 的导出点开的是页面文档本身：静态列表页，按页面链接翻页，不该编出接口页码字段
+    "www.creditchina.gov.cn": None,
+    # 样例请求体里 page=1 恒定、searchRequestVo.pageNum=2 是当时所在页
+    "www.obei.com.cn": ["searchRequestVo", "pageNum"],
+    "www.ouyeel.com": ["criteriaJson", "pageIndex"],
+    "www.singlewindow.cn": ["Data", "pageNo"],
+    "zfcg.jxf.gov.cn": ["currPage"],
 }
-root = Path(r"D:\我的资料库\Desktop\瑞数测试")
-for name, expected in real.items():
-    d = root / name
-    if not d.exists(): continue
+checked = 0
+for host, expected in real.items():
+    d = sample(host)
+    if not d.exists():
+        print("real", host, "没有导出件，未检查")
+        continue
     info = g.analyze_round(d)
     pg = info["paging"]
-    print("real", name, "page=", pg.get("page"))
-    assert pg.get("page") == expected, (name, pg)
-print("real exports paging regression OK")
+    print("real", host, "page=", pg.get("page"))
+    assert pg.get("page") == expected, (host, pg)
+    checked += 1
+print(f"real exports paging regression OK（{checked}/{len(real)}）")

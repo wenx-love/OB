@@ -389,6 +389,24 @@ with tempfile.TemporaryDirectory(prefix="review-dedupe-") as td:
     assert [r["id"] for r in res["rows"]] == [1, 3] and res["endPage"] == 3, res
 print("P1-01 full duplicate page continues: OK")
 
+# 正式采集的中间整页重复仍继续；保留去重行数边界并标注未确认完整性。
+with tempfile.TemporaryDirectory(prefix="review-repeat-middle-") as td:
+    out, mod, common_mod, info = fresh_project(Path(td), {"pageSize": 2, "endPage": 0, "resume": False,
+                                                              "dedupeKey": "id"})
+    mod.PAGE_SIZE = 2; mod.END_PAGE = 0; mod.DEDUPE_KEY = "id"; mod.RESUME = False
+    calls = []
+    pages = {1: [{"id": 1}, {"id": 2}], 2: [{"id": 1}, {"id": 2}], 3: [{"id": 3}]}
+    def fetch_repeat_middle(session, ctx, body, referer=None, **kw):
+        p = body["variables"]["page"]; calls.append(p)
+        return FakeResp({"data": {"items": pages[p]}, "totalCount": 3, "hasNext": p < 3})
+    rc, log = run_main(mod, fetch_repeat_middle)
+    result = json.loads(mod.OUTPUT_FILE.read_text(encoding="utf-8"))
+    assert rc == 0 and calls == [1, 2, 3], (rc, calls, log[-700:])
+    assert [r["id"] for r in result["rows"]] == [1, 2, 3], result
+    assert result["pageCounts"] == [2, 0, 1] and result["pageWarnings"][0]["page"] == 2, result
+    assert result["runStatus"] == "incomplete" and result["completed"] is False, result
+print("P1-18 repeated middle page: continue, retain page ledger, mark incomplete: OK")
+
 with tempfile.TemporaryDirectory(prefix="review-total-") as td:
     out, mod, common_mod, info = fresh_project(Path(td), {"pageSize": 1, "endPage": 3})
     assert mod.pick_total_found({"count": 2, "totalCount": 8, "items": [{"id": 1}, {"id": 2}]}) == 8

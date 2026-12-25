@@ -20,6 +20,8 @@ TMP = Path(tempfile.mkdtemp(prefix="round2-test-"))
 atexit.register(shutil.rmtree, TMP, True)
 SAMPLES = Path(r"D:\我的资料库\Desktop\瑞数测试")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
 _spec = importlib.util.spec_from_file_location("gen_round2", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(_spec)
@@ -44,7 +46,11 @@ def make_export(name, meta_extra, secret):
 
 
 # ==================== 1. 缓存 / HTML 引擎 / 子进程分析生成 ====================
-gs = SAMPLES / "ggzyjy.gansu.gov.cn-20261219-223404"
+gs = sample("ggzyjy.gansu.gov.cn")
+epub_dir = sample("epub.cnipa.gov.cn")
+if not (gs / "round.json").is_file():
+    print("SKIP: 缺少样本目录", gs)
+    raise SystemExit(0)
 i1 = g.analyze_round(gs)
 assert g._TEXT_CACHE, "analyze_round 应通过缓存读取 JS/HTML"
 i2 = g.analyze_round(gs)
@@ -59,11 +65,14 @@ extract = hn["extract_html_rows"]
 total_fn = hn["html_total_count"]
 parse = hn["parse_html_dom"]
 
-epub_html = (SAMPLES / "epub.cnipa.gov.cn-20261220-000423" / "seed.html").read_text(encoding="utf-8", errors="replace")
-spec = infer(epub_html)
-assert spec and spec["container"]["tag"] == "div" and spec["title"]["tag"] == "h1", spec
-rows = extract(epub_html, spec)
-assert len(rows) >= 3 and any("[发明公布]" in r["title"] for r in rows), rows
+if (epub_dir / "seed.html").is_file():
+    epub_html = (epub_dir / "seed.html").read_text(encoding="utf-8", errors="replace")
+    spec = infer(epub_html)
+    assert spec and spec["container"]["tag"] == "div" and spec["title"]["tag"] == "h1", spec
+    rows = extract(epub_html, spec)
+    assert len(rows) >= 3 and any("[发明公布]" in r["title"] for r in rows), rows
+else:
+    print("（没有 epub.cnipa 导出件，这一小段 HTML 样本检查未执行）")
 table_html = ("<html><body><table><tbody>" + "".join(
     f"<tr><td>测试采购公告标题第{i}条</td><td>2026-12-0{i}</td><td>采购公告</td></tr>" for i in range(1, 5)
 ) + "</tbody></table><input id='totalCount' value='44'></body></html>")
@@ -392,6 +401,8 @@ class BinResp:
         raise ValueError("not json")
 
 
+for f in (hm.OUTPUT_FILE, hm.OUTPUT_JSONL, hm.CSV_FILE, hm.SQLITE_FILE):   # 不清掉上一段的进度会从第 3 页续采
+    f.unlink(missing_ok=True)
 raw_bin = b"\x08\x96\x01\x12\x05hello\x00\xff"
 hm.PAGE_DELAY = 0
 hm.END_PAGE = 0

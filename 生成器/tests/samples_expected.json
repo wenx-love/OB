@@ -1,5 +1,5 @@
 {
- "datasearch.nmpa.gov.cn-20261219-113304": {
+ "datasearch.nmpa.gov.cn": {
   "apiPath": "/datasearch/data/nmpadata/search",
   "apiUrl": "https://datasearch.nmpa.gov.cn/datasearch/data/nmpadata/search",
   "apiMatch": "/datasearch/data/nmpadata/search",
@@ -38,19 +38,25 @@
   "hasSamples": true,
   "htmlSpec": null,
   "htmlTotal": null,
-  "missingAuthHeaders": [
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
    "token"
   ],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（6 个字段：itemId、isSenior、searchValue、pageNum、pageSize、timestamp）。",
    "预判：分页字段 pageNum / pageSize，每页 10 条。",
-   "预判：接口请求头里有登录/鉴权字段（token），但导出件没有它们的值；采集会缺少登录态（401/跳登录）。可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS。",
-   "预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。"
+   "预判：已从导出件读取 6 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、token），采集时会带上。",
+   "预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "ec.chng.com.cn-20261219-113724": {
+ "ec.chng.com.cn": {
   "apiPath": "/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
   "apiUrl": "https://ec.chng.com.cn/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
   "apiMatch": "/scm-uiaoauth-web/s/business/uiaouth/queryAnnouncementByTitle",
@@ -62,9 +68,11 @@
   "bodyKind": "json",
   "contentType": "application/json",
   "bodyFields": [
-   "type",
    "start",
-   "limit"
+   "limit",
+   "type",
+   "search",
+   "ifend"
   ],
   "paging": {
    "page": [
@@ -73,7 +81,9 @@
    "size": [
     "limit"
    ],
-   "search": null,
+   "search": [
+    "search"
+   ],
    "mode": "offset",
    "zeroBased": true
   },
@@ -85,14 +95,22 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
-   "预判：请求模板已识别（3 个字段：type、start、limit）。",
-   "预判：分页字段 start / limit，每页 10 条（offset 偏移模式）。"
+   "预判：请求模板已识别（5 个字段：start、limit、type、search、ifend）。",
+   "预判：分页字段 start / limit，每页 10 条（offset 偏移模式）。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "ecp.sgcc.com.cn-20261219-215227": {
+ "ecp.sgcc.com.cn": {
   "apiPath": "/ecp2.0/ecpwcmcore//index/searchList",
   "apiUrl": "https://ecp.sgcc.com.cn/ecp2.0/ecpwcmcore//index/searchList",
   "apiMatch": "/ecp2.0/ecpwcmcore//index/searchList",
@@ -130,14 +148,22 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（4 个字段：index、size、searchValue、keyWord）。",
-   "预判：分页字段 index / size，每页 20 条。"
+   "预判：分页字段 index / size，每页 20 条。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：index 这类含义不明的字段名（推测）。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
   ]
  },
- "eps.cntaiping.com-20261219-221308": {
+ "eps.cntaiping.com": {
   "apiPath": "/cms/api/dynamicData/queryContentPage",
   "apiUrl": "https://eps.cntaiping.com/cms/api/dynamicData/queryContentPage",
   "apiMatch": "/cms/api/dynamicData/queryContentPage",
@@ -172,103 +198,35 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "Response-Type",
+   "X-Requested-With"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：识别到瑞数 XHR 加密（请求体+响应体信封串）；已从页面 JS 反推请求模板 3 个字段（pageNo、pageSize、dto），将走 iv8 XHR 往返加解密。",
-   "预判：分页字段 pageNo / pageSize，每页 10 条。"
+   "预判：分页字段 pageNo / pageSize，每页 10 条。",
+   "预判：已从导出件读取 7 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、Response-Type、X-Requested-With），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：从页面脚本反推（推测）；分页：请求里的字段名。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
   ]
  },
- "epub.cnipa.gov.cn-20261220-000423": {
-  "apiPath": "/Dxb/PageQuery",
-  "apiUrl": "http://epub.cnipa.gov.cn/Dxb/PageQuery",
-  "apiMatch": "/Dxb/PageQuery",
-  "httpMethod": "POST",
-  "apiFrom": "clicked",
-  "oName": "NOh8RTWx6K2dS",
-  "pName": "NOh8RTWx6K2dT",
-  "enableName": "enable_NOh8RTWx6K2d",
-  "bodyKind": "form",
-  "contentType": "application/x-www-form-urlencoded",
-  "bodyFields": [
-   "searchCatalogInfo.Pubtype",
-   "searchCatalogInfo.Ggr_Begin",
-   "searchCatalogInfo.Ggr_End",
-   "searchCatalogInfo.Pd_Begin",
-   "searchCatalogInfo.Pd_End",
-   "searchCatalogInfo.An",
-   "searchCatalogInfo.Pn",
-   "searchCatalogInfo.Ad_Begin",
-   "searchCatalogInfo.Ad_End",
-   "searchCatalogInfo.E71_73",
-   "searchCatalogInfo.E72",
-   "searchCatalogInfo.Edz",
-   "searchCatalogInfo.E51",
-   "searchCatalogInfo.Ti",
-   "searchCatalogInfo.Abs",
-   "searchCatalogInfo.Edl",
-   "searchCatalogInfo.E74",
-   "searchCatalogInfo.E30",
-   "searchCatalogInfo.E66",
-   "searchCatalogInfo.E62",
-   "searchCatalogInfo.E83",
-   "searchCatalogInfo.E85",
-   "searchCatalogInfo.E86",
-   "searchCatalogInfo.E87",
-   "pageModel.pageNum",
-   "pageModel.pageSize",
-   "sortFiled",
-   "searchAfter",
-   "showModel",
-   "isOr",
-   "__RequestVerificationToken"
-  ],
-  "paging": {
-   "page": [
-    "pageModel.pageNum"
-   ],
-   "size": [
-    "pageModel.pageSize"
-   ],
-   "search": null,
-   "mode": "index",
-   "zeroBased": false,
-   "action": "/Dxb/PageQuery",
-   "viaForm": true,
-   "pageAction": "/Dxb/IndexQuery",
-   "searchHint": "人工智能"
-  },
-  "signMode": false,
-  "wrappedXhr": false,
-  "wrappedRequest": false,
-  "wrappedResponse": false,
-  "hasSamples": false,
-  "htmlSpec": null,
-  "htmlTotal": null,
-  "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
-  "preflight": [
-   "预判：请求模板已识别（31 个字段：searchCatalogInfo.Pubtype、searchCatalogInfo.Ggr_Begin、searchCatalogInfo.Ggr_End、searchCatalogInfo.Pd_Begin、searchCatalogInfo.Pd_End、searchCatalogInfo.An、searchCatalogInfo.Pn、searchCatalogInfo.Ad_Begin…）。",
-   "预判：识别到表单翻页（第 1 页提交 /Dxb/IndexQuery，翻页走 /Dxb/PageQuery），自检会跑 2 页。",
-   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。"
-  ]
- },
- "gaokao.chsi.com.cn-20261220-111124": {
-  "apiPath": "/wap/mdgs/bsszgmd/liststuinfo",
-  "apiUrl": "https://gaokao.chsi.com.cn/wap/mdgs/bsszgmd/liststuinfo",
-  "apiMatch": "/wap/mdgs/bsszgmd/liststuinfo",
+ "fyy.sdfyy.cn": {
+  "apiPath": "/Article/lists/category/67/p/3.html",
+  "apiUrl": "https://fyy.sdfyy.cn/Article/lists/category/67/p/3.html",
+  "apiMatch": "/Article/lists/category/67/p/3.html",
   "httpMethod": "GET",
   "apiFrom": "clicked",
-  "oName": "goaYXsyEWlxdO",
-  "pName": "goaYXsyEWlxdP",
-  "enableName": "enable_goaYXsyEWlxd",
+  "oName": "D7lKfeUbFdyxO",
+  "pName": "D7lKfeUbFdyxP",
+  "enableName": "enable_D7lKfeUbFdyx",
   "bodyKind": "json",
   "contentType": "",
-  "bodyFields": [
-   "method",
-   "jxId"
-  ],
+  "bodyFields": [],
   "paging": {
    "page": null,
    "size": null,
@@ -280,23 +238,113 @@
   "wrappedXhr": false,
   "wrappedRequest": false,
   "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "tr",
+    "classes": [],
+    "scope": {
+     "tag": "table",
+     "classes": [],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "list"
+      ]
+     }
+    }
+   },
+   "title": {
+    "tag": "td",
+    "classes": [
+     "title"
+    ]
+   },
+   "summary": null,
+   "date": {
+    "tag": "td",
+    "classes": [
+     "date"
+    ]
+   },
+   "source": null,
+   "label": {
+    "tag": "td",
+    "classes": [
+     "tagtd"
+    ]
+   },
+   "table": true
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url、date、category），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 681。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "gaokao.chsi.com.cn": {
+  "apiPath": "/wap/mdgs/bsszgmd/liststuinfo",
+  "apiUrl": "https://gaokao.chsi.com.cn/wap/mdgs/bsszgmd/liststuinfo",
+  "apiMatch": "/wap/mdgs/bsszgmd/liststuinfo",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "goaYXsyEWlxdO",
+  "pName": "goaYXsyEWlxdP",
+  "enableName": "enable_goaYXsyEWlxd",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "prizeId",
+   "ssdm",
+   "start"
+  ],
+  "paging": {
+   "page": [
+    "start"
+   ],
+   "size": null,
+   "search": null,
+   "mode": "offset",
+   "zeroBased": true
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
   "hasSamples": true,
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
-   "预判：请求模板已识别（2 个字段：method、jxId）。",
-   "预判：没识别出分页字段（PAGING.page 为空），可能只能抓到第 1 页，需要手改 BODY_TEMPLATE/PAGING。"
+   "预判：请求模板已识别（3 个字段：prizeId、ssdm、start）。",
+   "预判：接口参数在抓包里被加密，已从页面脚本还原请求参数（prizeId、ssdm、start）。",
+   "预判：分页字段 start，每页 10 条（offset 偏移模式）。",
+   "预判：响应是图片型数据（每页返回名单图片，并带 10 个 ID）；采集时会下载图片到 响应数据/images/，并在 result.json 记录图片路径、URL 和每页 ID 记录。",
+   "预判：响应里识别到总条数 32（每页 10 条 → 最大页数 4）。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：页面脚本里的参数（推测）；分页：请求里的字段名。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
   ]
  },
- "ggzyjy.gansu.gov.cn-20261219-223404": {
+ "ggzyjy.gansu.gov.cn": {
   "apiPath": "/guestweb4/s",
   "apiUrl": "https://ggzyjy.gansu.gov.cn/guestweb4/s",
   "apiMatch": "/guestweb4/s",
   "httpMethod": "GET",
-  "apiFrom": "observed_get",
+  "apiFrom": "clicked",
   "oName": "4hP44ZykCTt5O",
   "pName": "4hP44ZykCTt5P",
   "enableName": "enable_4hP44ZykCTt5",
@@ -335,7 +383,7 @@
    ],
    "search": null,
    "mode": "index",
-   "zeroBased": true
+   "zeroBased": false
   },
   "signMode": false,
   "wrappedXhr": false,
@@ -389,20 +437,63 @@
   },
   "htmlTotal": 1243,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（22 个字段：searchWord、column、wordPlace、orderBy、startTime、endTime、pageSize、pageNum…）。",
-   "预判：分页字段 pageNum / pageSize，每页 10 条（页码从 0 开始）。",
-   "预判：没有点开的接口，按导出件里观察到的页面请求认出数据接口（GET /guestweb4/s）。",
+   "预判：分页字段 pageNum / pageSize，每页 10 条。",
    "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url、date、source、category、summary），解析结果写入 result.json。",
-   "预判：页面里识别到总条数 1243（每页 10 条 → 最大页数 125）。"
+   "预判：页面里识别到总条数 1243（每页 10 条 → 最大页数 125）。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：页面地址上的参数；分页：请求里的字段名。"
   ]
  },
- "pss-system.cponline.cnipa.gov.cn-20261220-103337": {
-  "apiPath": "/api/pubsearch-app-tools/tools/countrycode/countryCodes",
-  "apiUrl": "https://pss-system.cponline.cnipa.gov.cn/api/pubsearch-app-tools/tools/countrycode/countryCodes",
-  "apiMatch": "/api/pubsearch-app-tools/tools/countrycode/countryCodes",
+ "pbank.psbc.com": {
+  "apiPath": "/perbank/queryBankNoteMes.do",
+  "apiUrl": "https://pbank.psbc.com/perbank/queryBankNoteMes.do",
+  "apiMatch": "/perbank/queryBankNoteMes.do",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "s1vKclT8SmcEO",
+  "pName": "s1vKclT8SmcEP",
+  "enableName": "enable_s1vKclT8SmcE",
+  "bodyKind": "form",
+  "contentType": "application/x-www-form-urlencoded",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "X-Requested-With"
+  ],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：检测到表单加密接口（chipherData/chipherKey），生成时会联网获取页面业务脚本与 SM2/SM4 加解密脚本，还原明文请求模板。",
+   "预判：没识别出分页字段（PAGING.page 为空），可能只能抓到第 1 页，需要手改 BODY_TEMPLATE/PAGING。",
+   "预判：已从导出件读取 6 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、X-Requested-With），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "pss-system.cponline.cnipa.gov.cn": {
+  "apiPath": "/api/pubsearch-app-search/search/generalsearch/executeSearch",
+  "apiUrl": "https://pss-system.cponline.cnipa.gov.cn/api/pubsearch-app-search/search/generalsearch/executeSearch",
+  "apiMatch": "/api/pubsearch-app-search/search/generalsearch/executeSearch",
   "httpMethod": "POST",
   "apiFrom": "clicked",
   "oName": "dX1xbeyMT58WO",
@@ -411,9 +502,13 @@
   "bodyKind": "json",
   "contentType": "application/json",
   "bodyFields": [
-   "param",
-   "pagination",
-   "interfaceId"
+   "searchExp",
+   "genSearchType",
+   "docTypeScope",
+   "countryScope",
+   "dbName",
+   "interfaceId",
+   "pagination"
   ],
   "paging": {
    "page": [
@@ -435,19 +530,26 @@
   "hasSamples": true,
   "htmlSpec": null,
   "htmlTotal": null,
-  "missingAuthHeaders": [
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
    "Authorization",
-   "EncryptAesKey"
+   "Cache-Control",
+   "DNT",
+   "EncryptAesKey",
+   "Pragma",
+   "language"
   ],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraCookieNames": [],
   "preflight": [
-   "预判：请求模板已识别（3 个字段：param、pagination、interfaceId）。",
-   "预判：分页字段 pagination.page / pagination.limit，每页 20 条。",
-   "预判：接口请求头里有登录/鉴权字段（Authorization、EncryptAesKey），但导出件没有它们的值；采集会缺少登录态（401/跳登录）。可让插件导出请求头值（round.secret.json 的 clickedRequestHeaders），或在生成的 common.py 里手填 EXTRA_HEADERS。"
+   "预判：请求模板已识别（7 个字段：searchExp、genSearchType、docTypeScope、countryScope、dbName、interfaceId、pagination）。",
+   "预判：分页字段 pagination.page / pagination.limit，每页 10 条。",
+   "预判：已从导出件读取 8 个请求头值（Accept、Accept-Language、Authorization、Cache-Control、DNT、EncryptAesKey、Pragma、language），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：响应里回显的分页信息。"
   ]
  },
- "qikan.cqvip.com-20261219-120905": {
+ "qikan.cqvip.com": {
   "apiPath": "/Search/SearchList",
   "apiUrl": "https://qikan.cqvip.com/Search/SearchList",
   "apiMatch": "/Search/SearchList",
@@ -482,14 +584,309 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "accept",
+   "accept-language",
+   "cache-control",
+   "dnt",
+   "pragma",
+   "priority",
+   "x-requested-with"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（1 个字段：searchParamModel）。",
-   "预判：分页字段 searchParamModel.PageNum / searchParamModel.PageSize，每页 20 条。"
+   "预判：分页字段 searchParamModel.PageNum / searchParamModel.PageSize，每页 20 条。",
+   "预判：已从导出件读取 7 个请求头值（accept、accept-language、cache-control、dnt、pragma、priority、x-requested-with），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：页面隐藏字段（推测）；分页：请求里的字段名。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
   ]
  },
- "www.chinaunicombidding.cn-20261219-204316": {
+ "wwj.gansu.gov.cn": {
+  "apiPath": "/common/search/b931a03d2389496298b2ecc8d326039c",
+  "apiUrl": "https://wwj.gansu.gov.cn/common/search/b931a03d2389496298b2ecc8d326039c",
+  "apiMatch": "/common/search/b931a03d2389496298b2ecc8d326039c",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "4hP44ZykCTt5O",
+  "pName": "4hP44ZykCTt5P",
+  "enableName": "enable_4hP44ZykCTt5",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "page",
+   "rows"
+  ],
+  "paging": {
+   "page": [
+    "page"
+   ],
+   "size": [
+    "rows"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "X-Requested-With"
+  ],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：请求模板已识别（2 个字段：page、rows）。",
+   "预判：分页字段 page / rows，每页 20 条。",
+   "预判：已从导出件读取 6 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、X-Requested-With），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；分页：响应里回显的分页信息。"
+  ]
+ },
+ "www.acftu.org": {
+  "apiPath": "/gsgg/gsggtzgg/index_1.html",
+  "apiUrl": "https://www.acftu.org/gsgg/gsggtzgg/index_1.html",
+  "apiMatch": "/gsgg/gsggtzgg/index_1.html",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "Ba1H6HzkLIlUO",
+  "pName": "Ba1H6HzkLIlUP",
+  "enableName": "enable_Ba1H6HzkLIlU",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [],
+    "scope": {
+     "tag": "ul",
+     "classes": [
+      "list"
+     ],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "y_right_content"
+      ]
+     }
+    }
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：没识别出接口分页字段（PAGING.page 为空）；静态 HTML 列表页会按页面上的首页/下一页链接翻页（停在中间页会先回到第 1 页），找不到链接时只抓导出时那一页。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "www.cebbank.com": {
+  "apiPath": "/site/ceb/gddt/xnxw52/093f0b2a-2.html",
+  "apiUrl": "https://www.cebbank.com/site/ceb/gddt/xnxw52/093f0b2a-2.html",
+  "apiMatch": "/site/ceb/gddt/xnxw52/093f0b2a-2.html",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "pXlaX0mT0vLDO",
+  "pName": "pXlaX0mT0vLDP",
+  "enableName": "enable_pXlaX0mT0vLD",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [],
+    "scope": {
+     "tag": "ul",
+     "classes": [
+      "gg_right_ul"
+     ],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "module_con"
+      ]
+     }
+    }
+   },
+   "title": {
+    "tag": "div",
+    "classes": [
+     "fl",
+     "gg_nr"
+    ]
+   },
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 161。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "www.chengdu.gov.cn": {
+  "apiPath": "/gkml/jgjj/detail-list/column-index-1.shtml",
+  "apiUrl": "https://www.chengdu.gov.cn/gkml/jgjj/detail-list/column-index-1.shtml",
+  "apiMatch": "/gkml/jgjj/detail-list/column-index-1.shtml",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "azSsQE5NvspcO",
+  "pName": "azSsQE5NvspcP",
+  "enableName": "enable_azSsQE5Nvspc",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [
+   "page"
+  ],
+  "paging": {
+   "page": [
+    "page"
+   ],
+   "size": null,
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [
+     "myflex"
+    ]
+   },
+   "title": {
+    "tag": "div",
+    "classes": [
+     "cont"
+    ]
+   },
+   "summary": null,
+   "date": {
+    "tag": "div",
+    "classes": [
+     "date"
+    ]
+   },
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": 39,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：请求模板已识别（1 个字段：page）。",
+   "预判：分页字段 page。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url、date），解析结果写入 result.json。",
+   "预判：页面里识别到总条数 39。",
+   "预判：页面分页控件显示最大页数 4。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：页面地址上的参数；分页：地址路径和参数里的页码（推测）。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
+  ]
+ },
+ "www.chinadegrees.cn": {
+  "apiPath": "/xwdt/6.htm",
+  "apiUrl": "https://www.chinadegrees.cn/xwdt/6.htm",
+  "apiMatch": "/xwdt/6.htm",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "ajcwoLhKWU5gS",
+  "pName": "ajcwoLhKWU5gT",
+  "enableName": "enable_ajcwoLhKWU5g",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [
+     "txt-elise"
+    ]
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 7。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "www.chinaunicombidding.cn": {
   "apiPath": "/api/v1/bizAnno/getAnnoList",
   "apiUrl": "https://www.chinaunicombidding.cn/api/v1/bizAnno/getAnnoList",
   "apiMatch": "/api/v1/bizAnno/getAnnoList",
@@ -524,17 +921,25 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（3 个字段：pageNo、pageSize、modeNo）。",
-   "预判：分页字段 pageNo / pageSize，每页 10 条。"
+   "预判：分页字段 pageNo / pageSize，每页 10 条。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "www.creditchina.gov.cn-20261219-185153": {
-  "apiPath": "/private-api/catalogSearchHome",
-  "apiUrl": "https://public.creditchina.gov.cn/private-api/catalogSearchHome",
-  "apiMatch": "/private-api/catalogSearchHome",
+ "www.creditchina.gov.cn": {
+  "apiPath": "/csxynew/yshj/index.html",
+  "apiUrl": "https://www.creditchina.gov.cn/csxynew/yshj/index.html",
+  "apiMatch": "/csxynew/yshj/index.html",
   "httpMethod": "GET",
   "apiFrom": "clicked",
   "oName": "6BVIhF5m7wQjO",
@@ -542,26 +947,146 @@
   "enableName": "enable_6BVIhF5m7wQj",
   "bodyKind": "json",
   "contentType": "",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": {
+   "container": {
+    "tag": "dl",
+    "classes": [],
+    "scope": {
+     "tag": "div",
+     "classes": [
+      "list-left"
+     ],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "list"
+      ]
+     }
+    }
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null,
+   "list": true
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：检测到加速乐外层（X-Via-JSL / __jsluid_*）；生成的采集器遇到 521 会自动过加速乐 JS 挑战，再走瑞数。",
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 100。",
+   "预判：识别到图形验证码接口，采集时会尝试多算法识别投票校验。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "www.csc.edu.cn": {
+  "apiPath": "/news/gonggao",
+  "apiUrl": "https://www.csc.edu.cn/news/gonggao",
+  "apiMatch": "/news/gonggao",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "PJbTTGtMht1AS",
+  "pName": "PJbTTGtMht1AT",
+  "enableName": "enable_PJbTTGtMht1A",
+  "bodyKind": "json",
+  "contentType": "",
   "bodyFields": [
-   "index",
-   "scenes",
-   "tableName",
-   "searchState",
-   "entityType",
-   "keyword",
-   "page",
-   "pageSize"
+   "page"
   ],
   "paging": {
    "page": [
     "page"
    ],
+   "size": null,
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [],
+    "scope": {
+     "tag": "ul",
+     "classes": [
+      "list-a",
+      "padding"
+     ],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "inner-content"
+      ]
+     }
+    }
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：请求模板已识别（1 个字段：page）。",
+   "预判：分页字段 page。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 2。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：页面地址上的参数；分页：请求里的字段名。"
+  ]
+ },
+ "www.ems.com.cn": {
+  "apiPath": "/ems-web/news/getNews",
+  "apiUrl": "https://www.ems.com.cn/ems-web/news/getNews",
+  "apiMatch": "/ems-web/news/getNews",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "gehCYwtM3CvqO",
+  "pName": "gehCYwtM3CvqP",
+  "enableName": "enable_gehCYwtM3Cvq",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "page",
+   "value"
+  ],
+  "paging": {
+   "page": [
+    "page",
+    "pageNo"
+   ],
    "size": [
+    "page",
     "pageSize"
    ],
-   "search": [
-    "keyword"
-   ],
+   "search": null,
    "mode": "index",
    "zeroBased": false
   },
@@ -573,16 +1098,188 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "accept",
+   "accept-language",
+   "cache-control",
+   "dnt",
+   "pragma",
+   "priority",
+   "user-sign"
+  ],
+  "extraCookieNames": [],
   "preflight": [
-   "预判：检测到加速乐外层（X-Via-JSL / __jsluid_*）；生成的采集器遇到 521 会自动过加速乐 JS 挑战，再走瑞数。",
-   "预判：请求模板已识别（8 个字段：index、scenes、tableName、searchState、entityType、keyword、page、pageSize）。",
-   "预判：分页字段 page / pageSize，每页 10 条。",
-   "预判：识别到图形验证码接口，采集时会尝试多算法识别投票校验。"
+   "预判：请求模板已识别（2 个字段：page、value）。",
+   "预判：分页字段 page.pageNo / page.pageSize，每页 10 条。",
+   "预判：已从导出件读取 7 个请求头值（accept、accept-language、cache-control、dnt、pragma、priority、user-sign），采集时会带上。",
+   "预判：对比两条样例确认分页字段是 page.pageNo（两次请求分别是 2、1）。",
+   "预判：这些请求头每次请求都在变（user-sign），导出件里认不出算法，采集时只能带导出那一刻的旧值，服务器要是核对时效或请求内容（比如翻到别的页），请求会失败。导出前在插件面板里点开这些字段、认出算法就能带出；也可以在 运行代码/config.json 的 sign 段补 js 或 algo。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：两条样例对比。"
   ]
  },
- "www.obei.com.cn-20261219-115042": {
+ "www.fangdi.com.cn": {
+  "apiPath": "/service/getNewsList.action",
+  "apiUrl": "https://www.fangdi.com.cn/service/getNewsList.action",
+  "apiMatch": "/service/getNewsList.action",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "UA1L1zGonajvO",
+  "pName": "UA1L1zGonajvP",
+  "enableName": "enable_UA1L1zGonajv",
+  "bodyKind": "form",
+  "contentType": "application/x-www-form-urlencoded",
+  "bodyFields": [
+   "title",
+   "currentPage",
+   "typea",
+   "typeb"
+  ],
+  "paging": {
+   "page": [
+    "currentPage"
+   ],
+   "size": null,
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "X-Requested-With"
+  ],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：请求模板已识别（4 个字段：title、currentPage、typea、typeb）。",
+   "预判：分页字段 currentPage，每页 10 条。",
+   "预判：已从导出件读取 6 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、X-Requested-With），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
+  ]
+ },
+ "www.jsph.org.cn": {
+  "apiPath": "/rczp/zpgg1/shzp.htm",
+  "apiUrl": "https://www.jsph.org.cn/rczp/zpgg1/shzp.htm",
+  "apiMatch": "/rczp/zpgg1/shzp.htm",
+  "httpMethod": "GET",
+  "apiFrom": "clicked",
+  "oName": "kpf7iiCLA3vyO",
+  "pName": "kpf7iiCLA3vyP",
+  "enableName": "enable_kpf7iiCLA3vy",
+  "bodyKind": "json",
+  "contentType": "",
+  "bodyFields": [],
+  "paging": {
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [],
+    "scope": {
+     "tag": "ul",
+     "classes": [],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "tit-lt"
+      ]
+     }
+    }
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
+  },
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面分页控件显示最大页数 6。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
+  ]
+ },
+ "www.nhc.gov.cn": {
+  "apiPath": "/communication/api-inter/frontInterview/getOverList",
+  "apiUrl": "https://www.nhc.gov.cn/communication/api-inter/frontInterview/getOverList",
+  "apiMatch": "/communication/api-inter/frontInterview/getOverList",
+  "httpMethod": "POST",
+  "apiFrom": "clicked",
+  "oName": "5uRo8RWcod0KO",
+  "pName": "5uRo8RWcod0KP",
+  "enableName": "enable_5uRo8RWcod0K",
+  "bodyKind": "json",
+  "contentType": "application/json",
+  "bodyFields": [
+   "pageNum",
+   "pageSize",
+   "sortMap",
+   "params",
+   "sign",
+   "timestamp"
+  ],
+  "paging": {
+   "page": [
+    "pageNum"
+   ],
+   "size": [
+    "pageSize"
+   ],
+   "search": null,
+   "mode": "index",
+   "zeroBased": false
+  },
+  "signMode": false,
+  "wrappedXhr": false,
+  "wrappedRequest": false,
+  "wrappedResponse": false,
+  "hasSamples": true,
+  "htmlSpec": null,
+  "htmlTotal": null,
+  "missingAuthHeaders": [],
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "X-Requested-With"
+  ],
+  "extraCookieNames": [],
+  "preflight": [
+   "预判：请求模板已识别（6 个字段：pageNum、pageSize、sortMap、params、sign、timestamp）。",
+   "预判：分页字段 pageNum / pageSize，每页 5 条。",
+   "预判：已从导出件读取 6 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、X-Requested-With），采集时会带上。",
+   "预判：请求体里有签名字段（sign、timestamp），采集时会调用页面函数 getKeyVal 为每次请求重新计算签名/时间戳。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
+  ]
+ },
+ "www.obei.com.cn": {
   "apiPath": "/obei-gateway/operation/n/operation/mall/scDynamic",
   "apiUrl": "https://www.obei.com.cn/obei-gateway/operation/n/operation/mall/scDynamic",
   "apiMatch": "/obei-gateway/operation/n/operation/mall/scDynamic",
@@ -606,10 +1303,12 @@
   ],
   "paging": {
    "page": [
-    "page"
+    "searchRequestVo",
+    "pageNum"
    ],
    "size": [
-    "limit"
+    "searchRequestVo",
+    "pageSize"
    ],
    "search": null,
    "mode": "index",
@@ -623,24 +1322,35 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "accept",
+   "accept-language",
+   "cache-control",
+   "dnt",
+   "pragma",
+   "priority",
+   "traceparent",
+   "x-requested-with"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（9 个字段：page、limit、searchRequestVo、searchAggsRequest、searchKeyword、zoneCode、provincesName、parentZoneCode…）。",
-   "预判：分页字段 page / limit，每页 10 条。"
+   "预判：分页字段 searchRequestVo.pageNum / searchRequestVo.pageSize，每页 10 条。",
+   "预判：已从导出件读取 8 个请求头值（accept、accept-language、cache-control、dnt、pragma、priority、traceparent、x-requested-with），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "www.ouyeel.com-20261219-113536": {
-  "apiPath": "/search-ng/queryResource/queryShop",
-  "apiUrl": "https://www.ouyeel.com/search-ng/queryResource/queryShop",
-  "apiMatch": "/search-ng/queryResource/queryShop",
+ "www.ouyeel.com": {
+  "apiPath": "/search-ng/commoditySearch/queryCommodityResult",
+  "apiUrl": "https://www.ouyeel.com/search-ng/commoditySearch/queryCommodityResult",
+  "apiMatch": "/search-ng/commoditySearch/queryCommodityResult",
   "httpMethod": "POST",
   "apiFrom": "clicked",
   "oName": "T0k1m0u5AfREO",
   "pName": "T0k1m0u5AfREP",
   "enableName": "enable_T0k1m0u5AfRE",
-  "bodyKind": "multipart",
-  "contentType": "multipart/form-data",
+  "bodyKind": "form",
+  "contentType": "application/x-www-form-urlencoded",
   "bodyFields": [
    "criteriaJson"
   ],
@@ -649,13 +1359,16 @@
     "criteriaJson",
     "pageIndex"
    ],
-   "size": null,
+   "size": [
+    "criteriaJson",
+    "pageSize"
+   ],
    "search": [
     "criteriaJson",
     "key_search"
    ],
    "mode": "index",
-   "zeroBased": true
+   "zeroBased": false
   },
   "signMode": false,
   "wrappedXhr": false,
@@ -665,14 +1378,22 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（1 个字段：criteriaJson）。",
-   "预判：分页字段 criteriaJson.pageIndex（页码从 0 开始）。"
+   "预判：分页字段 criteriaJson.pageIndex / criteriaJson.pageSize，每页 50 条。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "www.singlewindow.cn-20261219-133656": {
+ "www.singlewindow.cn": {
   "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
   "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
   "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
@@ -711,106 +1432,80 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（2 个字段：Head、Data）。",
-   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
+   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。",
+   "预判：已从导出件读取 5 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma），采集时会带上。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "www.singlewindow.cn-20261219-184733": {
-  "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
-  "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
-  "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
-  "httpMethod": "POST",
+ "zbzx.lzjtu.edu.cn": {
+  "apiPath": "/zbxx/fwl/37.htm",
+  "apiUrl": "https://zbzx.lzjtu.edu.cn/zbxx/fwl/37.htm",
+  "apiMatch": "/zbxx/fwl/37.htm",
+  "httpMethod": "GET",
   "apiFrom": "clicked",
-  "oName": "CKvDhNH2GZibS",
-  "pName": "CKvDhNH2GZibT",
-  "enableName": "enable_CKvDhNH2GZib",
+  "oName": "evbSrBv8QGpBO",
+  "pName": "evbSrBv8QGpBP",
+  "enableName": "enable_evbSrBv8QGpB",
   "bodyKind": "json",
-  "contentType": "application/json",
-  "bodyFields": [
-   "Head",
-   "Data"
-  ],
+  "contentType": "",
+  "bodyFields": [],
   "paging": {
-   "page": [
-    "Data",
-    "pageNo"
-   ],
-   "size": [
-    "Data",
-    "rowsPerPage"
-   ],
-   "search": [
-    "Data",
-    "keyword"
-   ],
-   "mode": "index",
-   "zeroBased": false
+   "page": null,
+   "size": null,
+   "search": null,
+   "mode": null,
+   "zeroBased": null
   },
   "signMode": false,
   "wrappedXhr": false,
   "wrappedRequest": false,
   "wrappedResponse": false,
-  "hasSamples": true,
-  "htmlSpec": null,
-  "htmlTotal": null,
-  "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
-  "preflight": [
-   "预判：请求模板已识别（2 个字段：Head、Data）。",
-   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
-  ]
- },
- "www.singlewindow.cn-20261219-214844": {
-  "apiPath": "/access/ui/SW-SITE-FRONT/Article003",
-  "apiUrl": "https://www.singlewindow.cn/access/ui/SW-SITE-FRONT/Article003",
-  "apiMatch": "/access/ui/SW-SITE-FRONT/Article003",
-  "httpMethod": "POST",
-  "apiFrom": "clicked",
-  "oName": "CKvDhNH2GZibS",
-  "pName": "CKvDhNH2GZibT",
-  "enableName": "enable_CKvDhNH2GZib",
-  "bodyKind": "json",
-  "contentType": "application/json",
-  "bodyFields": [
-   "Head",
-   "Data"
-  ],
-  "paging": {
-   "page": [
-    "Data",
-    "pageNo"
-   ],
-   "size": [
-    "Data",
-    "rowsPerPage"
-   ],
-   "search": [
-    "Data",
-    "keyword"
-   ],
-   "mode": "index",
-   "zeroBased": false
+  "hasSamples": false,
+  "htmlSpec": {
+   "container": {
+    "tag": "li",
+    "classes": [],
+    "scope": {
+     "tag": "ul",
+     "classes": [],
+     "ancestor": {
+      "tag": "div",
+      "classes": [
+       "listmain"
+      ]
+     }
+    }
+   },
+   "title": null,
+   "summary": null,
+   "date": null,
+   "source": null,
+   "label": null
   },
-  "signMode": false,
-  "wrappedXhr": false,
-  "wrappedRequest": false,
-  "wrappedResponse": false,
-  "hasSamples": true,
-  "htmlSpec": null,
-  "htmlTotal": null,
+  "htmlTotal": 409,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
   "preflight": [
-   "预判：请求模板已识别（2 个字段：Head、Data）。",
-   "预判：分页字段 Data.pageNo / Data.rowsPerPage，每页 10 条。"
+   "预判：分页在页面链接里（没有接口分页字段），采集时按页面上的首页/下一页链接翻页（导出时停在中间页会先回到第 1 页）。",
+   "预判：响应是 HTML 列表页，已识别列表结构（每条提取 title、url），解析结果写入 result.json。",
+   "预判：页面里识别到总条数 409。",
+   "预判：页面分页控件显示最大页数 38。",
+   "预判：没有 observedSamples 请求/响应样例，模板和分页主要靠页面/表单推断，可能不准。",
+   "预判：判断依据 —— 接口：导出时点开的请求。"
   ]
  },
- "zfcg.jxf.gov.cn-20261220-003035": {
+ "zfcg.jxf.gov.cn": {
   "apiPath": "/gpcms/rest/web/v2/info/selectInfoForIndex",
   "apiUrl": "https://zfcg.jxf.gov.cn/gpcms/rest/web/v2/info/selectInfoForIndex",
   "apiMatch": "/gpcms/rest/web/v2/info/selectInfoForIndex",
@@ -857,20 +1552,32 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [
+   "Accept",
+   "Accept-Language",
+   "Cache-Control",
+   "DNT",
+   "Pragma",
+   "nsssjss",
+   "sign",
+   "time",
+   "url"
+  ],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（15 个字段：currPage、pageSize、siteId、channel、noticeType、purchaser、agency、operationStartTime…）。",
    "预判：分页字段 currPage / pageSize，每页 10 条。",
-   "预判：接口要页面签名（getSign/jsonMD5ToStr），采集器会自动调用页面函数算签名。"
+   "预判：已从导出件读取 9 个请求头值（Accept、Accept-Language、Cache-Control、DNT、Pragma、nsssjss、sign、time），采集时会带上。",
+   "预判：这些请求头每次请求都在变（nsssjss、sign、time），导出件里认不出算法，采集时只能带导出那一刻的旧值，服务器要是核对时效或请求内容（比如翻到别的页），请求会失败。导出前在插件面板里点开这些字段、认出算法就能带出；也可以在 运行代码/config.json 的 sign 段补 js 或 algo。",
+   "预判：判断依据 —— 接口：导出时点开的请求；请求参数：导出的请求样例；分页：请求里的字段名。"
   ]
  },
- "zxgk.court.gov.cn-20261220-102439": {
+ "zxgk.court.gov.cn": {
   "apiPath": "/gkw/shouye/getPage",
   "apiUrl": "https://zxgk.court.gov.cn/gkw/shouye/getPage",
   "apiMatch": "/gkw/shouye/getPage",
   "httpMethod": "GET",
-  "apiFrom": "clicked",
+  "apiFrom": "observed_json",
   "oName": "lqWVdQzgOVyaO",
   "pName": "lqWVdQzgOVyaP",
   "enableName": "enable_lqWVdQzgOVya",
@@ -897,11 +1604,13 @@
   "htmlSpec": null,
   "htmlTotal": null,
   "missingAuthHeaders": [],
-  "extraHeaders": {},
-  "extraCookies": {},
+  "extraHeaderNames": [],
+  "extraCookieNames": [],
   "preflight": [
    "预判：请求模板已识别（2 个字段：system、page）。",
-   "预判：分页字段 page。"
+   "预判：接口参数在抓包里被加密，已从页面脚本还原请求参数（system、page）。",
+   "预判：分页字段 page，每页 10 条。",
+   "预判：判断依据 —— 接口：点开的是网页本身，改用同一页面返回数据的请求（推测）；请求参数：页面脚本里的参数（推测）；分页：请求里的字段名。带“推测”的和网页对不上时：参数、分页在 运行代码/config.json 里改（重新生成会按导出件覆盖）；接口不对要在插件里点开正确的请求重新导出。"
   ]
  }
 }

@@ -11,11 +11,16 @@ import tempfile
 
 repo = pathlib.Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(repo))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(repo / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
-export = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\ecp.sgcc.com.cn-20261219-215227")
+export = sample("ecp.sgcc.com.cn")
+if not (export / "round.json").is_file():
+    print("SKIP: 缺少样本目录", export)
+    raise SystemExit(0)
 _tmpdir = tempfile.TemporaryDirectory(prefix="ecp-maxpages-")
 out = pathlib.Path(_tmpdir.name) / "proj"
 g.generate(export, out, start_page=1, end_page=0)
@@ -36,7 +41,7 @@ sp.loader.exec_module(col)
 secret = json.loads((export / "round.secret.json").read_text(encoding="utf-8"))
 sample0 = json.loads(secret["observedSamples"][0]["response"])
 print("pick_total_found(sample0) =", col.pick_total_found(sample0))
-assert col.pick_total_found(sample0) == 1083
+assert col.pick_total_found(sample0) == sample0["resultValue"]["count"]
 assert col.build_body(1, 20)["index"] == 1
 assert col.build_body(2, 20)["index"] == 2
 assert col.build_body(2, 20)["size"] == 20

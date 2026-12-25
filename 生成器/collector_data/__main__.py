@@ -58,8 +58,8 @@ def main():
         print(f'[{exc.code}] {exc}', file=sys.stderr)
         return 2
     print('\n'.join(summary_lines(view)))
-    if args.directory and any(item.level == 'warning' and item.code.startswith('export_')
-                              for item in view.quality.diagnostics):
+    if any(item.level == 'error' or (args.directory and item.level == 'warning' and item.code.startswith('export_'))
+           for item in view.quality.diagnostics):
         return 1
     return 0
 

@@ -7,7 +7,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from make_samples_snapshot import EXPECTED, SAMPLES, load_gen, snapshot  # noqa: E402
+from make_samples_snapshot import EXPECTED, load_gen, snapshot  # noqa: E402
+from samples import SAMPLES, sample  # noqa: E402
 
 g = load_gen()
 expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
@@ -15,7 +16,7 @@ missing = []
 bad = []
 checked = 0
 for name, exp in sorted(expected.items()):
-    rd = SAMPLES / name
+    rd = sample(name)
     if not rd.is_dir():
         missing.append(name)
         continue
@@ -36,7 +37,7 @@ if bad:
                 print("    exp:", json.dumps(exp.get(k), ensure_ascii=False)[:600])
     raise SystemExit(1)
 if checked == 0:
-    print("SKIP: 没有找到任何样本目录（需要 D:\\我的资料库\\Desktop\\瑞数测试），未执行样本回归")
+    print(f"SKIP: 没有找到任何样本目录（需要 {SAMPLES}），未执行样本回归")
     raise SystemExit(0)
 print(f"SAMPLES REGRESSION PASSED ({checked}/{len(expected)} 个样本，缺失 {len(missing)} 个)")
 

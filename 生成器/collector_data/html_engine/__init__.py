@@ -9,6 +9,7 @@ from .dom import (
     html_is_date_only,
     html_iter_elements,
     html_matches_sig,
+    html_normalize_url,
     html_text_of,
     parse_html_dom,
 )
@@ -16,6 +17,7 @@ from .records import (
     extract_html_rows,
 )
 from .page_info import (
+    html_pagination_current,
     html_pagination_links,
     html_pagination_pages,
     html_total_count,
@@ -34,9 +36,11 @@ __all__ = [
     'html_is_date_only',
     'html_iter_elements',
     'html_matches_sig',
+    'html_normalize_url',
     'html_text_of',
     'parse_html_dom',
     'extract_html_rows',
+    'html_pagination_current',
     'html_pagination_links',
     'html_pagination_pages',
     'html_total_count',

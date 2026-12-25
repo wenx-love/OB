@@ -8,11 +8,16 @@ import tempfile
 
 repo = pathlib.Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(repo))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(repo / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
-d = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\eps.cntaiping.com-20261219-221308")
+d = sample("eps.cntaiping.com")
+if not (d / "round.json").is_file():
+    print("SKIP: 缺少样本目录", d)
+    raise SystemExit(0)
 info = g.analyze_round(d)
 print("apiUrl:", info["apiUrl"])
 print("wrappedXhr:", info.get("wrappedXhr"))
@@ -50,7 +55,7 @@ print("generated files compile OK")
 
 # 其它导出件不回归：只有 eps 变成 wrappedXhr=True
 base = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试")
-for sub in sorted(base.iterdir()):
+for sub in sorted(base.iterdir()) if base.is_dir() else ():
     if sub.is_dir() and (sub / "round.json").exists():
         try:
             i2 = g.analyze_round(sub)

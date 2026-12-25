@@ -1,4 +1,5 @@
 """第二阶段：仅使用临时文件、合成列表和本地自检替身。"""
+import contextlib
 from contextlib import closing, redirect_stdout
 import importlib.util
 import io
@@ -240,6 +241,105 @@ class LocalIntegrationTests(unittest.TestCase):
                 self.assertEqual(result['tried'], [])
                 wait.assert_not_called()
                 self.assertEqual((formal / 'result.json').read_bytes(), b'formal-data')
+
+    def test_offline_selftest_checks_saved_page_ledger_and_exports(self):
+        # 模拟新生成项目保存的分页进度；不依赖真实网站或桌面样本。
+        template = '''# -*- coding: utf-8 -*-
+import json
+from pathlib import Path
+START_PAGE = 1
+END_PAGE = 0
+MAX_PAGES = 200
+PAGING = {"page": ["page"]}
+SELFTEST_MODE = False
+DATA_FAILURE = None
+OUTPUT_FORMATS = %r
+DEDUPE_KEY = ""
+OUTPUT_DIR = Path(__file__).resolve().parent.parent / "响应数据"
+OUTPUT_FILE = OUTPUT_DIR / "result.json"
+OUTPUT_JSONL = OUTPUT_DIR / "result.jsonl"
+def main():
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_FILE.write_text(%r, encoding="utf-8")
+    return %d
+'''
+        base = {'startPage': 1, 'endPage': 2, 'totalCount': 2, 'completed': True,
+                'runStatus': 'source_end', 'stopReason': 'record_count', 'hasMore': False}
+        cases = [
+            ('valid two pages', [{'id': 1}, {'id': 2}], [1, 1], ['json'], True, 'records', '已逐页核对 2 页'),
+            ('duplicate second page', [{'id': 1}, {'id': 1}], [1, 1], ['json'], False, 'repeated_pages', '第 2 页'),
+            ('missing enabled export', [{'id': 1}, {'id': 2}], [1, 1], ['json', 'jsonl'], False, 'export_missing', 'result.jsonl'),
+            ('bad page ledger', [{'id': 1}, {'id': 2}], [2, 2], ['json'], False, 'invalid_progress', '进度'),
+            ('incomplete result', [{'id': 1}], [1], ['json'], False, 'unfinished', '未完成'),
+        ]
+        for label, rows, counts, formats, expected_ok, code, text in cases:
+            with self.subTest(label=label):
+                incomplete = label == 'incomplete result'
+                result = dict(base, rows=rows, pageCounts=counts, savedCount=len(rows),
+                              completed=not incomplete,
+                              runStatus='in_progress' if incomplete else 'source_end',
+                              stopReason='' if incomplete else 'record_count',
+                              hasMore=True if incomplete else False,
+                              endPage=1 if incomplete else 2)
+                (self.code / '翻页获取数据.py').write_text(
+                    template % (formats, json.dumps(result, ensure_ascii=True), 0), encoding='utf-8')
+                with patch.dict(sys.modules, {'iv8': ModuleType('iv8')}):
+                    st = self.g.selftest_with_variants(self.project)
+                self.assertEqual(st.get('ok'), expected_ok, st)
+                self.assertEqual(st.get('dataCode'), code, st)
+                self.assertIn(text, str(st.get('detail')), st)
+                self.assertEqual(st.get('tried') or [], [], st)
+        # 运行时发现重复页：退出码 7 + DATA_FAILURE 要原样转成确定性的自检失败。
+        script = self.code / '翻页获取数据.py'
+        script.write_text('START_PAGE = 1\nPAGING = {}\ndef main():\n    global DATA_FAILURE\n'
+                          '    DATA_FAILURE = {"dataCode": "repeated_pages", "detail": "第 2 页重复"}\n'
+                          '    return 7\n', encoding='utf-8')
+        st = self.g.selftest_with_variants(self.project)
+        self.assertFalse(st['ok'])
+        self.assertEqual(st['dataCode'], 'repeated_pages')
+        self.assertIn('第 2 页重复', st['detail'])
+
+    def test_site_page_limit_raises_safety_cap_and_respects_explicit_end(self):
+        info = dict(files=[], userAgent='', apiUrl='https://example.invalid/', apiMatch='/', apiPath='/',
+                    challengeUrl='', pageUrl='', oName='', pName='', enableName='', hasRuishu=False,
+                    bodyTemplate={'page': 1}, bodyFields=['page'],
+                    paging={'page': ['page'], 'size': None, 'search': None, 'mode': 'index', 'zeroBased': False})
+        self.g.generate(self.project, self.project, info=info)
+        self.assertTrue(self.g.set_project_pages(self.project, 1, 250))
+        cfg = json.loads((self.code / 'config.json').read_text('utf-8'))
+        self.assertEqual((cfg['endPage'], cfg['maxPages']), (250, 250), cfg)
+        script = (self.code / '翻页获取数据.py').read_text('utf-8')
+        self.assertIn('MAX_PAGES = 250', script)
+        with patch.dict(sys.modules, {'iv8': ModuleType('iv8')}), \
+                patch.object(sys, 'path', [str(self.code)] + sys.path):
+            sys.modules.pop('common', None)
+            spec = importlib.util.spec_from_file_location('local_cap_test', self.code / '翻页获取数据.py')
+            mod = importlib.util.module_from_spec(spec)
+            with redirect_stdout(io.StringIO()):
+                spec.loader.exec_module(mod)
+                mod.START_PAGE = 1; mod.END_PAGE = 4; mod.MAX_PAGES = 2; mod.RESUME = False
+                mod.PAGE_DELAY = 0; mod._ACTIVE_PAGE_DELAY = 0
+                mod.OUTPUT_FORMATS = ['json']
+                mod.prepare_round = lambda: contextlib.nullcontext(
+                    {'ctx': None, 'session': object(), 'href': 'https://example.invalid/', 'defaults': {},
+                     'data2': {'html': ''}})
+                mod._needs_captcha = lambda resp: False
+                calls = []
+
+                def fetch(session, ctx, body, referer=None, **kw):
+                    n = body['page']; calls.append(n)
+                    class Resp:
+                        status_code = 200
+                        headers = {'content-type': 'application/json'}
+                        text = json.dumps({'data': [{'id': n}], 'totalCount': 4, 'hasNext': n < 4})
+                        def json(self):
+                            return json.loads(self.text)
+                    return Resp()
+                mod.fetch_page_with_retry = fetch
+                self.assertEqual(mod.main(), 0)
+        self.assertEqual(calls, [1, 2, 3, 4], calls)
+        saved = json.loads((self.code.parent / '响应数据' / 'result.json').read_text('utf-8'))
+        self.assertEqual((saved['endPage'], saved['runStatus'], len(saved['rows'])), (4, 'source_end', 4), saved)
 
     def test_standalone_writer_after_incremental_failure(self):
         # 只生成本地文件和调用存储函数，所有输入均为固定的合成数据。

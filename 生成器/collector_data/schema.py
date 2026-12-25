@@ -38,6 +38,9 @@ class ParseResult:
     completed: bool | None = None
     diagnostics: tuple[Diagnostic, ...] = ()
     saved_count_check: str | None = None
+    page_counts: tuple[int, ...] | None = None
+    run_status: str | None = None
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)

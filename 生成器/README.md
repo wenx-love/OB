@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/screenshot.png" alt="生成采集器界面" width="780">
+<img src="screenshot.png" alt="生成采集器界面" width="780">
 
 # 生成采集器
 
@@ -26,7 +26,7 @@ python -m collector_data tests/fixtures/local/results.json
 python -m collector_data --directory "项目目录/响应数据"
 ```
 
-退出码：0 表示已完成检查，1 表示目录中至少一个派生文件不一致或无法核对，2 表示无法读取主输入。单个输入文件上限 8 MiB。
+退出码：0 表示核对完成且没有错误，1 表示主结果有一致性错误或目录中的派生文件不一致、无法核对，2 表示无法读取主输入。单个输入文件上限 8 MiB。
 
 ### 从已有结果单独重建文件
 
@@ -65,7 +65,7 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 
 ## 它做什么
 
-读 **OB-Recover** 浏览器扩展导出的「一轮挑战」（瑞数或加速乐；`round.json`、`round.secret.json` 里的 `observedSamples`，reproContract 4），生成一套可以直接翻页取数的 Python 项目。
+读 **OB-Recover** 浏览器扩展导出的「一轮挑战」（瑞数或加速乐；`round.json`、`round.secret.json` 里的 `observedSamples`，reproContract 4 / 5），生成一套可以直接翻页取数的 Python 项目。
 
 1. **分析导出件**：识别目标接口（`clickedRequest`）、请求 Content-Type、请求体模板（含嵌套 JSON 字符串字段；GET 接口取地址参数 `query`）、分页/搜索字段路径（`start` 偏移量 / `pageIndex` 0 起 / `currPage` / `pageSize` / `key_search` …）、嵌套 JSON 字段。
    - 请求体模板里没有分页字段时，从导出件 HTML 的 `<form>` 里找翻页表单（字段名按最后一段认，带点号的如 `pageModel.pageNum` 也认）：自动记下翻页接口、翻页字段和整套表单字段（`PAGING.action` / `PAGING.viaForm` / `PAGING.formFields`）。
@@ -78,13 +78,15 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
    运行代码/翻页获取数据.py   翻页取数：JSON 响应 → 响应数据/result.json；
                              非 JSON（HTML/文本）响应 → page-N.html / page-N.txt；二进制 → page-N.bin
    运行代码/config.json       结构化配置（起始/结束页、分页、请求体、签名、输出格式、去重、超时代理等，改配置不用改代码）
-   运行代码/一键运行.cmd      双击跑
+   运行代码/一键运行.cmd      双击跑（用生成时的那个 Python，找不到再试 py -3.13 / python；exe 版生成的直接调用 exe）
+   运行代码/登录凭据.json     导出件里带的 Authorization 等请求头值；分享项目前删掉它
+   运行代码/导出分析.json     插件带出的签名、解密函数（导出件里有且核对通过才生成）
    源码文件/                  从导出件复制过来的 412.html / 200.html / 脚本
    响应数据/                  result.json / result.jsonl / result.csv / result.db（及 page-N.html/.txt/.bin）
    ```
 
 3. **界面里直接跑**：不用另开命令行窗口；运行日志显示在「操作日志」。
-4. **预判 + 生成后自检**：扫描和点「生成采集代码」时，先按导出件离线预判并写入操作日志（是否瑞数 XHR 加密信封、请求模板字段、分页字段和每页条数、验证码接口、页面签名、是否有样例、登录态请求头是否缺失等）；生成完自动把第 1 页试跑一次（GUI 显示在操作日志；`--gen` 也打印结果）；表单翻页（`PAGING.viaForm`）的项目自动跑两页（第 1 页搜索提交 + 第 2 页翻页）并核对两页内容不同。失败时会把生成的 `BODY_KIND` 在 json / form / multipart 之间换着试，成功就保留改动；接口明确返回 400/401/404… 或页面没有保护脚本时直接判定失败，不再无意义重试。
+4. **预判 + 生成后自检**：扫描和点「生成采集代码」时，先按导出件离线预判并写入操作日志（是否瑞数 XHR 加密信封、请求模板字段、分页字段和每页条数、验证码接口、页面签名、是否有样例、登录态请求头是否缺失等）；自检从配置的起始页开始、最多核对两页，并比较每页实际保存记录，检查重复页、总数变化和启用格式的落盘结果；运行时可识别的静态 HTML 翻页也会检查实际翻页。只有没有结构化主结果的旧式 HTML/文本项目才使用原始页面兜底，报告会注明未核验条数。失败时会把生成的 `BODY_KIND` 在 json / form / multipart 之间换着试，成功就保留改动；接口明确返回 400/401/404… 或页面没有保护脚本时直接判定失败，不再无意义重试。
 5. **自测命令行**（可选）：`python 生成采集器.py --gen <导出目录> <输出目录>`、`python 生成采集器.py --run <生成的项目目录>`。
 
 **加速乐支持**：导出件里有 `X-Via-JSL` 响应头、`__jsluid_*` / `__jsl_clearance_*` Cookie、`521` 状态，或 `challengeKind: "jiasule"` 就按加速乐处理；同时有 `r='m'` / `$_ts` / `challengeJs` 就是「加速乐外层 + 瑞数内层」。加速乐 521 的 JS 挑战由生成的 `common.py` 现场用 iv8 过（最多 6 轮，含 `go(...)` 延时写 cookie），不需要导出挑战脚本；纯加速乐站点过完挑战后直接请求接口（`ctx=None`），双层站过完外层再走瑞数。
@@ -124,7 +126,7 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 1. 用 OB-Recover 扩展打开目标瑞数站。**导出前在面板里点开你要采集的那条接口请求**（它会被记进 `clickedRequest`）。
 2. 点「导出这一轮」，选一个目录保存。
 3. 启动本工具：`python 生成采集器.py`，或者双击 `启动生成器.cmd`。
-4. 选导出目录 → 扫描 → **生成采集代码** → **运行采集**（界面填起始页；**结束页留空时自动填最大页数**，按第 1 页接口 `totalCount` 和每页条数算出来；结束页也可以手动改小或改大，填的超过最大页数会在操作日志提醒，实际到最大页数/空页自动停）。生成和自检信息只显示在操作日志里（不弹窗）；自检通过后 **运行采集** 按钮才可点击，自检不通过时按钮保持禁用。
+4. 选导出目录 → 扫描 → **生成采集代码** → **运行采集**（界面填起始页；自检发现的最大页数可作为结束页建议；结束页也可以手动改小或改大，填写范围仅代表该范围已抓取，不代表全站已完整）。生成和自检信息只显示在操作日志里（不弹窗）；自检通过后 **运行采集** 按钮才可点击，自检不通过时按钮保持禁用。
 5. 运行中可点击 **停止采集**。等日志显示「采集已停止」后，可在同一窗口重新运行。停止只丢掉正在请求的当前页：JSON 每抓到一页就会更新一次 `result.json`，HTML/文本每页抓到就写入 `page-N` 文件，所以已完成页的数据都会保留。
 6. 结果在 `响应数据/`：
    - 可解析的 JSON 接口或可解析的 HTML 列表页：主进度 `result.json` 每页原子更新（中途停止保留已完成页）；派生输出按 `config.json` 的 `outputFormats` 生成：`result.jsonl`、`result.csv`（扁平化+清洗标签）、`result.db`（SQLite）
@@ -140,10 +142,10 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 | 分页识别 | `page` / `pageIndex` / `pageNum` / `currPage` / `currentPage` / `pageNumber` / `start` / `offset` / `index` / `size` / `pageSize` / `limit` …；0 起与偏移量区分；名字含 `page` 的数字字段兜底；游标翻页 |
 | 表单翻页 | 搜索表单 + 独立翻页接口：第 1 页按浏览器提交 `<form>` 跳转，结果页载入 iv8 上下文后第 2 页起用 XHR 翻页（自动从结果页表单猜搜索词） |
 | 瑞数 XHR 加密信封 | 请求体/响应体被加密成 `随机字段=0...` 时走 iv8 XHR 往返，请求用加密正文，响应注回 XHR 解密回明文 |
-| 签名引擎 | 接口要 `sign` / `timestamp` 时：`config.json` 的 `sign.algo` 可选内置模板（`md5_time_path` / `sha1_md5_time_path` / `md5_params_secret` / `hmac_sha256_params`），`sign.js` 可贴自定义 JS 函数（在 iv8 页面上下文执行），留空则沿用页面 `getSign` + `jsonMD5ToStr` |
+| 签名引擎 | 接口要 `sign` / `timestamp` 时：`config.json` 的 `sign.algo` 可选内置模板（`md5_time_path` / `sha1_md5_time_path` / `md5_params_secret` / `hmac_sha256_params`），`sign.js` 可贴自定义 JS 函数（在 iv8 页面上下文执行），留空则沿用页面 `getSign` + `jsonMD5ToStr`。导出件里没有这两个函数时算不出签名，只能重放导出时的旧值，预判会提醒 |
 | 图形验证码 | 自动识别 `getVerify` / `checkVerify` 流程：取图 → ddddocr 三模型 + RapidOCR + 多种预处理加权投票 → iv8 POST 校验 → 重写 Cookie → 重发 |
-| HTML 列表页 | 导出/运行时自动推断通用列表结构（`HTML_SPEC`，支持标题非 `<a>`、纯文本标题、无 class 表格/列表行，跳过表头和导航）；无 charset 自动按 meta/UTF-8/GBK 解码；每页照存 `page-N.html` 同时解析写入 `result.json`（按 url+title 或标题+日期/摘要去重）；总数识别排除页码/总页数字段，页面可见「共 N 条」优先于弱语义隐藏 input；静态 HTML 分页按页面上的「首页 / 下一页」链接翻页（从首页开始，避免只抓到中间页；分页标记写在父级 span 上也认；链接地址可来自 `href`、`tagname` 或 `onclick` 参数；总页数可从 1..N 页码、`totalpage` 属性或「当前页 / 总页数」识别并显示最大页数、供自检回填结束页） |
-| 登录态请求头 | 读 `round.secret.json` 的 `clickedRequestHeaders` 写入 `EXTRA_HEADERS` / `EXTRA_COOKIES`；旧导出可手填 |
+| HTML 列表页 | 导出/运行时自动推断通用列表结构（`HTML_SPEC`，支持标题非 `<a>`、纯文本标题、无 class 表格/列表行，跳过表头和导航）；无 charset 自动按 meta/UTF-8/GBK 解码；每页照存 `page-N.html` 同时解析写入 `result.json`（按 url+title 或标题+日期/摘要去重）；总数识别排除页码/总页数字段，页面可见「共 N 条」优先于弱语义隐藏 input；静态 HTML 分页按页面上的「首页 / 下一页」链接翻页（从首页开始，避免只抓到中间页；认不出首页时用分页条里的页码 1 或「上一页」往回找第 1 页，起始页按站点页码算，实在找不到第 1 页时结果标为未完成；分页标记写在父级 span 上也认；链接地址可来自 `href`、`tagname` 或 `onclick` 参数；总页数可从 1..N 页码、`totalpage` 属性或「当前页 / 总页数」识别并显示最大页数、供自检回填结束页） |
+| 登录态请求头 | 读 `round.secret.json` 的 `clickedRequestHeaders`，写入 `运行代码/登录凭据.json`（不写进代码）；旧导出可手填 |
 | 输出格式 | `result.json` 始终写（断点续采依据）；`outputFormats` 控制 `jsonl` / `csv`（扁平化字段 + 清洗 HTML 标签）/ `sqlite`（`result.db` records 表，含 title/url/date/data 列），关闭的格式会清理旧派生文件；支持 `dedupeKey` 跨页去重；派生写入失败会报告并返回非零退出码 |
 | 断点续采 / 运维 | `configHash` 指纹覆盖实际生效请求体/分页/默认值/去重/搜索词（旧结果缺指纹或起始页不同不续采）；游标任务保存 `nextCursor`；每页/汇总输出耗时与预计剩余；`config.json` 可配 `pageDelay`、`requestTimeout`、`proxy`（留空直连、忽略环境代理）等；配置非法时整份拒绝使用默认值 |
 | WAF 频率风控 | 403/429 等待重试（8/16/30s）并自适应上调翻页间隔（0.5 → 5s）；网络抖动 / SSL 错误自动重试 |
@@ -163,25 +165,26 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 - **瑞数加密 GET query / 图片型 JSON（学信网保送生名单）**：抓包里 GET 只剩瑞数动态参数时，从页面脚本（`api.syncAjax(... params:{...})` / `$.ajax({data:{...}})`）反推原始参数，值取 Vue `data()` 的 return 对象、JS 变量或隐藏 input（如 `prizeId` / `ssdm` / `start`）；模板缺 `pageSize` 时从响应 `size` / `startOfNextPage` 推断每页条数。响应没有对象行、只有 `imageUrl` + 字符串 ID 数组时生成 `IMAGE_SPEC`：每页图片下载到 `响应数据/images/page-N.<扩展名>`，`result.json` 每条 ID 一行（`id` / `page` / `imageUrl` / `imageFile`）；`totalPage` 优先于 `pageCount`，支持 `nextPageAvailable` 停页。
 - **图形验证码（可选自动识别）**：导出页面的脚本里能认出验证码接口（如 `verify/getVerify` + `verify/checkVerify` + `verifyInput`）时，生成的 `翻页获取数据.py` 会写 `CAPTCHA = {...}`；接口返回验证码/请刷新重试类错误（10001/40001 等）时自动取图 → 多算法识别投票 → POST 校验 → 重写页面脚本会写的 Cookie → 重发请求。识别算法：ddddocr 默认/old/beta 三个模型，灰度放大 / 最大对比通道 / Otsu 二值三种图像预处理，再加 RapidOCR 第二引擎；各结果按置信度加权投票（日志会打印 `验证码候选：...`），失败换新图重试（默认 4 次，可在 `CAPTCHA["tries"]` 里改）；认不出接口时 `CAPTCHA = {}` 不影响原流程。
 - **服务端渲染的 HTML 列表页（没有 JSON 接口）**：如果数据请求就是页面文档本身（`GET 页面地址`，响应 `text/html`，没有业务 XHR），没有 `clickedRequest` 时生成器会从 `observedRequests` 里按「同站 + Document + 路径与页面一致 + 带分页参数（`pageNum`/`pageNo`/`page`/`start` 等）」自动认出接口，分页参数从页面地址的 query 取；随后从导出的第 1 页 HTML 自动推断通用列表结构（重复的记录容器 + 标题链接/日期/摘要/来源/栏目标签，不含站点专用规则），生成 `HTML_SPEC`。采集时每页仍保存 `page-N.html`，同时按 `HTML_SPEC` 解析每条记录（`title`、`url`、`date`、`source`、`category`、`summary`）写入 `result.json`（按 url+title 跨页去重），并从页面隐藏 input 或「相关结果 N 个 / 共 N 条」等文字里取总条数算最大页数。静态 HTML 分页（翻页链接在 HTML 里，如 `gcl.htm` / `4.htm` / `3.htm` 或 `class="Next"` / `rel="next"`）会按页面上的「首页」从第一页开始，再沿「下一页」链接逐页直接 GET，直到没有下一页链接；不会反复请求同一地址。断点续采时 `result.json` 会保存 `nextPageUrl`/`pageUrl`，直接从上一页的下一页链接继续（旧结果缺字段时也会从保存的 `page-N.html` 里找下一页链接），不会又从第 1 页重抓导致连续重复而停止。认不出列表结构或站点返回的不是列表页时，维持原行为：只存 `page-N.html` / `page-N.txt`，不写 `result.json`。
-- **接口要登录态/鉴权头**：插件改完后会在 `round.secret.json` 里写 `clickedRequestHeaders`（点开请求的实际请求头值，如 `Authorization`、`EncryptAesKey`、`language` 和 Cookie）；生成器会读出来写进 `common.py` 的 `EXTRA_HEADERS` / `EXTRA_COOKIES`，采集时带上（Cookie 并进 session）。旧导出没有这个字段时，预判会提示「接口请求头里有登录/鉴权字段但导出件没有值」，可在生成的 `common.py` 里手填 `EXTRA_HEADERS`（如 `"Authorization": "Bearer ..."`）补登录态；token 过期需重新导出或更新。
+- **导出件带的分析结果（版本 5）**：同一接口有两条样例时，用两次请求里唯一在变的那个数字确认页码字段和起始值，两次都不一样的请求头在预判里点名。导出件带 `analysis`（插件面板里核对过的签名、解密函数）时，生成器先用它自带的对照在 iv8 里跑一遍，全部一致才写进 `运行代码/导出分析.json`：签名每页现算、不再重放旧值；响应先解密再解析。`config.json` 里手配了 `sign` 时以手配的为准。插件侧要点过签名字段（解密要点开过响应）才会带出，格式约定见 `docs/插件对接需求.md`。
+- **接口要登录态/鉴权头**：插件会在 `round.secret.json` 里写 `clickedRequestHeaders`（点开请求的实际请求头值，如 `Authorization`、`EncryptAesKey`、`language`；不含 Cookie）；生成器读出来写进项目的 `运行代码/登录凭据.json`，采集时带上，`common.py`、脚本和 `config.json` 里不落值。手填的头放 `config.json` 的 `extraHeaders` / `extraCookies`，同名时盖过凭据文件，重新生成后保留。旧版生成器写在 `config.json` 里的值，重新生成时会挪进凭据文件。旧导出没有这个字段时，预判会提示「接口请求头里有登录/鉴权字段但导出件没有值」，可手填凭据文件；token 过期需重新导出或更新。分享项目前删掉 `登录凭据.json`，也别带上导出件的 `round.secret.json`。
 - **结束页 / 最大页数**：界面结束页默认留空，生成时由第 1 页返回的 `totalCount / 每页条数` 自动算出最大页数并填入（如 5），用户可手动改小/改大；填的超过最大页数会提醒，采集时到最大页数或空页自动停止。生成的 `翻页获取数据.py` 里 `END_PAGE = 0` 表示自动抓完所有页（另有 `MAX_PAGES = 200` 安全上限），`result.json` 的 `endPage` 写实际最后一页。
 - **翻页频率 / WAF 拦截**：翻页太快会被部分 WAF 按频率风控返回 403 HTML（不是接口业务错误）。生成的采集器默认每页间隔 `PAGE_DELAY = 0.5` 秒（另有 0~0.5s 随机抖动）；遇到 WAF 403/429 时按 `WAF_RETRY_WAITS = (8, 16, 30)` 等待重试，并自动把翻页间隔按 `PAGE_DELAY_STEPS = (0.5, 1.0, 2.0, 4.0, 5.0)` 逐级上调（上限 `PAGE_DELAY_MAX = 5.0` 秒）测试，重试成功后后续页面沿用新的间隔；可在 `翻页获取数据.py` 顶部调整。
 
 ## 已知限制
 
-- **需要 `observedSamples`**（`reproContract` 4 的导出）。老导出（reproContract 3 及以前）没有请求体/响应样例，无法自动推模板。
+- **需要 `observedSamples`**（`reproContract` 4 及以上的导出）。老导出（reproContract 3 及以前）没有请求体/响应样例，无法自动推模板。
 - **GET 接口**要样例里有 `query`（地址参数的原文）；query 被瑞数加密成动态参数时，会从页面脚本的参数对象（如 Vue `data()` + `syncAjax params`）尝试还原，还原不了的只拿得到参数名，用新版扩展重新导出一次或手改 `BODY_TEMPLATE`。
 - 要采集的接口由导出时的 `clickedRequest` 决定；没点开接口时只能从 `observedRequests` 猜。
 - 瑞数参数依赖页面脚本改写 XHR；iv8 **会跳过 `type=module` 脚本**，只靠 module 签名或页面逻辑的站可能跑不通。
 - 分页字段靠样例里的名字推断；认不出时优先改生成项目的 `运行代码/config.json`（`paging`、`bodyTemplate`、`startPage`、`endPage`、`outputFormats`、`sign` 等；脚本里的同名常量仍兼容），也可直接改 `翻页获取数据.py` / `common.py`。
 - **iv8 对某些页面脚本会原生崩溃**（已遇到：jQuery 触发 `NodeList::CreateFromNativeCollection - collection is null`，进程以 `0xC0000005` 退出，Python 捕获不到）。加载第 2 段脚本时会跳过常见大 UI 库（jquery / vue / element-ui / polyfill / react / angular / lodash / moment / echarts …）；除了 URL 名字，还会按脚本内容签名识别（例如站点把 jQuery 2.2.3 改名成 `j.min.js`，内容里有 `jQuery requires a window` 也会跳过）；别的脚本仍可能触发。
-- **条数核对**：`result.json` 的 `completed` 表示任务进度。`countCheck` 单独记录保存行数和声明总数的比较：`pending`（尚未结束）、`unknown`（没有可用总数）、`equal`（相等）、`different`（不相等）。只选部分页时条数可能不同；数量相等也不表示逐条无遗漏。
+- **条数与分页核对**：`completed` 表示任务进度；`runStatus` 区分 `in_progress`（进行中）、`incomplete`（未完成）、`range_complete`（指定范围完成）和 `source_end`（从首页到末页）。`countCheck` 单独比较保存行数与声明总数：`pending`、`unknown`、`equal`、`different`。`pageCounts` 记录每页实际写入的行数；未开启去重时可包含重复行。`pageWarnings` 区分部分重叠、整页无新增、总数变化及被过滤记录。部分重叠只提醒；自检发现整页重复会报错，正式任务有后续页依据时仍可继续保留后面的新记录。条数相等不保证逐条完整。
 - **HTTPS**：始终严格校验服务端证书和主机名。部分旧服务器未实现 RFC 5746 安全重协商，OpenSSL 3 初始握手会报 `UNSAFE_LEGACY_RENEGOTIATION_DISABLED`；生成的 `common.py` 会挂一个兼容适配器，仅打开 `OP_LEGACY_SERVER_CONNECT` 允许这类初始连接（与浏览器/curl 行为一致，不关闭证书校验）。证书验证失败仍会立即停止自检，不自动重试或降低安全级别。
 - **业务签名**：若接口要页面自己算的 `sign`/`timestamp` 头，默认自动调用页面里的 `getSign` + `jsonMD5ToStr`；其他常见算法可在 `config.json` 的 `sign` 段配置 `algo` / `secret` / `header` / `timeHeader` / `pathHeader`，或用 `js` 填一段在页面上下文执行的 JS 函数（参数 `url, path, params, time, secret`，返回 headers 对象）。更复杂的签名（AES/RSA/瑞数外层参数）仍需按导出 JS 调整。
 - **加速乐**：纯加速乐项目过完挑战直接请求接口（`ctx=None`），页面 JS 签名（`SIGN_MODE`）和瑞数 XHR 加密不适用；导出件要带接口样例才能自动认模板和分页。
 - **分页/总数增强（2026-12-20）**：JSON 响应除了 totalCount 还支持 `totalPages/pageCount` 和 `hasNext/hasMore/isLast` 判断停止；同一轮里后一页的总数和第 1 页不一致会打提醒并仍按第 1 页计算（防认错字段）；请求模板里有 `nextCursor/scrollId/pageToken/searchAfter/cursor` 等字符串字段且没有页码字段时按游标翻页（把响应里的下一页游标填回该字段，没游标或 hasNext=false 停）。生成的 `翻页获取数据.py` 顶部可手填 `TOTAL_PATH`、`TOTAL_PAGES_PATH`、`PAGE_FIELD`、`PAGE_ZERO_BASED` 覆盖自动识别。
-- **断点续采 / 数据完整性**：`RESUME = True`（默认）时，只有 `result.json` 带匹配的 `configHash`、`startPage` 一致、数据类型一致、且（游标模式下）保存了有效 `nextCursor` 才续采；旧结果缺指纹或配置/页码不一致会提示并从头抓。每次提交先原子写 `result.json`：首轮/续采/出现新列时全量重建 JSONL/CSV/SQLite，之后每页只增量追加本页新行，追加失败会自动在下一页强制全量重建并报告；派生写入失败保留旧文件并报错。非法页码范围、空首页、没成功保存任何页时不会覆盖原有结果；`MAX_PAGES` 缺失/为 0 按 200 安全上限；非结构化响应自动模式无翻页依据时只抓 1 页，重复 JSON 连续两页相同会自行停止。
-- **自检隔离与子进程**：界面点「生成采集代码」后，自检通过 `--selftest` 在独立子进程里跑，并使用独立临时输出目录，不写/不删正式 `响应数据/`；生成/自检的日志按位置增量 UTF-8 解码实时显示。取消时保持「取消中…」和按钮禁用，后台线程/子进程真正退出后才解锁；超时或关窗会终止活动子进程。
+- **断点续采 / 数据完整性**：`RESUME = True`（默认）时，只有 `result.json` 带匹配的 `configHash`、`startPage` 一致、数据类型一致、且（游标模式下）保存了有效 `nextCursor` 才续采；旧结果缺指纹或配置/页码不一致会提示并从头抓。每次提交先原子写主结果，并保存页码、每页新增行数、已观察总页数和数据质量提示；可验证截短断点时保留原件备份后再续采，结构损坏或缺游标时保留原文件。首轮/续采/出现新列时全量重建 JSONL/CSV/SQLite，之后增量追加新行，失败格式保留旧文件并报告。非法范围、无效空首页和无可恢复断点不覆盖旧结果；`MAX_PAGES` 缺失或为 0 按 200 页安全上限，非结构化响应自动模式无翻页依据时只抓 1 页。
+- **自检隔离与子进程**：界面点「生成采集代码」后，自检通过 `--selftest` 在独立子进程和临时输出目录中运行，不写/不删正式 `响应数据/`；结构化结果同时核对逐页新增数据和已启用格式。无主结果的原始页兜底会明确标记“未核验记录条数”。生成/自检的日志按位置增量 UTF-8 解码实时显示。取消时保持「取消中…」和按钮禁用，后台线程/子进程真正退出后才解锁；超时或关窗会终止活动子进程。
 - **配置与界面同步**：`config.json` 先完整校验再一次性应用（任一字段非法整份回退默认并打印原因）；重新生成会保留已有运行参数（startPage/endPage/resume/dedupeKey/输出格式/签名/延迟等），结构模板和分页按新导出更新；界面改完起始/结束页点运行前会同步到 `config.json` 和脚本，写入失败会提示并禁用/阻止运行。
 - 挑战轮约 **6 分钟**过期；生成的采集器每次运行都会现场重新拿一轮（瑞数 412/202 或加速乐 521 → cookie → 200）。
 - 没有内置任何站点特例（`KNOWN_SITES` 为空）。
@@ -190,14 +193,14 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 
 ```
 生成采集器.py            主程序（界面 + 分析 + 生成 + 自检子进程入口）
-templates.py             代码模板（COMMON_T / COLLECT_T / RUN_CMD_T）
+templates.py             代码模板（COMMON_T / COLLECT_T / RUN_CMD_T / RUN_CMD_EXE_T）
 html_list.py             通用 HTML 列表解析库（HTML_LIB，生成器和生成的采集脚本共用）
 tests/                   回归测试（真实导出样本快照 + 各功能测试；见 tests/README.md）
 collector_ui/            界面包（theme.py 浅色/深色主题、图标、任务子进程管理）
 main.py                  读导出件用（round_file / load_round，兼容新旧文件名）
 启动生成器.cmd            双击启动
 生成采集器-windows-x64.zip  Windows 可执行版（Git LFS）
-docs/                    README 配图
+screenshot.png           README 配图
 ```
 
 ## 许可

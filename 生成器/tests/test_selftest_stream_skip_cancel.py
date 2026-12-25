@@ -32,6 +32,9 @@ def make_variant_project(root: Path, via_form: bool) -> Path:
         f"START_PAGE = 1\nEND_PAGE = 0\nBODY_KIND = \"json\"\nPAGING = {paging}\n", encoding="utf-8")
     (code / "common.py").write_text(
         "HTTP_METHOD = \"POST\"\nBODY_KIND = \"json\"\n", encoding="utf-8")
+    # 生成的项目都带 config.json：自检换请求体格式改的就是它
+    (code / "config.json").write_text(json.dumps(
+        {"bodyKind": "json", "paging": {"viaForm": True, "action": "/page"} if via_form else {}}), encoding="utf-8")
     return proj
 
 

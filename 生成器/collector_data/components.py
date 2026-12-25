@@ -2,12 +2,14 @@
 import ast
 from functools import lru_cache
 from importlib.resources import files
+import re
 
 
 _GROUPS = {
     'html': ('html_engine', ('dom', 'records', 'page_info', 'infer')),
-    'writers': ('writers', ('atomic', 'json_file', 'jsonl_file', 'csv_file', 'sqlite_file', 'outputs', 'store')),
+    'writers': ('writers', ('atomic', 'json_file', 'jsonl_file', 'csv_file', 'sqlite_file', 'outputs', 'progress', 'store')),
     'settings': ('', ('settings',)),
+    'export_analysis': ('', ('export_analysis',)),
 }
 
 
@@ -33,7 +35,7 @@ def _section(source, name, available):
     return ''.join(lines).strip(), exports
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _bundle(group):
     folder, names = _GROUPS[group]
     base = files('collector_data')
@@ -62,3 +64,40 @@ def settings_source():
 
 def writer_source():
     return _bundle('writers')
+
+
+def export_analysis_source():
+    return _bundle('export_analysis')
+
+
+_TOKEN = re.compile(r'__([A-Z][A-Z0-9_]*)__')
+
+
+@lru_cache(maxsize=4)
+def _runtime_source(name):
+    try:
+        return files('collector_data').joinpath('runtime', name + '.py').read_text(encoding='utf-8-sig')
+    except OSError:
+        raise RuntimeError(f'缺少运行代码 collector_data/runtime/{name}.py，请检查安装文件。') from None
+
+
+_BODY_MARK = '# ---- 以下内联进生成的脚本 ----\n'
+
+
+def runtime_part(name):
+    """运行代码里单独成模块的部分：标记行之后的代码，生成时内联进脚本。"""
+    return _runtime_source(name).split(_BODY_MARK, 1)[1].rstrip('\n')
+
+
+class RuntimeTemplate:
+    """collector_data/runtime 里的运行代码；__名字__ 是生成时填值的位置。"""
+
+    def __init__(self, name):
+        self.name = name
+
+    @property
+    def template(self):
+        return _runtime_source(self.name)
+
+    def safe_substitute(self, **values):
+        return _TOKEN.sub(lambda m: str(values[m[1]]) if m[1] in values else m[0], self.template)

@@ -6,10 +6,12 @@ import io
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
-SAMPLE = Path(r"D:\我的资料库\Desktop\瑞数测试\www.fangdi.com.cn-20261222-203500-2")
+SAMPLE = sample("www.fangdi.com.cn")
 sys.path.insert(0, str(REPO))
 spec = importlib.util.spec_from_file_location("gen_fangdi", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec)

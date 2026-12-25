@@ -8,16 +8,20 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
-SAMPLE = Path(r"D:\我的资料库\Desktop\瑞数测试\gaokao.chsi.com.cn-20261222-201940")
+SAMPLE = sample("gaokao.chsi.com.cn")
 sys.path.insert(0, str(REPO))
 _spec = importlib.util.spec_from_file_location("gen_chsi", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g)
 
-assert (SAMPLE / "round.json").is_file(), f"缺少导出样本：{SAMPLE}"
+if not (SAMPLE / "round.json").is_file():
+    print("SKIP: 缺少样本目录", SAMPLE)
+    raise SystemExit(0)
 info = g.analyze_round(SAMPLE)
 print("bodyTemplate:", json.dumps(info.get("bodyTemplate"), ensure_ascii=False))
 print("paging:", json.dumps(info.get("paging"), ensure_ascii=False))

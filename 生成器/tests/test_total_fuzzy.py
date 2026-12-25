@@ -5,9 +5,14 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 # load pick_total_found from generated ouyeel project after regeneration? read template via generate fresh
 REPO = Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 spec = importlib.util.spec_from_file_location("gen", str(REPO / "生成采集器.py"))
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-rd = Path(r"D:\我的资料库\Desktop\瑞数测试\www.ouyeel.com-20261219-113536")
+rd = sample("www.ouyeel.com")
+if not (rd / "round.json").is_file():
+    print("SKIP: 缺少样本目录", rd)
+    raise SystemExit(0)
 _tmpdir = tempfile.TemporaryDirectory(prefix="total-fuzzy-")
 out = Path(_tmpdir.name) / "proj"
 info = g.analyze_round(rd); g.generate(rd, out, info=info)
@@ -28,9 +33,12 @@ for obj, rl, exp in cases:
     assert got == exp
 # generated ouyeel's actual sample
 sec = json.loads((rd / "round.secret.json").read_text(encoding="utf-8"))
-s = next(x for x in sec["observedSamples"] if x["path"] == "/search-ng/queryResource/queryShop")
+clicked = json.loads((rd / "round.json").read_text(encoding="utf-8"))["clickedRequest"]["path"]
+s = next(x for x in sec["observedSamples"] if x["path"] == clicked)
 payload = json.loads(s["response"])
+# 期望值按点开的接口取：queryShop 是店铺数，queryCommodityResult 的总数在 count
+expected_total = 56 if clicked.endswith("/queryShop") else int(payload["count"])
 rows = m.pick_rows(payload)
 print("ouyeel actual rows:", len(rows), "total:", m.pick_total_found(payload, rows_len=len(rows)))
-assert m.pick_total_found(payload, rows_len=len(rows)) == 56
+assert m.pick_total_found(payload, rows_len=len(rows)) == expected_total
 print("PICK TOTAL FUZZY TESTS PASSED")

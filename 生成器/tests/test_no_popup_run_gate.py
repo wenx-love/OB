@@ -11,8 +11,13 @@ import tkinter.messagebox as mb
 repo = pathlib.Path(r"D:\我的资料库\Desktop\collector-repo")
 sys.path.insert(0, str(repo))
 import 生成采集器 as gen
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
-export_dir = pathlib.Path(r"D:\我的资料库\Desktop\瑞数测试\www.creditchina.gov.cn-20261219-185153")
+export_dir = sample("www.creditchina.gov.cn")
+if not (export_dir / "round.json").is_file():
+    print("SKIP: 缺少样本目录", export_dir)
+    raise SystemExit(0)
 _tmp = tempfile.TemporaryDirectory(prefix="ui-gate-")
 atexit.register(_tmp.cleanup)
 base_out = pathlib.Path(_tmp.name)

@@ -14,8 +14,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import 生成采集器 as g  # noqa: E402
+sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
+from samples import sample
 
-SAMPLE = Path(r"D:\我的资料库\Desktop\瑞数测试\www.lanzhou.gov.cn-20261223-200458")
+SAMPLE = sample("www.lanzhou.gov.cn")
 
 
 def main():

@@ -3,15 +3,19 @@
 
 用法：python tests/make_samples_snapshot.py
 换了新导出样本或有意改动识别规则后重新生成快照并核对差异。
+每个域名取最新一份导出。快照进 git，所以请求头、Cookie、地址查询参数只记名字不记值。
 """
 import importlib.util
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-SAMPLES = Path(r"D:\我的资料库\Desktop\瑞数测试")
+sys.path.insert(0, str(HERE))
+from samples import latest_samples  # noqa: E402
+
 EXPECTED = HERE / "samples_expected.json"
 
 
@@ -21,6 +25,15 @@ def load_gen():
     g = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(g)
     return g
+
+
+def _url_names_only(url):
+    """地址里的查询参数只留名字：值里可能带令牌。"""
+    if not url:
+        return url
+    parts = urlsplit(url)
+    names = [item.split("=", 1)[0] for item in parts.query.split("&") if item]
+    return urlunsplit(parts._replace(query="&".join(names)))
 
 
 def snapshot(g, rd: Path) -> dict:
@@ -33,7 +46,7 @@ def snapshot(g, rd: Path) -> dict:
                                             "viaForm", "pageAction", "searchHint", "cursor") if k in pg}
     return {
         "apiPath": info.get("apiPath"),
-        "apiUrl": info.get("apiUrl"),
+        "apiUrl": _url_names_only(info.get("apiUrl")),
         "apiMatch": info.get("apiMatch"),
         "httpMethod": info.get("httpMethod"),
         "apiFrom": info.get("apiFrom"),
@@ -52,19 +65,15 @@ def snapshot(g, rd: Path) -> dict:
         "htmlSpec": info.get("htmlSpec"),
         "htmlTotal": info.get("htmlTotal"),
         "missingAuthHeaders": info.get("missingAuthHeaders"),
-        "extraHeaders": info.get("extraHeaders"),
-        "extraCookies": info.get("extraCookies"),
+        "extraHeaderNames": sorted(info.get("extraHeaders") or {}),
+        "extraCookieNames": sorted(info.get("extraCookies") or {}),
         "preflight": g.preflight_lines(info),
     }
 
 
 def main() -> None:
     g = load_gen()
-    out = {}
-    if SAMPLES.is_dir():
-        for sub in sorted(SAMPLES.iterdir()):
-            if sub.is_dir() and (sub / "round.json").is_file():
-                out[sub.name] = snapshot(g, sub)
+    out = {host: snapshot(g, path) for host, path in sorted(latest_samples().items())}
     EXPECTED.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"wrote {EXPECTED} ({len(out)} samples)")
 

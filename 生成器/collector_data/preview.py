@@ -7,6 +7,7 @@ from .parsers import PARSERS
 from .schema import DataError, Diagnostic, ParseResult, Preview
 from .storage import read_bytes
 from .validation import check, compare_export
+from .writers import EXPORT_NAMES
 
 
 MAX_ROWS = 5
@@ -51,6 +52,25 @@ def preview_file(path: str | Path) -> Preview:
         raise DataError('format_limit', '数据嵌套过深，无法完成核对。') from None
 
 
+def compare_exports(folder: Path, source: ParseResult, required=()):
+    """仅核对固定文件名。自检知道启用的格式，单独预览时允许文件缺省。"""
+    enabled = {str(fmt).lower() for fmt in required}
+    reports = []
+    for fmt, name in EXPORT_NAMES.items():
+        try:
+            other = _parse_file(folder / name)
+            reports.append(compare_export(source, other, name))
+            del other
+        except DataError as exc:
+            if exc.code == 'missing_file' and fmt in enabled:
+                reports.append(Diagnostic('export_missing', f'已启用的 {name} 没有生成。', 'error'))
+            elif exc.code != 'missing_file':
+                reports.append(Diagnostic('export_read', f'{name} 无法核对：{exc}'))
+        except RecursionError:
+            reports.append(Diagnostic('export_read', f'{name} 嵌套过深，无法核对。'))
+    return reports
+
+
 def preview_directory(folder: str | Path) -> Preview:
     """用户主动选定的结果目录：只比较四个固定名称，找不到可选格式时不报错。"""
     folder = Path(folder)
@@ -60,17 +80,7 @@ def preview_directory(folder: str | Path) -> Preview:
         source = PARSERS.parse_bytes(raw, '.json')
     except DataError as exc:
         raise DataError(exc.code, f'请检查所选目录下的 result.json：{exc}') from None
-    reports = []
-    for name in ('result.jsonl', 'result.csv', 'result.db'):
-        try:
-            other = _parse_file(folder / name)
-            reports.append(compare_export(source, other, name))
-            del other
-        except DataError as exc:
-            if exc.code != 'missing_file':
-                reports.append(Diagnostic('export_read', f'{name} 无法核对：{exc}'))
-        except RecursionError:
-            reports.append(Diagnostic('export_read', f'{name} 嵌套过深，无法核对。'))
+    reports = compare_exports(folder, source)
     if not reports:
         reports.append(Diagnostic('no_exports', '只找到主结果，没有可比较的派生文件。', 'info'))
     # 保存进度使用原子替换，单次读取的文件句柄不一定能感知路径被替换。
