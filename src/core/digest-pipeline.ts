@@ -11,24 +11,27 @@
  * 2026-12-25：HMAC 也写，密钥是脚本里的字面量的才写（digestStdOf）。密钥是请求里的字段、由字段拼出来的，换一个请求就不一样，不能写成常量
  */
 import type { IrNode } from './algorithm-ir.js';
-import { DIGESTS, type DigestName } from './algo-kit.js';
+import { DIGESTS, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { Atom, DigestMatch } from './field-verdict.js';
 import type { DigestCall } from './digest-inputs.js';
 
-/** hmac：HMAC 的密钥（脚本里的字面量）；slice：只取十六进制里的一段 */
-export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; hmac?: string; slice?: { from: number; to: number } }
+/** hmac：HMAC 的密钥（脚本里的字面量）；slice：只取十六进制里的一段；swap、shifts：改过的常量、MD5 的左移位数 */
+export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; swap?: ConstSwap[]; shifts?: number[]; hmac?: string; slice?: { from: number; to: number } }
 export type MatchPart = Atom | { sep: string };
 
-/** 重算对上的，能不能写成管线的摘要那一步：能的给出算法、输出写法、HMAC 的密钥；不能的（套两层、改过常量、密钥不是字面量）null */
+/** 重算对上的，能不能写成管线的摘要那一步：能的给出算法、输出写法、HMAC 的密钥；不能的（套两层、改过常量的 HMAC、密钥不是字面量）null */
 export function digestStdOf(m: DigestMatch): DigestStd | null {
   const out = m.output === '十六进制（小写）' ? 'hex' as const : m.output === '十六进制（大写）' ? 'HEX' as const : m.output === 'Base64' ? 'base64' as const : null;
-  if (!out || m.inner || (m.slice && out === 'base64') || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  const { changes, swaps, shifts } = m.kind, alg = changes ? m.kind.alg : m.kind.name;
+  if (!out || m.inner || (m.slice && out === 'base64') || !alg || !Object.prototype.hasOwnProperty.call(DIGESTS, alg)) return null;
+  // 2026-12-25：改过常量的也写（以前只有搜索出来的才写）；改过的 HMAC 管线里没有
+  if (changes && (m.hmacKey || (!swaps?.length && !shifts))) return null;
   if (m.hmacKey && (m.hmacKey.kind !== 'salt' || !m.hmacKey.text)) return null;
-  return { alg: m.kind.name as DigestName, out, ...(m.hmacKey ? { hmac: m.hmacKey.text } : {}), ...(m.slice ? { slice: { ...m.slice } } : {}) };
+  return { alg: alg as DigestName, out, ...(changes && swaps?.length ? { swap: swaps } : {}), ...(changes && shifts ? { shifts } : {}), ...(m.hmacKey ? { hmac: m.hmacKey.text } : {}), ...(m.slice ? { slice: { ...m.slice } } : {}) };
 }
 /** 摘要那一步；截取的后面再加一步 */
 function digestNode(std: DigestStd, nodes: IrNode[], ev: string, unsure: string[] = []): IrNode {
-  const d: IrNode = { op: 'digest', alg: std.alg, out: std.out, ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of: ofParts(nodes), ev, ...(unsure.length ? { unsure } : {}) };
+  const d: IrNode = { op: 'digest', alg: std.alg, out: std.out, ...(std.swap ? { swap: std.swap } : {}), ...(std.shifts ? { shifts: std.shifts } : {}), ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of: ofParts(nodes), ev, ...(unsure.length ? { unsure } : {}) };
   return std.slice ? { op: 'slice', from: std.slice.from, to: std.slice.to, of: d, ev: '值是这个摘要的十六进制里的一段' } : d;
 }
 
@@ -79,8 +82,8 @@ export function pipelineFromMatch(parts: MatchPart[], std: DigestStd): IrNode | 
  */
 export function pipelineFormula(whole: IrNode): string | null {
   const root = whole.op === 'slice' ? whole.of : whole;
-  // 2026-12-14（match/1）：按 UTF-16 转字节的、常量改过的写不成 MD5(…) 这种公式（会被当成标准的），不写，照步骤列
-  if (root.op !== 'digest' || root.enc || root.swap?.length) return null;
+  // 2026-12-14（match/1）：按 UTF-16 转字节的写不成 MD5(…) 这种公式，不写，照步骤列。2026-12-25：常量改过的写明「改过的」，不会当成标准的
+  if (root.op !== 'digest' || root.enc) return null;
   const parts = root.of.op === 'concat' && root.of.sep === '' ? root.of.parts : [root.of];
   const text: string[] = [];
   for (const p of parts) {
@@ -88,6 +91,6 @@ export function pipelineFormula(whole: IrNode): string | null {
     else if (p.op === 'field') text.push(p.name);
     else return null;
   }
-  const call = root.hmac !== undefined ? 'HMAC-' + root.alg + '(密钥 = ' + JSON.stringify(root.hmac) + '，消息 = ' + text.join(' + ') + ')' : root.alg + '(' + text.join(' + ') + ')';
+  const call = root.hmac !== undefined ? 'HMAC-' + root.alg + '(密钥 = ' + JSON.stringify(root.hmac) + '，消息 = ' + text.join(' + ') + ')' : (root.swap?.length || root.shifts ? '改过的 ' : '') + root.alg + '(' + text.join(' + ') + ')';
   return call + (whole.op === 'slice' ? ' 的十六进制的第 ' + (whole.from + 1) + '～' + whole.to + ' 个字符' : '') + '，写成' + (root.out === 'base64' ? ' Base64' : '十六进制（' + (root.out === 'HEX' ? '大写' : '小写') + '）');
 }

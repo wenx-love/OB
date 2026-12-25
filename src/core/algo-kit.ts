@@ -335,12 +335,16 @@ export const DIGESTS: Record<DigestName, { fn: (m: Bytes) => Bytes; size: number
 export interface ConstSwap { from: number; to: number; text?: string }
 /** 常量可以换的几种（初始值、轮常量是参数） */
 export const SWAPPABLE: readonly DigestName[] = ['MD5', 'SHA-1', 'SHA-256', 'SM3'];
-/** 把标准实现里的这些常量换成代码里的，得到一个可以在本地算的变体；不能换的算法返回 null */
-export function swappedDigest(alg: DigestName, swaps: readonly ConstSwap[]): ((m: Bytes) => Bytes) | null {
-  if (!SWAPPABLE.includes(alg)) return null;
+/** MD5 的左移位数（每轮 4 个，共 16 个），和标准的不同 */
+export const isMd5Shifts = (x: unknown): x is number[] => Array.isArray(x) && x.length === 16 && x.every((v) => Number.isInteger(v) && v >= 1 && v <= 31) && x.some((v, i) => v !== MD5_SHIFTS[i]);
+/** 初始值的标准先后（代码里换了先后的，按位置换成代码里的） */
+export const initOf = (alg: DigestName): number[] => (alg === 'MD5' ? MD5_INIT : alg === 'SHA-1' ? SHA1_INIT : alg === 'SHA-256' ? SHA256_INIT() : alg === 'SM3' ? SM3_IV : []);
+/** 把标准实现里的这些常量（MD5 还有左移位数）换成代码里的，得到一个可以在本地算的变体；不能换的算法返回 null */
+export function swappedDigest(alg: DigestName, swaps: readonly ConstSwap[], shifts?: number[]): ((m: Bytes) => Bytes) | null {
+  if (!SWAPPABLE.includes(alg) || (shifts && alg !== 'MD5')) return null;
   const map = new Map<number, number>(swaps.map((s) => [s.from >>> 0, s.to >>> 0]));
   const sw = (a: number[]): number[] => a.map((v) => map.get(v >>> 0) ?? v);
-  if (alg === 'MD5') { const v = { t: sw(MD5_T()), init: sw(MD5_INIT) }; return (m) => md5(m, v); }
+  if (alg === 'MD5') { const v = { t: sw(MD5_T()), init: sw(MD5_INIT), ...(shifts ? { shifts } : {}) }; return (m) => md5(m, v); }
   if (alg === 'SHA-1') { const v = { init: sw(SHA1_INIT), k: sw(SHA1_K) }; return (m) => sha1(m, v); }
   if (alg === 'SHA-256') { const v = { init: sw(SHA256_INIT()), k: sw(SHA256_K()) }; return (m) => sha256(m, v); }
   const v = { iv: sw(SM3_IV), t: sw(SM3_T) };

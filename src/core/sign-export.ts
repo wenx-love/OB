@@ -38,19 +38,21 @@ export interface RoundAnalysis { signers?: Signer[]; decrypts?: Decrypter[] }
 export interface DigestRecipe {
   alg: DigestName;
   swaps?: ConstSwap[];
+  /** 改过的 MD5 左移位数 */
+  shifts?: number[];
   out: 'hex' | 'HEX' | 'base64' | 'base64url';
   /** Base64 末尾补不补 = */
   pad: boolean;
   parts: (Atom | { sep: string })[];
   key?: Atom;
-  inner?: { alg: DigestName; swaps?: ConstSwap[]; upper: boolean; tail?: Atom };
+  inner?: { alg: DigestName; swaps?: ConstSwap[]; shifts?: number[]; upper: boolean; tail?: Atom };
   slice?: { from: number; to: number };
 }
 /** 认得出是哪种算法、怎么写出来的才有 */
 export function digestRecipe(m: DigestMatch, value: string): DigestRecipe | null {
-  const known = (k: { name: string; alg?: DigestName; swaps?: ConstSwap[] }): { alg: DigestName; swaps?: ConstSwap[] } | null => {
+  const known = (k: { name: string; alg?: DigestName; swaps?: ConstSwap[]; shifts?: number[] }): { alg: DigestName; swaps?: ConstSwap[]; shifts?: number[] } | null => {
     const alg = k.alg ?? k.name;
-    return Object.prototype.hasOwnProperty.call(DIGESTS, alg) ? { alg: alg as DigestName, ...(k.swaps?.length ? { swaps: k.swaps } : {}) } : null;
+    return Object.prototype.hasOwnProperty.call(DIGESTS, alg) ? { alg: alg as DigestName, ...(k.swaps?.length ? { swaps: k.swaps } : {}), ...(k.shifts ? { shifts: k.shifts } : {}) } : null;
   };
   const kind = known(m.kind), inner = m.inner ? known(m.inner.kind) : null;
   const out = m.output === '十六进制（小写）' ? 'hex' : m.output === '十六进制（大写）' ? 'HEX' : m.output === 'Base64' ? 'base64' : m.output === 'Base64（URL 写法）' ? 'base64url' : null;
@@ -316,10 +318,10 @@ class Writer {
       case 'urlencode': return { c: 'encodeURIComponent(' + text(n.of) + ')' };
       case 'digest': {
         if (n.hmac !== undefined) {
-          if (n.enc || n.swap?.length) throw new No('HMAC 用了没见过的写法');
+          if (n.enc || n.swap?.length || n.shifts) throw new No('HMAC 用了没见过的写法');
           return { c: this.shown(this.mac(this.hash(n.alg), n.alg, lit(n.hmac), text(n.of)), n.out, true) };
         }
-        const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
+        const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap, n.shifts) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
       case 'cipher': {
         const fn = CIPHER_FN[n.alg], key = (h: string): string => "obUnhex('" + h + "')";
         for (const x of [fn, 'obSeal', 'obFill', 'obUnhex'] as const) this.runtime.add(x);
@@ -329,8 +331,13 @@ class Writer {
     }
   }
   /** 摘要函数：改过常量的包一层 */
-  private hash(alg: DigestName, swaps?: readonly ConstSwap[]): string {
+  private hash(alg: DigestName, swaps?: readonly ConstSwap[], shifts?: readonly number[]): string {
     const { fn } = DIGEST_FN[alg];
+    if (shifts) {
+      if (alg !== 'MD5') throw new No('左移位数改过的只会写 MD5');
+      this.runtime.add('obMd5s');
+      return '(function (b) { return obMd5s(b, { ' + (swaps ?? []).map((s) => (s.from >>> 0) + ': ' + (s.to >>> 0)).join(', ') + ' }, [' + shifts.join(', ') + ']); })';
+    }
     this.runtime.add(fn);
     return swaps?.length ? '(function (b) { return ' + fn + '(b, { ' + swaps.map((s) => (s.from >>> 0) + ': ' + (s.to >>> 0)).join(', ') + ' }); })' : fn;
   }
@@ -401,9 +408,9 @@ class Writer {
     const parts = r.parts.map((p) => ('sep' in p ? lit(p.sep) : this.atom(p)));
     let msg = parts.length === 1 ? parts[0] : parts.join(' + ');
     if (r.inner) {
-      msg = this.shown(this.hash(r.inner.alg, r.inner.swaps) + '(obUtf8(' + msg + '))', r.inner.upper ? 'HEX' : 'hex', true) + (r.inner.tail ? ' + ' + this.atom(r.inner.tail) : '');
+      msg = this.shown(this.hash(r.inner.alg, r.inner.swaps, r.inner.shifts) + '(obUtf8(' + msg + '))', r.inner.upper ? 'HEX' : 'hex', true) + (r.inner.tail ? ' + ' + this.atom(r.inner.tail) : '');
     }
-    const fn = this.hash(r.alg, r.swaps);
+    const fn = this.hash(r.alg, r.swaps, r.shifts);
     if (!r.key) return this.shown(fn + '(obUtf8(' + msg + '))', r.out, r.pad, r.slice);
     return this.shown(this.mac(fn, r.alg, this.atom(r.key), msg), r.out, r.pad, r.slice);
   }

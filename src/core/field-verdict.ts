@@ -15,6 +15,7 @@
  */
 import {
   type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Canonical, base64Of, hmac, type DigestName, DIGESTS, type ConstSwap, swappedDigest,
+  MD5_SHIFTS, SWAPPABLE, initOf,
 } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
 import { msTimestampNear } from './value-history.js';
@@ -156,6 +157,8 @@ export interface DigestKind {
   /** 2026-12-14（match/1）改过的：是哪种标准算法、换了哪几个常量（第 5 步写进管线的摘要那一步，换一页时照样能算） */
   alg?: DigestName;
   swaps?: ConstSwap[];
+  /** 2026-12-25：改过的 MD5 左移位数（16 个） */
+  shifts?: number[];
 }
 const kindOf = (n: DigestName): DigestKind => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
 function hmacWith(k: DigestKind, key: Bytes, msg: Bytes): Bytes {
@@ -168,6 +171,9 @@ function hmacWith(k: DigestKind, key: Bytes, msg: Bytes): Bytes {
   return k.fn(o);
 }
 
+/** 和标准不一样、可以换成代码里的写法拿去算的 */
+export const isChanged = (f: CryptoFinding): boolean => (f.status === 'modified' && f.modified.length > 0) || !!f.order || !!f.shifts;
+
 const hex8 = (n: number): string => '0x' + (n >>> 0).toString(16).padStart(8, '0');
 /**
  * 脚本里像标准摘要、但有常量与标准不同的：把标准实现的这些常量换成脚本里的，得到一个可以在本地算的变体。
@@ -177,10 +183,12 @@ export function variantsFromFindings(findings: CryptoFinding[]): DigestKind[] {
   const out: DigestKind[] = [];
   const groups = new Map<string, CryptoFinding[]>();
   for (const f of findings) {
-    if (f.status !== 'modified' || !f.modified.length || !['MD5', 'SHA-1', 'SHA-256', 'SM3'].includes(f.algo)) continue;
+    if (!isChanged(f) || !SWAPPABLE.includes(f.algo as DigestName)) continue;
     const k = f.algo + '@' + (f.fn ? f.fn.start : -1);
     groups.set(k, [...(groups.get(k) ?? []), f]);
   }
+  // 2026-12-25：轮常量和初始值写在不同的函数里、都改过的：各算各的之外，合在一起的也试
+  for (const algo of SWAPPABLE) { const own = [...groups].filter(([k]) => k.startsWith(algo + '@')); if (own.length > 1) groups.set(algo + '@all', own.flatMap(([, l]) => l)); }
   for (const [k, list] of groups) {
     const algo = k.split('@')[0] as DigestName;
     const swaps: ConstSwap[] = [];
@@ -189,10 +197,19 @@ export function variantsFromFindings(findings: CryptoFinding[]): DigestKind[] {
       swaps.push({ from: m.expected >>> 0, to: m.found >>> 0, ...(m.text ? { text: m.text } : {}) });
       changes.push(f.part + '里的 ' + hex8(m.expected) + ' 改成了 ' + (m.text ? m.text + '（按 32 位算是 ' + hex8(m.found) + '）' : hex8(m.found)));
     }
-    const fn = swappedDigest(algo, swaps);
-    if (!fn) continue;
+    // 2026-12-25：初始值换了先后的，按位置换成代码里的；左移位数改过的（同一个脚本里各处记的是同一份）
+    for (const f of list) if (f.order) {
+      initOf(algo).forEach((v, i) => { if ((v >>> 0) !== f.order![i]) swaps.push({ from: v >>> 0, to: f.order![i] }); });
+      changes.push(f.part + '的先后和标准不同，依次是 ' + f.order.map(hex8).join('、'));
+    }
+    const shifts = list.find((f) => f.shifts)?.shifts;
+    if (shifts) changes.push('左移的位数是 ' + shifts.join('、') + '（标准是 ' + MD5_SHIFTS.join('、') + '）');
+    // 同一个标准值换成两种不同的：说不清是哪一种，不试
+    if (swaps.some((x) => swaps.some((y) => x.from === y.from && x.to !== y.to))) continue;
+    const fn = swappedDigest(algo, swaps, shifts);
+    if (!fn || out.some((x) => x.alg === algo && JSON.stringify([x.swaps, x.shifts]) === JSON.stringify([swaps, shifts]))) continue;
     const std = DIGESTS[algo];
-    out.push({ name: '改过的 ' + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps });
+    out.push({ name: '改过的 ' + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps, ...(shifts ? { shifts } : {}) });
   }
   return out;
 }

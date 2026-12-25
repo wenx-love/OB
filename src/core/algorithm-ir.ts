@@ -82,9 +82,10 @@ export type IrNode =
    * 2026-12-10（mashangpa 第 4 题）：标准摘要。输入按 UTF-8 转成字节，输出写成十六进制（hex 小写、HEX 大写）或 Base64。
    * 2026-12-14 用户转来的 match/1：enc 'utf16le'：按 UTF-16（小端）转成字节（老 md5.js 的 chrsz = 16）；swap：改过的常量
    * （标准值换成脚本里的，见 algo-kit swappedDigest），只有 MD5、SHA-1、SHA-256、SM3 能换。
-   * 2026-12-25：hmac 是 HMAC 的密钥（脚本里的字面量，按 UTF-8 转成字节），of 是消息；不和 enc、swap 一起用
+   * 2026-12-25：hmac 是 HMAC 的密钥（脚本里的字面量，按 UTF-8 转成字节），of 是消息；不和 enc、swap 一起用。
+   * shifts：改过的 MD5 左移位数（16 个，每轮 4 个）
    */
-  | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; hmac?: string; of: IrNode; ev?: string; unsure?: string[] }
+  | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; shifts?: number[]; hmac?: string; of: IrNode; ev?: string; unsure?: string[] }
   /**
    * 2026-12-25：分组加密。输入按 UTF-8 转成字节、加好填充再加密；输出是密文的字节，每个字符一个字节，外面再接 Base64 或十六进制那一步
    * （URL 写法、不带 =、自定义字母表都由那一步管）。参数见 CipherSpec
@@ -200,9 +201,9 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
     case 'digest': {
       const d = DIGESTS[n.alg];
       if (!d) throw new IrError('不认识的摘要算法 ' + n.alg);
-      const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
+      const fn = n.swap?.length || n.shifts ? swappedDigest(n.alg, n.swap ?? [], n.shifts) : d.fn;
       if (!fn) throw new IrError(n.alg + ' 的常量不能换');
-      if (n.hmac !== undefined && (!d.block || n.enc || n.swap?.length)) throw new IrError('HMAC 不能这样用：' + n.alg);
+      if (n.hmac !== undefined && (!d.block || n.enc || n.swap?.length || n.shifts)) throw new IrError('HMAC 不能这样用：' + n.alg);
       const text = asText(evalNode(n.of, s, run, trace));
       const msg = n.enc === 'utf16le' ? utf16leBytes(text) : new TextEncoder().encode(text);
       const bytes = n.hmac !== undefined ? hmac(n.alg, new TextEncoder().encode(n.hmac), msg) : fn(msg);
@@ -371,7 +372,7 @@ export function stepText(n: IrNode, no: Map<IrNode, number>, ascii?: (n: IrNode)
     case 'slice': return '取第 ' + no.get(n.of) + ' 步的第 ' + (n.from + 1) + '～' + n.to + ' 个字符';
     case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 && ascii?.(n) ? '' : n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + (n.utf8 && ascii?.(n) ? '；' + SAME_BYTES : '') + '）';
     case 'digest': return '第 ' + no.get(n.of) + ' 步按 ' + (n.enc === 'utf16le' ? 'UTF-16（小端，每个字符两个字节）转成字节算' : 'UTF-8 转成字节算')
-      + (n.swap?.length ? '改过的 ' + n.alg + '（' + swapText(n.swap) + '，别的常量与标准相同）' : n.hmac !== undefined ? ' HMAC-' + n.alg + '（密钥 ' + q(n.hmac) + '）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
+      + (n.swap?.length || n.shifts ? '改过的 ' + n.alg + '（' + [...(n.swap?.length ? [swapText(n.swap)] : []), ...(n.shifts ? ['左移的位数是 ' + n.shifts.join('、')] : [])].join('；') + '，别的常量与标准相同）' : n.hmac !== undefined ? ' HMAC-' + n.alg + '（密钥 ' + q(n.hmac) + '）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
     case 'cipher': return '第 ' + no.get(n.of) + ' 步按 UTF-8 转成字节，用 ' + cipherLabel(n) + ' 加密（密钥 ' + secretText(n.key) + (n.iv !== undefined ? '，IV ' + secretText(n.iv) : '') + '，'
       + (n.padding === 'None' ? '不填充' : '填充 ' + (n.padding === 'Zero' ? '补 0' : n.padding)) + '）';
     case 'unknown': return '认不出：' + n.what;

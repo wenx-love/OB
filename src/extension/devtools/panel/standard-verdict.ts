@@ -4,7 +4,7 @@
 import { type WireField } from '../../../core/semantic-names.js';
 import { type FieldWriter } from '../../../core/field-writers.js';
 import { type CryptoFinding } from '../../../core/crypto-detect.js';
-import { valueShape, canBeDigest, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../../core/field-verdict.js';
+import { valueShape, canBeDigest, isChanged, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../../core/field-verdict.js';
 import { detectCharArith, type CharArithConst } from '../../../core/char-arith.js';
 import { detectCustomJsonEnvelope } from '../../../core/custom-envelope.js';
 import { groupAlgorithmDetails } from '../algorithm-card.js';
@@ -131,7 +131,7 @@ export async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, pre
     findingsOf.set(sc, fs);
     variantsOf.set(sc, variantsFromFindings(fs));
     if (fs.length) allFindings.push(fs);
-    for (const x of fs) if (x.status === 'modified' && x.modified.length) modified.push({ sc, f: x });
+    for (const x of fs) if (isChanged(x)) modified.push({ sc, f: x });
   };
   for (const p of wasmOnly ? [] : prepared.slice(0, 8)) {
     await nearLiterals(p, v, salts, shapes, saltAt);
@@ -358,11 +358,18 @@ export async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, pre
                 : '脚本里没认出它的常量表（可能是运行时算出来的），改了哪里不确定'))));
     }
   }
-  for (const x of modified.slice(0, 4)) {
-    if (cryptoVectorsFor(x.sc).some((cv) => cv.algo === x.f.algo && cv.result !== 'failed')) continue;
-    out.push(provLine('warn', scriptLabel(x.sc) + ' 里像 ' + x.f.algo + ' 的' + x.f.part + '有 ' + x.f.modified.length + ' 个与标准不同：' + x.f.modified.slice(0, 3).map((m) => '0x' + m.expected.toString(16).padStart(8, '0') + ' 写成了 0x' + m.found.toString(16).padStart(8, '0')).join('、')
-      + '（没能在页面里用固定输入核对：改的是不是只有这几处不确定）'));
+  const h8 = (n: number): string => '0x' + (n >>> 0).toString(16).padStart(8, '0');
+  const odd = new Set<string>();
+  for (const { sc, f: x } of modified) {
+    if (odd.size >= 4) break;
+    if (cryptoVectorsFor(sc).some((cv) => cv.algo === x.algo && cv.result !== 'failed')) continue;
+    const like = scriptLabel(sc) + ' 里像 ' + x.algo + ' 的';
+    // 左移位数记在这个脚本的每一处 MD5 上，只写一次
+    if (x.modified.length) odd.add(like + x.part + '有 ' + x.modified.length + ' 个与标准不同：' + x.modified.slice(0, 3).map((m) => h8(m.expected) + ' 写成了 ' + h8(m.found)).join('、'));
+    if (x.order) odd.add(like + x.part + '先后与标准不同：依次是 ' + x.order.map(h8).join('、'));
+    if (x.shifts) odd.add(like + '左移位数与标准不同：' + x.shifts.join('、'));
   }
+  for (const text of odd) out.push(provLine('warn', text + '（没能在页面里用固定输入核对：改的是不是只有这几处不确定）'));
   return out;
 }
 type WholeStamp = { ms: number; unit: '毫秒' | '秒级'; base64?: boolean };

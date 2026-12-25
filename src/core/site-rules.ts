@@ -12,7 +12,7 @@
  * 管线里时间那一步减去的运行时偏移每次加载都不同：比较两条管线是不是同一条时不算它，每次用当页反推出来的。
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
-import { DIGESTS, SWAPPABLE, type ConstSwap, type DigestName } from './algo-kit.js';
+import { DIGESTS, SWAPPABLE, isMd5Shifts, type ConstSwap, type DigestName } from './algo-kit.js';
 import { cipherSpec, fromTable, hasUnknown, isB64Table, isCipherSpec, openText, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
 import { heldPulled } from './held-time.js';
 
@@ -310,10 +310,12 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
         swap.push({ from: x.from, to: x.to, ...(x.text !== undefined ? { text: x.text } : {}) });
       }
     }
+    // 2026-12-25：改过的 MD5 左移位数
+    if (n.shifts !== undefined && (n.alg !== 'MD5' || !isMd5Shifts(n.shifts))) return null;
     // 2026-12-25：HMAC 的密钥；不和 UTF-16、改过的常量一起用，没有分组长度的（CRC32）不能做 HMAC
-    if (n.hmac !== undefined && (!str(n.hmac, true) || n.enc !== undefined || swap || !DIGESTS[n.alg as DigestName].block)) return null;
+    if (n.hmac !== undefined && (!str(n.hmac, true) || n.enc !== undefined || swap || n.shifts !== undefined || !DIGESTS[n.alg as DigestName].block)) return null;
     const of = c(n.of);
-    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, ...(n.enc ? { enc: 'utf16le' as const } : {}), ...(swap ? { swap } : {}), ...(n.hmac !== undefined ? { hmac: n.hmac as string } : {}), of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, ...(n.enc ? { enc: 'utf16le' as const } : {}), ...(swap ? { swap } : {}), ...(n.shifts !== undefined ? { shifts: [...n.shifts as number[]] } : {}), ...(n.hmac !== undefined ? { hmac: n.hmac as string } : {}), of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
   },
   unknown: (n) => (str(n.what) ? { op: 'unknown', what: n.what } : null),
 };

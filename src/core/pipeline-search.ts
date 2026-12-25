@@ -64,7 +64,7 @@ export interface SearchResult {
 }
 
 /** 常量改过的一种摘要：哪种算法、哪几个常量换成了什么 */
-export interface DigestVariant { alg: DigestName; swap: ConstSwap[] }
+export interface DigestVariant { alg: DigestName; swap: ConstSwap[]; shifts?: number[] }
 
 type Vals = string[];
 interface Term { node: IrNode; vals: Vals; cost: number; notes: string[]; kinds?: Set<string>; /** 「两种来源各次的值都一样」第 4 条以后的条数：不算进代价（和以前一样排先后） */ over?: number; /** 值里的时间当来源时：各样本的时钟 */ clocks?: number[] }
@@ -143,7 +143,7 @@ function describe(n: IrNode): string {
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
     case 'slice': return describe(n.of) + '的第 ' + (n.from + 1) + '～' + n.to + ' 个字符';
-    case 'digest': return describe(n.of) + '的 ' + (n.swap?.length ? '改过的 ' : n.hmac !== undefined ? 'HMAC-' : '') + n.alg;
+    case 'digest': return describe(n.of) + '的 ' + (n.swap?.length || n.shifts ? '改过的 ' : n.hmac !== undefined ? 'HMAC-' : '') + n.alg;
     case 'time': return '发请求时的时间（' + (n.unit === 's' ? '秒' : n.whole ? '毫秒，到整秒' : '毫秒') + '）';
     default: return n.op;
   }
@@ -825,7 +825,7 @@ function timedTerms(c: Ctx): Term[] {
 }
 
 /** 摘要的一种算法：标准的或常量改过的；转字节按 UTF-8 或 UTF-16（小端） */
-interface DigestWay { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; fn: (m: Bytes) => Bytes; cost: number }
+interface DigestWay { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; shifts?: number[]; fn: (m: Bytes) => Bytes; cost: number }
 
 /** 值是摘要：来源（字段、参数串、值里的时间……）或记到的中间值算出来各次都对得上 */
 function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
@@ -838,12 +838,12 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
   }
   const ways: DigestWay[] = [];
   for (const f of fmts) {
-    const kinds: { alg: DigestName; swap?: ConstSwap[]; fn: (m: Bytes) => Bytes; cost: number }[] = [];
+    const kinds: { alg: DigestName; swap?: ConstSwap[]; shifts?: number[]; fn: (m: Bytes) => Bytes; cost: number }[] = [];
     for (const a of Object.keys(DIGESTS) as DigestName[]) if (DIGESTS[a].size === f.size) kinds.push({ alg: a, fn: DIGESTS[a].fn, cost: 0 });
     for (const v of c.variants) {
       if (DIGESTS[v.alg].size !== f.size) continue;
-      const fn = swappedDigest(v.alg, v.swap);
-      if (fn) kinds.push({ alg: v.alg, swap: v.swap, fn, cost: 0.5 });
+      const fn = swappedDigest(v.alg, v.swap, v.shifts);
+      if (fn) kinds.push({ alg: v.alg, ...(v.swap.length ? { swap: v.swap } : {}), ...(v.shifts ? { shifts: v.shifts } : {}), fn, cost: 0.5 });
     }
     for (const k of kinds) for (const enc of [undefined, 'utf16le' as const]) ways.push({ ...k, out: f.out, ...(enc ? { enc } : {}), cost: k.cost + (enc ? 0.5 : 0) });
   }
@@ -853,8 +853,8 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
     return w.out === 'base64' ? base64Of(bytes) : w.out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
   };
   const nodeOf = (w: DigestWay, of: IrNode, ev: string): IrNode =>
-    withNotes({ op: 'digest', alg: w.alg, out: w.out, ...(w.enc ? { enc: w.enc } : {}), ...(w.swap ? { swap: w.swap } : {}), of, ev } as IrNode, alphaNote(w.out));
-  const name = (w: DigestWay): string => (w.swap ? '改过的 ' : '') + w.alg + (w.enc ? '（按 UTF-16 转字节）' : '');
+    withNotes({ op: 'digest', alg: w.alg, out: w.out, ...(w.enc ? { enc: w.enc } : {}), ...(w.swap ? { swap: w.swap } : {}), ...(w.shifts ? { shifts: w.shifts } : {}), of, ev } as IrNode, alphaNote(w.out));
+  const name = (w: DigestWay): string => (w.swap || w.shifts ? '改过的 ' : '') + w.alg + (w.enc ? '（按 UTF-16 转字节）' : '');
   // 2026-12-14（独立复核）：写成 Base64 的摘要，这一页的值里没有 + / 时，是标准写法还是 URL 写法看不出（和 Base64 那一步同一句话）
   const alphaNote = (fmt: 'hex' | 'HEX' | 'base64'): string[] => (fmt === 'base64' ? b64Notes(T, false, true).filter((x) => x.startsWith('Base64 是标准写法')) : []);
   const out: Cand[] = [];
@@ -1191,21 +1191,21 @@ function differ(a: IrNode, ca: (number | undefined)[], b: IrNode, cb: (number | 
 function variantsOf(inp: SearchInput): DigestVariant[] {
   const out: DigestVariant[] = [];
   const seen = new Set<string>();
-  const add = (alg: DigestName, swap: ConstSwap[]): void => {
-    const k = alg + ':' + swap.map((x) => (x.from >>> 0) + '>' + (x.to >>> 0)).join(',');
-    if (!swap.length || seen.has(k)) return;
+  const add = (alg: DigestName, swap: ConstSwap[], shifts?: number[]): void => {
+    const k = alg + ':' + swap.map((x) => (x.from >>> 0) + '>' + (x.to >>> 0)).join(',') + (shifts ? '/' + shifts.join(',') : '');
+    if ((!swap.length && !shifts) || seen.has(k)) return;
     seen.add(k);
-    out.push({ alg, swap });
+    out.push({ alg, swap, ...(shifts ? { shifts } : {}) });
   };
-  for (const v of inp.variants ?? []) add(v.alg, v.swap);
-  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps);
+  for (const v of inp.variants ?? []) add(v.alg, v.swap, v.shifts);
+  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps, k.shifts);
   return out.slice(0, 8);
 }
 /** 规则里的管线用到的常量改过的摘要（换一页再搜时交给搜索：那一页手里不一定有那段脚本） */
 export function ruleVariants(n: IrNode): DigestVariant[] {
   const out: DigestVariant[] = [];
   const walk = (x: IrNode): void => {
-    if (x.op === 'digest' && x.swap?.length) out.push({ alg: x.alg, swap: x.swap });
+    if (x.op === 'digest' && (x.swap?.length || x.shifts)) out.push({ alg: x.alg, swap: x.swap ?? [], ...(x.shifts ? { shifts: x.shifts } : {}) });
     if ('of' in x) walk(x.of);
     if (x.op === 'concat') x.parts.forEach(walk);
   };

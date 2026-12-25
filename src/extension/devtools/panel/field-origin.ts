@@ -6,7 +6,7 @@ import { lineStartOffsets } from '../../../core/generator.js';
 import { extractWireFields, type WireField } from '../../../core/semantic-names.js';
 import { type FieldWriter, type WantedTarget } from '../../../core/field-writers.js';
 import { standardVectorMatch, type CryptoFinding } from '../../../core/crypto-detect.js';
-import { type Atom } from '../../../core/field-verdict.js';
+import { isChanged, type Atom } from '../../../core/field-verdict.js';
 import { type CharArithMatch, type CharArithPart } from '../../../core/char-arith.js';
 import { type CustomEnvelopeMatch } from '../../../core/custom-envelope.js';
 import { algorithmCard, cardFields, cardNode, cardPair, samplePair } from '../algorithm-card.js';
@@ -323,7 +323,7 @@ export const HASH_CALL = /^(md5|hex_?md5|sha1|sha256|sha512|sha3|sm3|hmac\w*|\w*
 export const cryptoBy = new Map<string, CryptoResult>();
 /** 认出的、常量改过的摘要（按脚本分组）：重算记到的调用时也按改过的常量算 */
 export function modifiedFindings(): CryptoFinding[][] {
-  return [...cryptoBy.values()].map((c) => c.findings.filter((x) => x.status === 'modified' && x.modified.length)).filter((x) => x.length);
+  return [...cryptoBy.values()].map((c) => c.findings.filter(isChanged)).filter((x) => x.length);
 }
 export async function cryptoOf(sc: Script, restored: boolean, code: string): Promise<CryptoResult | null> {
   const key = codeKey(sc, restored, code);

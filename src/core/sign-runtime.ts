@@ -133,6 +133,24 @@ const PIECES: Record<string, Piece> = {
   }
   return obWords(h, true);
 }` },
+  // 左移位数改过的 MD5：S 由外面给
+  obMd5s: { needs: ['obPad', 'obWords', 'obSwap', 'obRol'], code: String.raw`function obMd5s(m, sw, S) {
+  var T = [], w = obPad(m, true), i;
+  for (i = 0; i < 64; i++) T.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
+  T = obSwap(T, sw);
+  var h = obSwap([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], sw);
+  for (var o = 0; o < w.length; o += 16) {
+    var a = h[0], b = h[1], c = h[2], d = h[3];
+    for (i = 0; i < 64; i++) {
+      var r = i >> 4, f = r === 0 ? (b & c) | (~b & d) : r === 1 ? (d & b) | (~d & c) : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+      var g = r === 0 ? i : r === 1 ? (5 * i + 1) % 16 : r === 2 ? (3 * i + 5) % 16 : (7 * i) % 16;
+      var t = (a + f + T[i] + w[o + g]) >>> 0;
+      a = d; d = c; c = b; b = (b + obRol(t, S[r * 4 + i % 4])) >>> 0;
+    }
+    h = [(h[0] + a) >>> 0, (h[1] + b) >>> 0, (h[2] + c) >>> 0, (h[3] + d) >>> 0];
+  }
+  return obWords(h, true);
+}` },
   obSha1: { needs: ['obPad', 'obWords', 'obSwap', 'obRol'], code: String.raw`function obSha1(m, sw) {
   var h = obSwap([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], sw), K = obSwap([0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6], sw), p = obPad(m, false);
   for (var o = 0; o < p.length; o += 16) {

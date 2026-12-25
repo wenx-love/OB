@@ -1,4 +1,4 @@
-import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, b as traverseWhere, ab as guessByShape, ac as publishedNames, ad as walkUp, w as walk$1, ae as standardVectorMatch, af as aliasPairsExpression, ag as freeGlobalReads, ah as globalValuesExpression, ai as parseGlobalValues, aj as resolvePauseBindings, ak as informative, al as structuralNamesAt, am as listEvalDecoderCalls, an as pausedFunctionRange, ao as VM_KIND_TEXT, ap as lineStartOffsets, aq as planSemanticNames, ar as observedConstantFields, as as highlightLines, at as HIGHLIGHT_MAX_LINES, au as CODE_CHUNK_ROWS, av as highlightLinesFrom, aw as unpackState, ax as HIGHLIGHT_START, ay as traverseLight, az as fnName$3, aA as lightPathsTo, aB as NeedScope, I as detectCryptoConstants, aC as LightPath, aD as boundInside, aE as extractWireFields, aF as vmReturnChain, E as detectInterpreters, O as hashCandidates, aG as sha256$1, aH as replacementOf, aI as helperReportFor, aJ as checkArgValues, aK as checkArg, k as replacementParentProblem, aL as functionOfBinding, aM as MAX_HELPER_DEPTH, aN as validateCaptures, aO as requestLabel, aP as matchPauseValues, R as aliasPairKey, aQ as recordFieldObservations, G as fieldValueText, aR as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-BAeXwfEV.js";
+import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, b as traverseWhere, ab as guessByShape, ac as publishedNames, ad as walkUp, w as walk$1, ae as standardVectorMatch, af as aliasPairsExpression, ag as freeGlobalReads, ah as globalValuesExpression, ai as parseGlobalValues, aj as resolvePauseBindings, ak as informative, al as structuralNamesAt, am as listEvalDecoderCalls, an as pausedFunctionRange, ao as VM_KIND_TEXT, ap as lineStartOffsets, aq as planSemanticNames, ar as observedConstantFields, as as highlightLines, at as HIGHLIGHT_MAX_LINES, au as CODE_CHUNK_ROWS, av as highlightLinesFrom, aw as unpackState, ax as HIGHLIGHT_START, ay as traverseLight, az as fnName$3, aA as lightPathsTo, aB as NeedScope, I as detectCryptoConstants, aC as LightPath, aD as boundInside, aE as extractWireFields, aF as vmReturnChain, E as detectInterpreters, O as hashCandidates, aG as sha256$1, aH as replacementOf, aI as helperReportFor, aJ as checkArgValues, aK as checkArg, k as replacementParentProblem, aL as functionOfBinding, aM as MAX_HELPER_DEPTH, aN as validateCaptures, aO as requestLabel, aP as matchPauseValues, R as aliasPairKey, aQ as recordFieldObservations, G as fieldValueText, aR as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-ryoZbglK.js";
 import { G as msTimestampNear, A as callersOf, v as readerExpression, H as dispatchExpression, I as rangeCondition, b as wasmFrameUrl, F as FN_SOURCE_MAX, J as reachedImports, K as heldPulled, L as wasmStringTokens, k as noHash, M as expiryText, N as valueLifecycle, O as sharedBlock, P as neverChanged, Q as rmScriptSrcs, R as htmlTags, S as secretHeaders, T as pickSamples, U as notWhole, V as defaultPath, X as setCookieAttrs, Y as isDeletion, p as parseSetCookie, Z as SAMPLE_MAX, o as observedRequest, _ as msTimestampParam, $ as utf8Text$1, j as sampleOf, l as longText, s as sameLong, a0 as dataHasText, a1 as wasmCallGraph, B as exportedFunctions, a2 as functionExpr, a3 as evalExpr, a4 as exprText, a5 as functionJs } from "./chunks/wasm-code-f1WF05Mt.js";
 import { h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES, R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
@@ -5453,12 +5453,14 @@ const DIGESTS = {
   CRC32: { fn: crc32, size: 4, block: 0 }
 };
 const SWAPPABLE = ["MD5", "SHA-1", "SHA-256", "SM3"];
-function swappedDigest(alg, swaps) {
-  if (!SWAPPABLE.includes(alg)) return null;
+const isMd5Shifts = (x) => Array.isArray(x) && x.length === 16 && x.every((v) => Number.isInteger(v) && v >= 1 && v <= 31) && x.some((v, i) => v !== MD5_SHIFTS[i]);
+const initOf = (alg) => alg === "MD5" ? MD5_INIT : alg === "SHA-1" ? SHA1_INIT : alg === "SHA-256" ? SHA256_INIT() : alg === "SM3" ? SM3_IV : [];
+function swappedDigest(alg, swaps, shifts) {
+  if (!SWAPPABLE.includes(alg) || shifts && alg !== "MD5") return null;
   const map = new Map(swaps.map((s) => [s.from >>> 0, s.to >>> 0]));
   const sw = (a) => a.map((v2) => map.get(v2 >>> 0) ?? v2);
   if (alg === "MD5") {
-    const v2 = { t: sw(MD5_T()), init: sw(MD5_INIT) };
+    const v2 = { t: sw(MD5_T()), init: sw(MD5_INIT), ...shifts ? { shifts } : {} };
     return (m) => md5(m, v2);
   }
   if (alg === "SHA-1") {
@@ -8102,14 +8104,19 @@ function hmacWith$1(k, key2, msg) {
   o.set(k.fn(i), k.block);
   return k.fn(o);
 }
+const isChanged = (f) => f.status === "modified" && f.modified.length > 0 || !!f.order || !!f.shifts;
 const hex8 = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
 function variantsFromFindings(findings) {
   const out = [];
   const groups = /* @__PURE__ */ new Map();
   for (const f of findings) {
-    if (f.status !== "modified" || !f.modified.length || !["MD5", "SHA-1", "SHA-256", "SM3"].includes(f.algo)) continue;
+    if (!isChanged(f) || !SWAPPABLE.includes(f.algo)) continue;
     const k = f.algo + "@" + (f.fn ? f.fn.start : -1);
     groups.set(k, [...groups.get(k) ?? [], f]);
+  }
+  for (const algo of SWAPPABLE) {
+    const own2 = [...groups].filter(([k]) => k.startsWith(algo + "@"));
+    if (own2.length > 1) groups.set(algo + "@all", own2.flatMap(([, l]) => l));
   }
   for (const [k, list2] of groups) {
     const algo = k.split("@")[0];
@@ -8119,10 +8126,19 @@ function variantsFromFindings(findings) {
       swaps.push({ from: m.expected >>> 0, to: m.found >>> 0, ...m.text ? { text: m.text } : {} });
       changes.push(f.part + "里的 " + hex8(m.expected) + " 改成了 " + (m.text ? m.text + "（按 32 位算是 " + hex8(m.found) + "）" : hex8(m.found)));
     }
-    const fn = swappedDigest(algo, swaps);
-    if (!fn) continue;
+    for (const f of list2) if (f.order) {
+      initOf(algo).forEach((v, i) => {
+        if (v >>> 0 !== f.order[i]) swaps.push({ from: v >>> 0, to: f.order[i] });
+      });
+      changes.push(f.part + "的先后和标准不同，依次是 " + f.order.map(hex8).join("、"));
+    }
+    const shifts = list2.find((f) => f.shifts)?.shifts;
+    if (shifts) changes.push("左移的位数是 " + shifts.join("、") + "（标准是 " + MD5_SHIFTS.join("、") + "）");
+    if (swaps.some((x) => swaps.some((y) => x.from === y.from && x.to !== y.to))) continue;
+    const fn = swappedDigest(algo, swaps, shifts);
+    if (!fn || out.some((x) => x.alg === algo && JSON.stringify([x.swaps, x.shifts]) === JSON.stringify([swaps, shifts]))) continue;
     const std = DIGESTS[algo];
-    out.push({ name: "改过的 " + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps });
+    out.push({ name: "改过的 " + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps, ...shifts ? { shifts } : {} });
   }
   return out;
 }
@@ -11637,7 +11653,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BTqaMeTx.js",
+          "/assets/decoder-analysis.worker-sr6ywNNX.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -18499,12 +18515,14 @@ function digestCalls(ast, code2, offsets, hashCall) {
 }
 function digestStdOf(m) {
   const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
-  if (!out || m.inner || m.slice && out === "base64" || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  const { changes, swaps, shifts } = m.kind, alg = changes ? m.kind.alg : m.kind.name;
+  if (!out || m.inner || m.slice && out === "base64" || !alg || !Object.prototype.hasOwnProperty.call(DIGESTS, alg)) return null;
+  if (changes && (m.hmacKey || !swaps?.length && !shifts)) return null;
   if (m.hmacKey && (m.hmacKey.kind !== "salt" || !m.hmacKey.text)) return null;
-  return { alg: m.kind.name, out, ...m.hmacKey ? { hmac: m.hmacKey.text } : {}, ...m.slice ? { slice: { ...m.slice } } : {} };
+  return { alg, out, ...changes && swaps?.length ? { swap: swaps } : {}, ...changes && shifts ? { shifts } : {}, ...m.hmacKey ? { hmac: m.hmacKey.text } : {}, ...m.slice ? { slice: { ...m.slice } } : {} };
 }
 function digestNode(std, nodes, ev, unsure2 = []) {
-  const d = { op: "digest", alg: std.alg, out: std.out, ...std.hmac !== void 0 ? { hmac: std.hmac } : {}, of: ofParts(nodes), ev, ...unsure2.length ? { unsure: unsure2 } : {} };
+  const d = { op: "digest", alg: std.alg, out: std.out, ...std.swap ? { swap: std.swap } : {}, ...std.shifts ? { shifts: std.shifts } : {}, ...std.hmac !== void 0 ? { hmac: std.hmac } : {}, of: ofParts(nodes), ev, ...unsure2.length ? { unsure: unsure2 } : {} };
   return std.slice ? { op: "slice", from: std.slice.from, to: std.slice.to, of: d, ev: "值是这个摘要的十六进制里的一段" } : d;
 }
 const ofParts = (nodes) => nodes.length === 1 ? nodes[0] : { op: "concat", sep: "", parts: nodes };
@@ -18552,7 +18570,7 @@ function pipelineFromMatch(parts, std) {
 }
 function pipelineFormula(whole) {
   const root = whole.op === "slice" ? whole.of : whole;
-  if (root.op !== "digest" || root.enc || root.swap?.length) return null;
+  if (root.op !== "digest" || root.enc) return null;
   const parts = root.of.op === "concat" && root.of.sep === "" ? root.of.parts : [root.of];
   const text = [];
   for (const p of parts) {
@@ -18560,7 +18578,7 @@ function pipelineFormula(whole) {
     else if (p.op === "field") text.push(p.name);
     else return null;
   }
-  const call = root.hmac !== void 0 ? "HMAC-" + root.alg + "(密钥 = " + JSON.stringify(root.hmac) + "，消息 = " + text.join(" + ") + ")" : root.alg + "(" + text.join(" + ") + ")";
+  const call = root.hmac !== void 0 ? "HMAC-" + root.alg + "(密钥 = " + JSON.stringify(root.hmac) + "，消息 = " + text.join(" + ") + ")" : (root.swap?.length || root.shifts ? "改过的 " : "") + root.alg + "(" + text.join(" + ") + ")";
   return call + (whole.op === "slice" ? " 的十六进制的第 " + (whole.from + 1) + "～" + whole.to + " 个字符" : "") + "，写成" + (root.out === "base64" ? " Base64" : "十六进制（" + (root.out === "HEX" ? "大写" : "小写") + "）");
 }
 const HOLES_MAX = 5;
@@ -19070,6 +19088,24 @@ const PIECES = {
   }
   return obWords(h, true);
 }` },
+  // 左移位数改过的 MD5：S 由外面给
+  obMd5s: { needs: ["obPad", "obWords", "obSwap", "obRol"], code: String.raw`function obMd5s(m, sw, S) {
+  var T = [], w = obPad(m, true), i;
+  for (i = 0; i < 64; i++) T.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
+  T = obSwap(T, sw);
+  var h = obSwap([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], sw);
+  for (var o = 0; o < w.length; o += 16) {
+    var a = h[0], b = h[1], c = h[2], d = h[3];
+    for (i = 0; i < 64; i++) {
+      var r = i >> 4, f = r === 0 ? (b & c) | (~b & d) : r === 1 ? (d & b) | (~d & c) : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+      var g = r === 0 ? i : r === 1 ? (5 * i + 1) % 16 : r === 2 ? (3 * i + 5) % 16 : (7 * i) % 16;
+      var t = (a + f + T[i] + w[o + g]) >>> 0;
+      a = d; d = c; c = b; b = (b + obRol(t, S[r * 4 + i % 4])) >>> 0;
+    }
+    h = [(h[0] + a) >>> 0, (h[1] + b) >>> 0, (h[2] + c) >>> 0, (h[3] + d) >>> 0];
+  }
+  return obWords(h, true);
+}` },
   obSha1: { needs: ["obPad", "obWords", "obSwap", "obRol"], code: String.raw`function obSha1(m, sw) {
   var h = obSwap([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], sw), K = obSwap([0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6], sw), p = obPad(m, false);
   for (var o = 0; o < p.length; o += 16) {
@@ -19379,7 +19415,7 @@ const CIPHER_FN = { AES: "obAes", DES: "obDes", "3DES": "ob3des", SM4: "obSm4" }
 function digestRecipe(m, value) {
   const known = (k) => {
     const alg = k.alg ?? k.name;
-    return Object.prototype.hasOwnProperty.call(DIGESTS, alg) ? { alg, ...k.swaps?.length ? { swaps: k.swaps } : {} } : null;
+    return Object.prototype.hasOwnProperty.call(DIGESTS, alg) ? { alg, ...k.swaps?.length ? { swaps: k.swaps } : {}, ...k.shifts ? { shifts: k.shifts } : {} } : null;
   };
   const kind = known(m.kind), inner2 = m.inner ? known(m.inner.kind) : null;
   const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : m.output === "Base64（URL 写法）" ? "base64url" : null;
@@ -19667,12 +19703,12 @@ class Writer {
         return { c: "encodeURIComponent(" + text(n.of) + ")" };
       case "digest": {
         if (n.hmac !== void 0) {
-          if (n.enc || n.swap?.length) throw new No("HMAC 用了没见过的写法");
+          if (n.enc || n.swap?.length || n.shifts) throw new No("HMAC 用了没见过的写法");
           return { c: this.shown(this.mac(this.hash(n.alg), n.alg, lit$1(n.hmac), text(n.of)), n.out, true) };
         }
         const b = n.enc === "utf16le" ? "obUtf16" : "obUtf8";
         this.runtime.add(b);
-        return { c: this.shown(this.hash(n.alg, n.swap) + "(" + b + "(" + text(n.of) + "))", n.out, true) };
+        return { c: this.shown(this.hash(n.alg, n.swap, n.shifts) + "(" + b + "(" + text(n.of) + "))", n.out, true) };
       }
       case "cipher": {
         const fn = CIPHER_FN[n.alg], key2 = (h) => "obUnhex('" + h + "')";
@@ -19684,8 +19720,13 @@ class Writer {
     }
   }
   /** 摘要函数：改过常量的包一层 */
-  hash(alg, swaps) {
+  hash(alg, swaps, shifts) {
     const { fn } = DIGEST_FN[alg];
+    if (shifts) {
+      if (alg !== "MD5") throw new No("左移位数改过的只会写 MD5");
+      this.runtime.add("obMd5s");
+      return "(function (b) { return obMd5s(b, { " + (swaps ?? []).map((s) => (s.from >>> 0) + ": " + (s.to >>> 0)).join(", ") + " }, [" + shifts.join(", ") + "]); })";
+    }
     this.runtime.add(fn);
     return swaps?.length ? "(function (b) { return " + fn + "(b, { " + swaps.map((s) => (s.from >>> 0) + ": " + (s.to >>> 0)).join(", ") + " }); })" : fn;
   }
@@ -19770,9 +19811,9 @@ class Writer {
     const parts = r.parts.map((p) => "sep" in p ? lit$1(p.sep) : this.atom(p));
     let msg = parts.length === 1 ? parts[0] : parts.join(" + ");
     if (r.inner) {
-      msg = this.shown(this.hash(r.inner.alg, r.inner.swaps) + "(obUtf8(" + msg + "))", r.inner.upper ? "HEX" : "hex", true) + (r.inner.tail ? " + " + this.atom(r.inner.tail) : "");
+      msg = this.shown(this.hash(r.inner.alg, r.inner.swaps, r.inner.shifts) + "(obUtf8(" + msg + "))", r.inner.upper ? "HEX" : "hex", true) + (r.inner.tail ? " + " + this.atom(r.inner.tail) : "");
     }
-    const fn = this.hash(r.alg, r.swaps);
+    const fn = this.hash(r.alg, r.swaps, r.shifts);
     if (!r.key) return this.shown(fn + "(obUtf8(" + msg + "))", r.out, r.pad, r.slice);
     return this.shown(this.mac(fn, r.alg, this.atom(r.key), msg), r.out, r.pad, r.slice);
   }
@@ -26425,9 +26466,9 @@ function evalNode(n, s, run2, trace) {
     case "digest": {
       const d = DIGESTS[n.alg];
       if (!d) throw new IrError("不认识的摘要算法 " + n.alg);
-      const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
+      const fn = n.swap?.length || n.shifts ? swappedDigest(n.alg, n.swap ?? [], n.shifts) : d.fn;
       if (!fn) throw new IrError(n.alg + " 的常量不能换");
-      if (n.hmac !== void 0 && (!d.block || n.enc || n.swap?.length)) throw new IrError("HMAC 不能这样用：" + n.alg);
+      if (n.hmac !== void 0 && (!d.block || n.enc || n.swap?.length || n.shifts)) throw new IrError("HMAC 不能这样用：" + n.alg);
       const text = asText(evalNode(n.of, s, run2, trace));
       const msg = n.enc === "utf16le" ? utf16leBytes(text) : new TextEncoder().encode(text);
       const bytes = n.hmac !== void 0 ? hmac(n.alg, new TextEncoder().encode(n.hmac), msg) : fn(msg);
@@ -26593,7 +26634,7 @@ function stepText(n, no, ascii2) {
     case "hex":
       return "第 " + no.get(n.of) + " 步" + (n.utf8 && ascii2?.(n) ? "" : n.utf8 ? "按 UTF-8 转成字节，" : "每个字符当一个字节，") + "写成十六进制（" + (n.upper ? "大写" : "小写") + (n.utf8 && ascii2?.(n) ? "；" + SAME_BYTES : "") + "）";
     case "digest":
-      return "第 " + no.get(n.of) + " 步按 " + (n.enc === "utf16le" ? "UTF-16（小端，每个字符两个字节）转成字节算" : "UTF-8 转成字节算") + (n.swap?.length ? "改过的 " + n.alg + "（" + swapText$1(n.swap) + "，别的常量与标准相同）" : n.hmac !== void 0 ? " HMAC-" + n.alg + "（密钥 " + q2(n.hmac) + "）" : " " + n.alg) + "，写成" + (n.out === "base64" ? " Base64" : "十六进制（" + (n.out === "HEX" ? "大写" : "小写") + "）");
+      return "第 " + no.get(n.of) + " 步按 " + (n.enc === "utf16le" ? "UTF-16（小端，每个字符两个字节）转成字节算" : "UTF-8 转成字节算") + (n.swap?.length || n.shifts ? "改过的 " + n.alg + "（" + [...n.swap?.length ? [swapText$1(n.swap)] : [], ...n.shifts ? ["左移的位数是 " + n.shifts.join("、")] : []].join("；") + "，别的常量与标准相同）" : n.hmac !== void 0 ? " HMAC-" + n.alg + "（密钥 " + q2(n.hmac) + "）" : " " + n.alg) + "，写成" + (n.out === "base64" ? " Base64" : "十六进制（" + (n.out === "HEX" ? "大写" : "小写") + "）");
     case "cipher":
       return "第 " + no.get(n.of) + " 步按 UTF-8 转成字节，用 " + cipherLabel(n) + " 加密（密钥 " + secretText(n.key) + (n.iv !== void 0 ? "，IV " + secretText(n.iv) : "") + "，" + (n.padding === "None" ? "不填充" : "填充 " + (n.padding === "Zero" ? "补 0" : n.padding)) + "）";
     case "unknown":
@@ -26851,9 +26892,10 @@ const OPS_READ = {
         swap.push({ from: x.from, to: x.to, ...x.text !== void 0 ? { text: x.text } : {} });
       }
     }
-    if (n.hmac !== void 0 && (!str$2(n.hmac, true) || n.enc !== void 0 || swap || !DIGESTS[n.alg].block)) return null;
+    if (n.shifts !== void 0 && (n.alg !== "MD5" || !isMd5Shifts(n.shifts))) return null;
+    if (n.hmac !== void 0 && (!str$2(n.hmac, true) || n.enc !== void 0 || swap || n.shifts !== void 0 || !DIGESTS[n.alg].block)) return null;
     const of = c(n.of);
-    return of ? { op: "digest", alg: n.alg, out: n.out, ...n.enc ? { enc: "utf16le" } : {}, ...swap ? { swap } : {}, ...n.hmac !== void 0 ? { hmac: n.hmac } : {}, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
+    return of ? { op: "digest", alg: n.alg, out: n.out, ...n.enc ? { enc: "utf16le" } : {}, ...swap ? { swap } : {}, ...n.shifts !== void 0 ? { shifts: [...n.shifts] } : {}, ...n.hmac !== void 0 ? { hmac: n.hmac } : {}, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
   },
   unknown: (n) => str$2(n.what) ? { op: "unknown", what: n.what } : null
 };
@@ -27246,7 +27288,7 @@ function describe(n) {
     case "slice":
       return describe(n.of) + "的第 " + (n.from + 1) + "～" + n.to + " 个字符";
     case "digest":
-      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : n.hmac !== void 0 ? "HMAC-" : "") + n.alg;
+      return describe(n.of) + "的 " + (n.swap?.length || n.shifts ? "改过的 " : n.hmac !== void 0 ? "HMAC-" : "") + n.alg;
     case "time":
       return "发请求时的时间（" + (n.unit === "s" ? "秒" : n.whole ? "毫秒，到整秒" : "毫秒") + "）";
     default:
@@ -27884,8 +27926,8 @@ function digestOf(T, depth, c) {
     for (const a of Object.keys(DIGESTS)) if (DIGESTS[a].size === f.size) kinds.push({ alg: a, fn: DIGESTS[a].fn, cost: 0 });
     for (const v of c.variants) {
       if (DIGESTS[v.alg].size !== f.size) continue;
-      const fn = swappedDigest(v.alg, v.swap);
-      if (fn) kinds.push({ alg: v.alg, swap: v.swap, fn, cost: 0.5 });
+      const fn = swappedDigest(v.alg, v.swap, v.shifts);
+      if (fn) kinds.push({ alg: v.alg, ...v.swap.length ? { swap: v.swap } : {}, ...v.shifts ? { shifts: v.shifts } : {}, fn, cost: 0.5 });
     }
     for (const k of kinds) for (const enc2 of [void 0, "utf16le"]) ways.push({ ...k, out: f.out, ...enc2 ? { enc: enc2 } : {}, cost: k.cost + (enc2 ? 0.5 : 0) });
   }
@@ -27894,8 +27936,8 @@ function digestOf(T, depth, c) {
     const bytes = w.fn(w.enc ? utf16leBytes(v) : new TextEncoder().encode(v));
     return w.out === "base64" ? base64Of$2(bytes) : w.out === "HEX" ? hexOf$1(bytes).toUpperCase() : hexOf$1(bytes);
   };
-  const nodeOf = (w, of, ev) => withNotes({ op: "digest", alg: w.alg, out: w.out, ...w.enc ? { enc: w.enc } : {}, ...w.swap ? { swap: w.swap } : {}, of, ev }, alphaNote(w.out));
-  const name = (w) => (w.swap ? "改过的 " : "") + w.alg + (w.enc ? "（按 UTF-16 转字节）" : "");
+  const nodeOf = (w, of, ev) => withNotes({ op: "digest", alg: w.alg, out: w.out, ...w.enc ? { enc: w.enc } : {}, ...w.swap ? { swap: w.swap } : {}, ...w.shifts ? { shifts: w.shifts } : {}, of, ev }, alphaNote(w.out));
+  const name = (w) => (w.swap || w.shifts ? "改过的 " : "") + w.alg + (w.enc ? "（按 UTF-16 转字节）" : "");
   const alphaNote = (fmt2) => fmt2 === "base64" ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 是标准写法")) : [];
   const out = [];
   for (const t of [...c.base, ...c.timed]) {
@@ -28202,20 +28244,20 @@ function differ(a, ca, b, cb, samples) {
 function variantsOf$1(inp) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const add = (alg, swap) => {
-    const k = alg + ":" + swap.map((x) => (x.from >>> 0) + ">" + (x.to >>> 0)).join(",");
-    if (!swap.length || seen.has(k)) return;
+  const add = (alg, swap, shifts) => {
+    const k = alg + ":" + swap.map((x) => (x.from >>> 0) + ">" + (x.to >>> 0)).join(",") + (shifts ? "/" + shifts.join(",") : "");
+    if (!swap.length && !shifts || seen.has(k)) return;
     seen.add(k);
-    out.push({ alg, swap });
+    out.push({ alg, swap, ...shifts ? { shifts } : {} });
   };
-  for (const v of inp.variants ?? []) add(v.alg, v.swap);
-  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps);
+  for (const v of inp.variants ?? []) add(v.alg, v.swap, v.shifts);
+  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps, k.shifts);
   return out.slice(0, 8);
 }
 function ruleVariants(n) {
   const out = [];
   const walk2 = (x) => {
-    if (x.op === "digest" && x.swap?.length) out.push({ alg: x.alg, swap: x.swap });
+    if (x.op === "digest" && (x.swap?.length || x.shifts)) out.push({ alg: x.alg, swap: x.swap ?? [], ...x.shifts ? { shifts: x.shifts } : {} });
     if ("of" in x) walk2(x.of);
     if (x.op === "concat") x.parts.forEach(walk2);
   };
@@ -29736,7 +29778,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BTqaMeTx.js",
+        "/assets/decoder-analysis.worker-sr6ywNNX.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -30470,7 +30512,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BTqaMeTx.js",
+          "/assets/decoder-analysis.worker-sr6ywNNX.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -31671,7 +31713,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BTqaMeTx.js",
+        "/assets/decoder-analysis.worker-sr6ywNNX.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -33014,7 +33056,7 @@ const FIELD_WHERE = { query: "query 参数 ", body: "请求体字段 ", form: "�
 const HASH_CALL = /^(md5|hex_?md5|sha1|sha256|sha512|sha3|sm3|hmac\w*|\w*hmac|sign\w*|\w*sign|signature|getSign\w*|digest|hash\w*)$/i;
 const cryptoBy = /* @__PURE__ */ new Map();
 function modifiedFindings() {
-  return [...cryptoBy.values()].map((c) => c.findings.filter((x) => x.status === "modified" && x.modified.length)).filter((x) => x.length);
+  return [...cryptoBy.values()].map((c) => c.findings.filter(isChanged)).filter((x) => x.length);
 }
 async function cryptoOf(sc, restored, code2) {
   const key2 = codeKey(sc, restored, code2);
@@ -43280,7 +43322,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
     findingsOf.set(sc, fs);
     variantsOf2.set(sc, variantsFromFindings(fs));
     if (fs.length) allFindings.push(fs);
-    for (const x of fs) if (x.status === "modified" && x.modified.length) modified.push({ sc, f: x });
+    for (const x of fs) if (isChanged(x)) modified.push({ sc, f: x });
   };
   for (const p of wasmOnly ? [] : prepared.slice(0, 8)) {
     await nearLiterals(p, v, salts, shapes, saltAt);
@@ -43466,10 +43508,17 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       out.push(say2(scriptLabel(sc) + " 里的 " + cv.label + ' 在页面里用固定输入 "abc" 核对过：' + (cv.result === "standard" ? "与标准 " + cv.algo + " 相同（这个字段是不是它算的，要在写入位置下断点看）" : "结果是 " + (cv.got ?? "") + "，与标准 " + cv.algo + " 不同。" + (hit ? "改的地方是：" + hit.changes.join("；") + "——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改" : mine.length ? "脚本里与标准不同的常量（" + mine.flatMap((k) => k.changes ?? []).slice(0, 4).join("；") + "）换进标准实现后，本地算出的结果与页面的仍然不同：别处也改了，改了哪里不确定" : known ? "脚本里认出的 " + cv.algo + " 常量都与标准相同，改的不是这些常量（移位、轮函数、填充或输出的写法），改了哪里不确定" : "脚本里没认出它的常量表（可能是运行时算出来的），改了哪里不确定"))));
     }
   }
-  for (const x of modified.slice(0, 4)) {
-    if (cryptoVectorsFor(x.sc).some((cv) => cv.algo === x.f.algo && cv.result !== "failed")) continue;
-    out.push(provLine("warn", scriptLabel(x.sc) + " 里像 " + x.f.algo + " 的" + x.f.part + "有 " + x.f.modified.length + " 个与标准不同：" + x.f.modified.slice(0, 3).map((m) => "0x" + m.expected.toString(16).padStart(8, "0") + " 写成了 0x" + m.found.toString(16).padStart(8, "0")).join("、") + "（没能在页面里用固定输入核对：改的是不是只有这几处不确定）"));
+  const h8 = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
+  const odd = /* @__PURE__ */ new Set();
+  for (const { sc, f: x } of modified) {
+    if (odd.size >= 4) break;
+    if (cryptoVectorsFor(sc).some((cv) => cv.algo === x.algo && cv.result !== "failed")) continue;
+    const like = scriptLabel(sc) + " 里像 " + x.algo + " 的";
+    if (x.modified.length) odd.add(like + x.part + "有 " + x.modified.length + " 个与标准不同：" + x.modified.slice(0, 3).map((m) => h8(m.expected) + " 写成了 " + h8(m.found)).join("、"));
+    if (x.order) odd.add(like + x.part + "先后与标准不同：依次是 " + x.order.map(h8).join("、"));
+    if (x.shifts) odd.add(like + "左移位数与标准不同：" + x.shifts.join("、"));
   }
+  for (const text of odd) out.push(provLine("warn", text + "（没能在页面里用固定输入核对：改的是不是只有这几处不确定）"));
   return out;
 }
 function wholeStamp(v, at) {

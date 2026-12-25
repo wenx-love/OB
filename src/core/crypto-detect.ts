@@ -117,6 +117,10 @@ export interface CryptoFinding {
   anchor: number;
   /** 数值都在、但在代码里的先后与标准不同时：第一个写的是哪个值（2026-12-25 mashangpa 第 10 题：MD5 的四个初始值倒着赋，标准库算不出同样的结果） */
   startsWith?: number;
+  /** 2026-12-25：同上，代码里全部初始值的先后（MD5、SHA-1、SHA-256、SM3）：照它排的变体拿去算（field-verdict.ts 的 variantsFromFindings） */
+  order?: number[];
+  /** 2026-12-25：MD5 的左移位数和标准不同时，代码里的 16 个（每轮 4 个） */
+  shifts?: number[];
   /** 说明另写（不用 findingNote 的通用写法） */
   note?: string;
 }
@@ -270,7 +274,20 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
     const vals = (n as t.ArrayExpression).elements.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
     return vals.filter((v) => v !== null).length < 64 ? null : vals;
   };
+  // MD5 的左移位数：轮常量所在的那次调用里另一个 1～31 的数（FF(a, b, c, d, x[0], 7, 0xd76aa478)），或者写成一张表
+  const beside: { i: number; args: t.Node[] }[] = [];
+  const smallVars = new Map<string, number | null>();
+  const shiftTables: number[][] = [];
   traverseLight(ast, {
+    VariableDeclarator(p: NodePath<t.VariableDeclarator>) {
+      const { id, init } = p.node;
+      if (!t.isIdentifier(id) || !t.isNumericLiteral(init) || !isShift(init.value)) return;
+      smallVars.set(id.name, (smallVars.get(id.name) ?? init.value) === init.value ? init.value : null);
+    },
+    ArrayExpression(p: NodePath<t.ArrayExpression>) {
+      const s = shiftTable(p.node);
+      if (s) shiftTables.push(s);
+    },
     NumericLiteral(p: NodePath<t.NumericLiteral>) {
       // 小的数既不是哪一组的标准值，也不当改过的常量
       const v = p.node.value;
@@ -284,6 +301,11 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       if (iv.node.start == null) return;
       const { key, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
+      const i = MD5_T.indexOf(iv.value >>> 0);
+      if (i >= 0) {
+        const up = p.parentPath.isUnaryExpression() ? p.parentPath.parentPath : p.parentPath;
+        if (up?.isCallExpression() && (up.node.arguments as t.Node[]).includes(iv.node)) beside.push({ i, args: (up.node.arguments as t.Node[]).filter((a) => a !== iv.node) });
+      }
     },
     StringLiteral(p: NodePath<t.StringLiteral>) {
       const v = p.node.value;
@@ -338,11 +360,18 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   };
   for (const list of byFn.values()) {
     const before = out.length;
-    for (const g of GROUPS) { const f = groupIn(g, list); if (f) out.push(f); }
+    for (const g of GROUPS) {
+      const f = groupIn(g, list);
+      if (!f) continue;
+      if (f.status === 'standard' && g.part === '初始值' && (g.algo === 'SHA-256' || g.algo === 'SM3')) { const o = outOfOrder(g.values, list); if (o) f.order = o; }
+      out.push(f);
+    }
     const sha1Here = list.some((l) => l.value === 0xc3d2e1f0) || out.slice(before).some((f) => f.algo === 'SHA-1');
     const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
-    if (init) { if (init.status === 'standard') { const at = firstOutOfOrder(sha1Here ? SHA1_INIT : MD5_INIT, list); if (at !== null) init.startsWith = at; } out.push(init); }
+    if (init) { if (init.status === 'standard') { const o = outOfOrder(sha1Here ? SHA1_INIT : MD5_INIT, list); if (o) { init.startsWith = o[0]; init.order = o; } } out.push(init); }
   }
+  const md5s = out.filter((f) => f.algo === 'MD5');
+  if (md5s.length) { const s = shiftsBeside(beside, smallVars) ?? shiftTables.find((x) => x.some((v, i) => v !== MD5_SHIFTS[i])); if (s) for (const f of md5s) f.shifts = s; }
   // 常量表：数组字面量按下标比（至少一半对上才算）
   for (const a of arrays) {
     for (const tb of TABLES) {
@@ -375,16 +404,43 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   return out.sort((a, b) => a.anchor - b.anchor);
 }
 
-/** 这几个值按代码里第一次出现的先后排，和标准的先后不同时给出第一个写的值；相同给 null */
-function firstOutOfOrder(std: number[], list: Lit[]): number | null {
+/** MD5 每轮的 4 个左移位数（4 个一组循环） */
+const MD5_SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+const isShift = (v: number): boolean => Number.isInteger(v) && v >= 1 && v <= 31;
+/** 64 个（每 16 个里 4 个一组重复）、16 个、4 组各 4 个的左移位数表，都写成 16 个；不像的 null。16 个的至少 4 个和标准的在同一个位置（别的表也会碰巧全是小的数） */
+function shiftTable(n: t.ArrayExpression): number[] | null {
+  const nums = (a: t.ArrayExpression): number[] | null => { const v = a.elements.map((e) => (t.isNumericLiteral(e) ? e.value : 0)); return v.every(isShift) ? v : null; };
+  const len = n.elements.length;
+  if (len !== 4 && len !== 16 && len !== 64) return null;
+  let v: number[] | null;
+  if (len === 4) { const rows = n.elements.map((e) => (t.isArrayExpression(e) && e.elements.length === 4 ? nums(e) : null)); v = rows.every((r) => r) ? (rows as number[][]).flat() : null; } else v = nums(n);
+  if (!v) return null;
+  if (len === 64) { const all = v; return all.every((x, i) => x === all[(i & 48) + (i & 3)]) ? Array.from({ length: 16 }, (_, k) => all[(k >> 2) * 16 + (k & 3)]) : null; }
+  return v.filter((x, i) => x === MD5_SHIFTS[i]).length >= 4 ? v : null;
+}
+/** 从轮常量旁边的数认左移位数：16 个位置都要有、同一个位置各处一样、和标准的不同；不然 null */
+function shiftsBeside(at: { i: number; args: t.Node[] }[], vars: Map<string, number | null>): number[] | null {
+  const out: number[] = [];
+  for (const { i, args } of at) {
+    const v = args.flatMap((a) => { const x = t.isNumericLiteral(a) ? a.value : t.isIdentifier(a) ? vars.get(a.name) : null; return typeof x === 'number' && isShift(x) ? [x] : []; });
+    const k = (i >> 4) * 4 + (i & 3);
+    if (v.length !== 1 || (out[k] !== undefined && out[k] !== v[0])) return null;
+    out[k] = v[0];
+  }
+  return Array.from({ length: 16 }, (_, k) => out[k]).every((x) => x !== undefined) && out.some((x, k) => x !== MD5_SHIFTS[k]) ? out : null;
+}
+
+/** 这几个值按代码里第一次出现的先后排，和标准的先后不同时给出代码里的先后；相同给 null */
+function outOfOrder(std: number[], list: Lit[]): number[] | null {
   const want = std.map((v) => v >>> 0), seen: number[] = [];
   for (const l of [...list].sort((a, b) => a.start - b.start)) if (!l.wide && want.includes(l.value) && !seen.includes(l.value)) seen.push(l.value);
-  return seen.every((v, i) => v === want[i]) ? null : seen[0];
+  return seen.every((v, i) => v === want[i]) ? null : seen;
 }
 
 /** 写在右栏行末的说明 */
 export function findingNote(f: CryptoFinding): string {
   if (f.note) return f.note;
+  if (f.shifts && f.status === 'standard' && f.startsWith === undefined) return '识别：' + f.algo + ' 的' + f.part + '（' + f.matched + '/' + f.total + ' 与标准相同），但左移的位数和标准不同（这里是 ' + f.shifts.join('、') + '）：多半是改过的 MD5，标准库算不出同样的结果';
   if (f.startsWith !== undefined) return '识别：' + f.algo + ' 的' + f.part + '，' + f.total + ' 个数值与标准相同，但先后不同（标准从 ' + hex(MD5_INIT[0]) + ' 写起，这里从 ' + hex(f.startsWith) + ' 写起）：多半是改过的 ' + f.algo + '，标准库算不出同样的结果，要照这里的先后赋值';
   if (f.status === 'standard') return '识别：' + f.algo + ' 的' + f.part + '（' + f.matched + '/' + f.total + ' 与标准相同）';
   if (f.status === 'partial') return '识别：像 ' + f.algo + ' 的' + f.part + '（只找到 ' + f.matched + '/' + f.total + ' 个，其余可能是运行时算的或被拆开写的）';
