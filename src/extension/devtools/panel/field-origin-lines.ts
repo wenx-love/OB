@@ -86,6 +86,7 @@ export async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, aliv
     if (dec && (dec.text.trim().length >= 16 || /^[[{]/.test(dec.text.trim()))) {
       out.push(provHead('ok', '加密方式', '没有加密，只是编码（' + dec.steps.join(' → ') + '之后就是读得通的文本）'));
       out.push(bodyBlock(dec.text, { plain: true }));
+      res.encoded = dec.text;
       return settled();
     }
   }

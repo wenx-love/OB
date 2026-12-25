@@ -396,9 +396,11 @@ function orderedSubsets<T>(items: T[], maxLen: number): T[][] {
 
 /**
  * 用 atoms（请求里的值、参数拼出来的串、脚本里的字面量）按常见的拼法重算，找出与 value 完全相同的一种。
- * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试
+ * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试。
+ * maxMs 是每一遍（常见的、少见的、截取的）各自的时间；totalMs：几遍加起来最多多少毫秒（不给就不限）
  */
-export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], opts: { maxMs?: number; shapes?: readonly string[][] } = {}): DigestSearch {
+export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], given: { maxMs?: number; totalMs?: number; shapes?: readonly string[][] } = {}): DigestSearch {
+  const until = given.totalMs === undefined ? Infinity : Date.now() + given.totalMs, opts = { ...given, until };
   const shape = valueShape(value);
   if (!shape.bytes || !shape.enc) return { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
   const n = shape.bytes.length, hexed = shape.enc === 'hex' || shape.enc === 'HEX';
@@ -409,7 +411,7 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
   const rare: TryKind[] = first.match ? [] : rareDigests(n).map((x) => ({ k: kindOf(x), sliced: false }));
   const plus = (b: DigestSearch): DigestSearch => ({ match: b.match, kinds: [...first.kinds, ...b.kinds], tried: first.tried + b.tried, ms: first.ms + b.ms, timedOut: first.timedOut || b.timedOut });
   if (rare.length) first = plus(digestPass(value, shape, atoms, rare, { ...opts, maxMs: Math.min(opts.maxMs ?? 1500, RARE_MS) }));
-  if (first.match || !hexed) return first;
+  if (first.match || !hexed || Date.now() > until) return first;
   // 2026-12-25：整段的都对不上，再试更长的摘要里截取的一段。另给时间，不占整段的：普通的 MD5 签名找得和以前一样快
   const had = new Set(whole.map((x) => x.k.name));
   const cut: TryKind[] = [...cutDigests(n).map(kindOf), ...(cutDigests(n).length ? extra.filter((k) => k.size > n) : [])].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
@@ -419,7 +421,7 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
 }
 interface TryKind { k: DigestKind; sliced: boolean }
 /** 用这几种摘要把各种拼法试一遍 */
-function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryKind[], opts: { maxMs?: number; shapes?: readonly string[][] }): DigestSearch {
+function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryKind[], opts: { maxMs?: number; until: number; shapes?: readonly string[][] }): DigestSearch {
   let t0 = Date.now();
   const began = t0;
   const maxMs = opts.maxMs ?? 1500;
@@ -445,8 +447,8 @@ function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryK
   };
   let ticks = 0;
   // 一次要算好几种摘要的（截取的那一遍，里面有慢的 SHA-512）勤看钟，不然会超出给它的时间一大截
-  const every = kinds.length > 3 ? 15 : 255;
-  const late = (): boolean => { if ((++ticks & every) === 0 && Date.now() - t0 > maxMs) res.timedOut = true; return res.timedOut; };
+  const every = kinds.length > 3 || opts.until !== Infinity ? 15 : 255;
+  const late = (): boolean => { if ((++ticks & every) === 0) { const now = Date.now(); if (now - t0 > maxMs || now > opts.until) res.timedOut = true; } return res.timedOut; };
   /** 这段输入用每一种摘要算一次（可以带 HMAC 的密钥、套两层） */
   const tryMsg = (parts: (Atom | { sep: string })[], msg: Bytes, hmacKey?: Atom): DigestMatch | null => {
     for (const { k, sliced } of kinds) {
@@ -491,7 +493,7 @@ function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryK
   const lineKeys = [...small.filter((a) => a.text.length >= 6 && a.text.length <= 128), ...keyLike(salts).slice(0, 40)];
   const tryLines = (): DigestMatch | null => {
     if (!lineUrls.length || !lineRest.length) return null;
-    const deadline = Date.now() + 700;
+    const deadline = Math.min(Date.now() + 700, opts.until);
     const orders: Atom[][] = [];
     for (const u of lineUrls) {
       for (const a of lineRest) orders.push([u, a], [a, u]);
@@ -515,7 +517,7 @@ function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryK
    * 字面量、分隔符都照代码，空位里填这次请求里的值，一层、两层都试。空位越多，拿来填的值越少。自己限时 700 毫秒，不占后面的时间
    */
   const tryShapes = (shapes: readonly string[][]): DigestMatch | null => {
-    const deadline = Date.now() + 700, rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
+    const deadline = Math.min(Date.now() + 700, opts.until), rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
     const main = rest.filter((a) => a.kind === 'whole' && a.how && ['path', 'body', 'search'].includes(a.how.k) && !('without' in a.how)), short = small.filter((a) => !stamped.includes(a));
     const uniq = (l: Atom[], max: number): Atom[] => [...new Set(l)].slice(0, max);
     const fill = [[], uniq([...stamped, ...rest], 60), uniq([...stamped, ...main, ...rest], 40), uniq([...stamped, ...main, ...short, ...rest], 14), uniq([...stamped, ...main, ...short], 7), uniq([...stamped, ...main, ...short], 5)];

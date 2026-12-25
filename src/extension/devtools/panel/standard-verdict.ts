@@ -36,7 +36,7 @@ import { cookieTwinLines, envelopeScriptsFor, uuidVerdictLines } from './field-o
 import { localHitLines } from './decrypt-lines.js';
 import { goneLines, startCallRecording } from './call-recording.js';
 import { noteRecipe } from './analysis-store.js';
-import { type FoundWriter, btoaInCode, cipherPipe, digestPipe, fieldSamples, leadWith, searchLeadFor, searchLeadLines, writerScripts } from './field-custom.js';
+import { type FoundWriter, btoaInCode, cipherPipe, digestPipe, encodedPipe, fieldSamples, leadWith, searchLeadFor, searchLeadLines, writerScripts } from './field-custom.js';
 import { type WasmLead, wasmModuleMatcher } from './field-wasm.js';
 
 type Prepared = { sc: Script; restored: boolean; code: string; writers: FieldWriter[] };
@@ -71,6 +71,28 @@ export async function noteDigest(r: NetworkRequestInfo, f: WireField, prepared: 
   if (!m || !alive()) return;
   if (m.recipe) noteRecipe(r, f, m.recipe);
   if (m.std) await digestPipe(r, f, m.std, m.parts ?? [], prepared, alive);
+}
+
+/** 解开的文本里有没有像摘要的一段（十六进制、Base64，长度是摘要的） */
+export const holdsDigest = (text: string): boolean => (text.match(/[A-Za-z0-9+/_-]{16,}={0,2}/g) ?? []).some((x) => canBeDigest(valueShape(x)));
+/**
+ * 2026-12-25：只是编码的值，解开的文本里套着摘要的：摘要的输入、盐用写入位置附近的字面量和这一页的几个请求核对，写成管线。写不成的返回空的
+ */
+export async function encodedLines(r: NetworkRequestInfo, f: WireField, prepared: Prepared[], alive: () => boolean): Promise<HTMLElement[]> {
+  const smp = fieldSamples(r, f);
+  if (smp.length < 2) return [];
+  const salts: Atom[] = [], nums: string[] = [];
+  for (const p of prepared.slice(0, 8)) {
+    await nearLiterals(p, f.value, salts, [], new Map());
+    if (!alive()) return [];
+    const got = await localTry<string[]>({ job: 'num-literals', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
+    if (!alive()) return [];
+    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
+    await cryptoOf(p.sc, p.restored, p.code);
+    if (!alive()) return [];
+  }
+  const lines = await encodedPipe(r, f, smp, [...salts.map((x) => x.text), ...nums], writerScripts(prepared), [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged));
+  return alive() ? lines : [];
 }
 
 /**
@@ -261,7 +283,7 @@ export async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, pre
       if (h.text !== null) { out.push(provHead('info', '解开后的明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {})); out.push(bodyBlock(h.text, { plain: true })); }
       // 2026-12-25 加密识别升级第 1.4 步：明文怎么由请求里的值拼成的，写成管线，用各个请求核对
       if (smp.length >= 2) progress('正在用这一页带「' + f.path + '」的 ' + smp.length + ' 个请求核对明文是怎么拼的…');
-      out.push(...await cipherPipe(r, f, h, smp, [...salts.map((x) => x.text), ...numLits], writerScripts(prepared)));
+      out.push(...await cipherPipe(r, f, h, smp, [...salts.map((x) => x.text), ...numLits], writerScripts(prepared), modified.map((x) => x.f)));
       if (!alive()) return null;
       return out;
     }

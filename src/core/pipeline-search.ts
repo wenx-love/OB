@@ -17,7 +17,8 @@
  */
 import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
-import { cutDigests, rareDigests, variantsFromFindings } from './field-verdict.js';
+import { cutDigests, digestsOfSize, keyLike, rareDigests, recomputeDigest, valueShape, variantsFromFindings, type Atom, type DigestKind, type DigestMatch } from './field-verdict.js';
+import { digestStdOf } from './digest-pipeline.js';
 import { cipherLabel, cipherSpec, fromTable, isB64Table, isCipherSpec, openText, runPipeline, stepsOf, toTable, verifyPipeline, type CipherSpec, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
@@ -203,6 +204,11 @@ interface Ctx {
   cut: boolean;
   memo: Map<string, Cand[]>;
   tried: number;
+  /** 正在解释的这一段外面的几层（解开以后的文字）：里面写着的时间也当摘要的来源 */
+  around: Vals[];
+  /** 拼了盐的摘要：看过的几段、一共用了多少毫秒（saltedDigestOf） */
+  salted: Map<string, Cand[]>;
+  saltedMs: number;
 }
 const over = (c: Ctx): boolean => { if (c.cut) return true; if (c.now() > c.deadline) c.cut = true; return c.cut; };
 
@@ -628,6 +634,12 @@ function splitGap(g: Vals, depth: number, c: Ctx): Cand | null {
   return best;
 }
 
+/** 各次都正好是一个来源的值 */
+function wholeTerm(col: Vals, c: Ctx): Cand | null {
+  const t = c.pool.find((x) => x.vals.every((v, i) => v === col[i]));
+  return t ? { node: attach(t.node, t.notes), cost: t.cost + (t.notes.length - (t.over ?? 0)) * 5, ...(t.clocks ? { clocks: t.clocks } : {}), unknown: false } : null;
+}
+
 /**
  * 各次都有同样几个分隔符（字母数字、Base64 的 + / = 以外的字符，或者脚本里这样的字面量）：按它切开，各段分别解释
  * （「a.b.c」几段 Base64 用点连起来这类）。每一段都要解释得了
@@ -651,7 +663,8 @@ function splitOnSeps(g: Vals, depth: number, c: Ctx): Cand | null {
       const col = pieces.map((p) => p[j]);
       if (allSame(col)) { if (col[0]) parts.push(constCand(col[0], c)); continue; }
       const tm = solveTime(col, c);
-      const sub = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] : undefined;
+      // 2026-12-25（{"ts":…,"page":"1","sign":"摘要"}）：不到 4 个字符的一段，各次都正好是一个来源的值就是它；长的先往里剥，剥不出的去掉两头的引号这类再剥（不多算一层）
+      const sub = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] ?? splitGap(col, depth, c) : wholeTerm(col, c);
       if (!sub || (sub.clocks && clocks && sub.clocks.some((x, i) => x !== clocks![i]))) { ok = false; break; }
       clocks ??= sub.clocks;
       parts.push(sub);
@@ -801,8 +814,8 @@ function peelXor(T: Vals, depth: number, c: Ctx): Cand[] {
  * 2026-12-14（match/1：md5(时间) + "丨" + 时间/1000）：值里直接有发请求的时间（10 位的秒、13 位的毫秒）时，它也当摘要的来源：
  * 同一单位的，再加换个单位的（秒的换成「毫秒、到整秒」，毫秒的换成秒）。各样本按从前数、从后数第几段 10 位或 13 位的数字对齐
  */
-function timedTerms(c: Ctx): Term[] {
-  const runs = c.samples.map((s) => [...s.value.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
+function timedTerms(c: Ctx, texts0: Vals = c.samples.map((s) => s.value)): Term[] {
+  const runs = texts0.map((s) => [...s.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
   const out: Term[] = [];
   const seen = new Set<string>();
   for (let k = 0; k < Math.min(runs[0].length, 3); k++) {
@@ -902,6 +915,77 @@ function cutDigestOf(T: Vals, c: Ctx): Cand[] {
   return out;
 }
 
+/** 套在一段文字里的摘要：最多看几段、一共最多另用多少毫秒 */
+const SALTED_MAX = 3, SALTED_MS = 1500;
+/** 这样找到的摘要写的依据：它输入里的常量只从脚本的字面量里来（litsOf 靠它认；记录到的摘要实参里的常量看得见，不算） */
+const SALTED_EV = '用请求里的值和脚本里的字面量重算，各次都等于这一段';
+/**
+ * 2026-12-25：一段更长的文字里套着的摘要，输入里拼了脚本的字面量（page|MD5(kw + 盐)、{"sign":HMAC(kw, 密钥)}，外面再 Base64 或 AES）。
+ * 整个值就是这个摘要的由面板重算（recomputeDigest）；这里只看里面的一段，用同一套拼法：拿一个请求找，别的请求都逐字对得上才算。
+ * 只在别的都解释不了时才试，另给时间
+ */
+function saltedDigestOf(T: Vals, c: Ctx): Cand[] {
+  const mk = key(T), had = c.salted.get(mk);
+  if (had) return had;
+  if (c.salted.size >= SALTED_MAX || T.every((v, i) => v === c.samples[i].value) || T.some((v) => v.length !== T[0].length)) return [];
+  const shapes = T.map(valueShape), enc = shapes[0].enc, size = shapes[0].bytes?.length ?? 0, hexed = enc === 'hex' || enc === 'HEX';
+  if ((!hexed && enc !== 'base64') || shapes.some((x) => x.bytes?.length !== size) || !(digestsOfSize(size).some((x) => x !== 'CRC32') || (hexed && size === 8))) return [];
+  c.salted.set(mk, []);
+  const seen = new Set<string>();
+  const terms = [...c.base, ...c.timed, ...c.around.flatMap((x) => timedTerms(c, x))].filter((t) => {
+    if (t.node.op === 'join' && t.node.sep !== '' && t.node.sep !== '&') return false;
+    const k = shape(t.node) + key(t.vals);
+    return t.vals.every((v) => v !== '') && !seen.has(k) && !!seen.add(k);
+  });
+  const salts = keyLike(c.consts.filter((x) => x.length >= 2 && x.length <= 1024 && /[\p{L}\p{N}]/u.test(x)).map((text) => ({ label: '字面量 ' + q(text), text, kind: 'salt' as const })));
+  const extra = c.variants.flatMap((v): DigestKind[] => {
+    const fn = swappedDigest(v.alg, v.swap, v.shifts), d = DIGESTS[v.alg];
+    return fn ? [{ name: '改过的 ' + v.alg, fn, size: d.size, block: d.block, changes: ['常量'], alg: v.alg, swaps: v.swap, ...(v.shifts ? { shifts: v.shifts } : {}) }] : [];
+  });
+  // 先拿各个来源的值最分得开的那个请求找：page 和 size 都是 1 的请求上，找到的可能是另一个
+  const order = T.map((_, i) => ({ i, n: new Set(terms.map((t) => t.vals[i])).size })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.i);
+  let out: Cand[] = [];
+  for (const i of order.slice(0, 2)) {
+    const left = SALTED_MS - c.saltedMs, t0 = c.now();
+    if (left < 50) break;
+    const atoms = terms.map((t): Atom => ({ label: describe(t.node), text: t.vals[i], ...(t.node.op === 'field' || t.node.op === 'time' ? { kind: 'field', where: 'query', ...(t.node.op === 'field' ? { name: t.node.name } : {}) } : { kind: t.node.op === 'path' ? 'whole' : 'canon' }) }));
+    const m = recomputeDigest(T[i], [...atoms, ...salts], extra, { maxMs: Math.min(left, 500), totalMs: left }).match;
+    if (m) out = saltedNodes(m, T, i, terms, c);
+    const used = c.now() - t0;
+    c.saltedMs += used;
+    c.deadline += used;
+    if (!m || out.length) break;
+  }
+  c.salted.set(mk, out);
+  return out;
+}
+/** 在第 at 个请求上找到的拼法写成管线：同一段有几个来源的值在那个请求上一样时逐个换着试，留各次都对得上的那一种 */
+function saltedNodes(m: DigestMatch, T: Vals, at: number, terms: Term[], c: Ctx): Cand[] {
+  const std = digestStdOf({ ...m, inner: undefined });
+  if (!std) return [];
+  interface Part { node: IrNode; cost: number; clocks?: number[] }
+  const lit = (text: string): Part => { const x = constCand(text, c); return { node: x.node, cost: x.cost }; };
+  const from = (a: Atom | { sep: string }): Part[] => ('sep' in a ? [lit(a.sep)] : [...(a.kind === 'salt' ? [lit(a.text)] : []),
+    ...terms.filter((t) => t.vals[at] === a.text).map((t) => ({ node: attach(t.node, t.notes), cost: t.cost + (t.notes.length - (t.over ?? 0)) * 5, ...(t.clocks ? { clocks: t.clocks } : {}) }))]);
+  const slots = [...m.parts, ...(m.inner?.tail ? [m.inner.tail] : [])].filter((p) => !('sep' in p) || p.sep).map(from);
+  const total = slots.reduce((x, l) => x * l.length, 1);
+  const notes = std.out === 'base64' ? b64Notes(T, false, true).filter((x) => x.startsWith('Base64 是标准写法')) : [];
+  const join = (l: IrNode[]): IrNode => (l.length === 1 ? l[0] : { op: 'concat', sep: '', parts: l, ev: '摘要的输入由这几段依次拼成' });
+  for (let k = 0; k < Math.min(total, 64); k++) {
+    let r = k;
+    const pick = slots.map((l) => { const x = l[r % l.length]; r = Math.floor(r / l.length); return x; });
+    const clocks = pick.find((x) => x.clocks)?.clocks;
+    if (pick.some((x) => x.clocks && x.clocks.some((v, i) => v !== clocks![i]))) continue;
+    const nodes = pick.map((x) => x.node), tail = m.inner?.tail ? nodes.pop() : undefined;
+    const of: IrNode = m.inner ? join([{ op: 'digest', alg: m.inner.kind.name as DigestName, out: m.inner.upper ? 'HEX' : 'hex', of: join(nodes), ev: '里面一层摘要' }, ...(tail ? [tail] : [])]) : join(nodes);
+    const d = withNotes({ op: 'digest', alg: std.alg, out: std.out, ...(std.swap ? { swap: std.swap } : {}), ...(std.shifts ? { shifts: std.shifts } : {}), ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of, ev: SALTED_EV } as IrNode, notes);
+    const node: IrNode = std.slice ? { op: 'slice', from: std.slice.from, to: std.slice.to, of: d, ev: '各次都是这个摘要的十六进制里的同一段' } : d;
+    if (!T.every((v, i) => { const x = runPipeline(node, c.samples[i], { clock: clocks?.[i] }); return 'value' in x && x.value === v; })) continue;
+    return [{ node, cost: pick.reduce((x, p) => x + p.cost, 3), ...(clocks ? { clocks } : {}), unknown: false }];
+  }
+  return [];
+}
+
 /** 2026-12-25：值是密文的字节：各次都用给的密钥解得开、再加密回去一样的，明文接着解释（不算多一层：外面一定还有 Base64 或十六进制） */
 function peelCipher(T: Vals, depth: number, c: Ctx): Cand[] {
   const out: Cand[] = [];
@@ -921,6 +1005,8 @@ function explain(T: Vals, depth: number, c: Ctx): Cand[] {
   if (had) return had;
   c.memo.set(mk, []);
   const all: Cand[] = [];
+  c.around.push(T);
+  try {
   // 解得开、明文也解释得了的：别的写法不用再试
   if (c.ciphers.length) { all.push(...peelCipher(T, depth, c)); if (all.some((x) => !x.unknown)) { const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8); c.memo.set(mk, got); return got; } }
   // 乱码（异或的结果、摘要、密文的字节）：只试和字面量异或
@@ -937,7 +1023,9 @@ function explain(T: Vals, depth: number, c: Ctx): Cand[] {
     if (!over(c)) all.push(...peelXor(T, depth, c));
     if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
     if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
+    if (!over(c) && all.every((x) => x.unknown)) all.push(...saltedDigestOf(T, c));
   }
+  } finally { c.around.pop(); }
   const seen = new Set<string>();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => { const k = shape(x.node); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
   c.memo.set(mk, out);
@@ -1104,15 +1192,17 @@ export function needsScript(note: string): boolean {
   return note.endsWith(OTHER_LIT) || note === CUT_NOTE || note.includes('是写死的，还是从它算出来的') || note.includes('在脚本里没找到');
 }
 /** 管线用到的、要靠脚本字面量才搜得出的：异或的密钥、减去的数、多个字符的分隔符（单个字符的分隔符、别的常量不靠字面量也搜得出） */
-function litsOf(n: IrNode, out = new Set<string>()): Set<string> {
+function litsOf(n: IrNode, out = new Set<string>(), salted = false): Set<string> {
+  if (salted && n.op === 'const') out.add('k:' + n.value);
+  salted ||= n.op === 'digest' && n.ev === SALTED_EV;
   if (n.op === 'xor') out.add('k:' + n.key);
   if (n.op === 'digest' && n.hmac !== undefined) out.add('k:' + n.hmac);
   if (n.op === 'base64' && n.table) out.add('k:' + n.table);
   if (n.op === 'cipher') out.add('c:' + JSON.stringify(cipherSpec(n)));
   if (n.op === 'time' && n.minus) out.add('m:' + n.minus);
   if (n.op === 'const' && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add('s:' + n.value);
-  if ('of' in n) litsOf(n.of, out);
-  if (n.op === 'concat') { if (n.sep.length >= 2) out.add('s:' + n.sep); for (const p of n.parts) litsOf(p, out); }
+  if ('of' in n) litsOf(n.of, out, salted);
+  if (n.op === 'concat') { if (n.sep.length >= 2) out.add('s:' + n.sep); for (const p of n.parts) litsOf(p, out, salted); }
   return out;
 }
 /** a 用到的这类字面量 b 都用到了（换一页时把 b 的字面量交给搜索，a 也搜得出来） */
@@ -1244,7 +1334,7 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   const c: Ctx = {
     samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), tables: [...new Set([...(inp.tables ?? []), ...consts].filter(isB64Table))].slice(0, 16), ciphers: (inp.ciphers ?? []).filter((x) => isCipherSpec(x)).map(cipherSpec).slice(0, 4), sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
-    deadline: t0 + (inp.budgetMs ?? 300), now, cut: false, memo: new Map(), tried: 0,
+    deadline: t0 + (inp.budgetMs ?? 300), now, cut: false, memo: new Map(), tried: 0, around: [], salted: new Map(), saltedMs: 0,
   };
   buildPool(c);
   c.timed = timedTerms(c);

@@ -213,11 +213,21 @@ const CIPHER_PIPE_MS = 1500;
  * 2026-12-25 加密识别升级第 1.4 步：在一个值上解开的分组加密（cipher-search.ts）写成管线——各个请求的值都解开，明文用请求里的值解释，再加密回去逐字比。
  * 写不成的（密钥只在页面闭包里读到、IV 每次随机、明文里有请求里没有的东西……）返回空的，照原来的显示
  */
-export async function cipherPipe(r: NetworkRequestInfo, f: WireField, hit: CipherHit, samples: IrSample[], consts: string[], scripts: RuleScript[]): Promise<HTMLElement[]> {
+export async function cipherPipe(r: NetworkRequestInfo, f: WireField, hit: CipherHit, samples: IrSample[], consts: string[], scripts: RuleScript[], findings: CryptoFinding[] = []): Promise<HTMLElement[]> {
   const spec = cipherSpecOf(hit);
   if (!spec || samples.length < 2) return [];
-  const sl = await searchLeadFor(f, samples, consts, { ciphers: [spec], maxMs: CIPHER_PIPE_MS });
+  const sl = await searchLeadFor(f, samples, consts, { ciphers: [spec], findings, maxMs: CIPHER_PIPE_MS });
   if (!sl || sl.verdict.unknown || sl.verdict.exact !== sl.verdict.n || !cipherOf(sl.root)) return [];
+  if (analyzed(sl.verdict)) notePipe(r, f, sl.root, sl.samples, sl.clocks);
+  return pipeBlock(r, f, sl.root, sl.verdict, sl.samples, sl.clocks, scripts);
+}
+/**
+ * 2026-12-25：只是编码的值（Base64 的 page|MD5(kw + 盐)），解开的文本里套着摘要的：各个请求都解开，文本怎么由请求里的值和脚本里的字面量拼成的写成管线。
+ * 有一段解释不了、里面没有摘要的返回空的，照原来的显示
+ */
+export async function encodedPipe(r: NetworkRequestInfo, f: WireField, samples: IrSample[], consts: string[], scripts: RuleScript[], findings: CryptoFinding[]): Promise<HTMLElement[]> {
+  const sl = await searchLeadFor(f, samples, consts, { findings, maxMs: CIPHER_PIPE_MS });
+  if (!sl || sl.verdict.unknown || sl.verdict.exact !== sl.verdict.n || !stepsOf(sl.root).some((n) => n.op === 'digest')) return [];
   if (analyzed(sl.verdict)) notePipe(r, f, sl.root, sl.samples, sl.clocks);
   return pipeBlock(r, f, sl.root, sl.verdict, sl.samples, sl.clocks, scripts);
 }

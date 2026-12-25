@@ -7322,7 +7322,8 @@ function orderedSubsets(items, maxLen) {
   walk2(0, []);
   return out;
 }
-function recomputeDigest(value, atoms, extra = [], opts = {}) {
+function recomputeDigest(value, atoms, extra = [], given = {}) {
+  const until = given.totalMs === void 0 ? Infinity : Date.now() + given.totalMs, opts = { ...given, until };
   const shape2 = valueShape(value);
   if (!shape2.bytes || !shape2.enc) return { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
   const n = shape2.bytes.length, hexed = shape2.enc === "hex" || shape2.enc === "HEX";
@@ -7332,7 +7333,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const rare = first.match ? [] : rareDigests(n).map((x) => ({ k: kindOf$2(x), sliced: false }));
   const plus = (b) => ({ match: b.match, kinds: [...first.kinds, ...b.kinds], tried: first.tried + b.tried, ms: first.ms + b.ms, timedOut: first.timedOut || b.timedOut });
   if (rare.length) first = plus(digestPass(value, shape2, atoms, rare, { ...opts, maxMs: Math.min(opts.maxMs ?? 1500, RARE_MS) }));
-  if (first.match || !hexed) return first;
+  if (first.match || !hexed || Date.now() > until) return first;
   const had = new Set(whole.map((x) => x.k.name));
   const cut2 = [...cutDigests(n).map(kindOf$2), ...cutDigests(n).length ? extra.filter((k) => k.size > n) : []].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
   if (!cut2.length) return first;
@@ -7385,9 +7386,12 @@ function digestPass(value, shape2, atoms, kinds, opts) {
     return o;
   };
   let ticks = 0;
-  const every = kinds.length > 3 ? 15 : 255;
+  const every = kinds.length > 3 || opts.until !== Infinity ? 15 : 255;
   const late = () => {
-    if ((++ticks & every) === 0 && Date.now() - t0 > maxMs) res.timedOut = true;
+    if ((++ticks & every) === 0) {
+      const now = Date.now();
+      if (now - t0 > maxMs || now > opts.until) res.timedOut = true;
+    }
     return res.timedOut;
   };
   const tryMsg = (parts, msg, hmacKey) => {
@@ -7433,7 +7437,7 @@ function digestPass(value, shape2, atoms, kinds, opts) {
   const lineKeys = [...small.filter((a) => a.text.length >= 6 && a.text.length <= 128), ...keyLike(salts).slice(0, 40)];
   const tryLines = () => {
     if (!lineUrls.length || !lineRest.length) return null;
-    const deadline = Date.now() + 700;
+    const deadline = Math.min(Date.now() + 700, opts.until);
     const orders = [];
     for (const u of lineUrls) {
       for (const a of lineRest) orders.push([u, a], [a, u]);
@@ -7458,7 +7462,7 @@ function digestPass(value, shape2, atoms, kinds, opts) {
     return null;
   };
   const tryShapes = (shapes) => {
-    const deadline = Date.now() + 700, rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
+    const deadline = Math.min(Date.now() + 700, opts.until), rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
     const main = rest.filter((a) => a.kind === "whole" && a.how && ["path", "body", "search"].includes(a.how.k) && !("without" in a.how)), short = small.filter((a) => !stamped.includes(a));
     const uniq = (l, max) => [...new Set(l)].slice(0, max);
     const fill = [[], uniq([...stamped, ...rest], 60), uniq([...stamped, ...main, ...rest], 40), uniq([...stamped, ...main, ...short, ...rest], 14), uniq([...stamped, ...main, ...short], 7), uniq([...stamped, ...main, ...short], 5)];
@@ -10718,7 +10722,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-XIpww1mD.js",
+          "/assets/decoder-analysis.worker-CvTYesYA.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -26904,6 +26908,10 @@ function splitGap(g2, depth, c) {
   }
   return best;
 }
+function wholeTerm(col, c) {
+  const t = c.pool.find((x) => x.vals.every((v, i) => v === col[i]));
+  return t ? { node: attach(t.node, t.notes), cost: t.cost + (t.notes.length - (t.over ?? 0)) * 5, ...t.clocks ? { clocks: t.clocks } : {}, unknown: false } : null;
+}
 function splitOnSeps(g2, depth, c) {
   if (depth >= MAX_DEPTH$1) return null;
   const seps = /* @__PURE__ */ new Set();
@@ -26926,7 +26934,7 @@ function splitOnSeps(g2, depth, c) {
         continue;
       }
       const tm = solveTime(col, c);
-      const sub = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] : void 0;
+      const sub = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] ?? splitGap(col, depth, c) : wholeTerm(col, c);
       if (!sub || sub.clocks && clocks && sub.clocks.some((x, i) => x !== clocks[i])) {
         ok = false;
         break;
@@ -27074,8 +27082,8 @@ function peelXor(T, depth, c) {
   }
   return out;
 }
-function timedTerms(c) {
-  const runs = c.samples.map((s) => [...s.value.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
+function timedTerms(c, texts0 = c.samples.map((s) => s.value)) {
+  const runs = texts0.map((s) => [...s.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   for (let k = 0; k < Math.min(runs[0].length, 3); k++) {
@@ -27163,6 +27171,78 @@ function cutDigestOf(T, c) {
   }
   return out;
 }
+const SALTED_MAX = 3, SALTED_MS = 1500;
+const SALTED_EV = "用请求里的值和脚本里的字面量重算，各次都等于这一段";
+function saltedDigestOf(T, c) {
+  const mk = key$1(T), had = c.salted.get(mk);
+  if (had) return had;
+  if (c.salted.size >= SALTED_MAX || T.every((v, i) => v === c.samples[i].value) || T.some((v) => v.length !== T[0].length)) return [];
+  const shapes = T.map(valueShape), enc2 = shapes[0].enc, size2 = shapes[0].bytes?.length ?? 0, hexed = enc2 === "hex" || enc2 === "HEX";
+  if (!hexed && enc2 !== "base64" || shapes.some((x) => x.bytes?.length !== size2) || !(digestsOfSize(size2).some((x) => x !== "CRC32") || hexed && size2 === 8)) return [];
+  c.salted.set(mk, []);
+  const seen = /* @__PURE__ */ new Set();
+  const terms = [...c.base, ...c.timed, ...c.around.flatMap((x) => timedTerms(c, x))].filter((t) => {
+    if (t.node.op === "join" && t.node.sep !== "" && t.node.sep !== "&") return false;
+    const k = shape(t.node) + key$1(t.vals);
+    return t.vals.every((v) => v !== "") && !seen.has(k) && !!seen.add(k);
+  });
+  const salts = keyLike(c.consts.filter((x) => x.length >= 2 && x.length <= 1024 && /[\p{L}\p{N}]/u.test(x)).map((text) => ({ label: "字面量 " + q(text), text, kind: "salt" })));
+  const extra = c.variants.flatMap((v) => {
+    const fn = swappedDigest(v.alg, v.swap, v.shifts), d = DIGESTS[v.alg];
+    return fn ? [{ name: "改过的 " + v.alg, fn, size: d.size, block: d.block, changes: ["常量"], alg: v.alg, swaps: v.swap, ...v.shifts ? { shifts: v.shifts } : {} }] : [];
+  });
+  const order = T.map((_, i) => ({ i, n: new Set(terms.map((t) => t.vals[i])).size })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.i);
+  let out = [];
+  for (const i of order.slice(0, 2)) {
+    const left = SALTED_MS - c.saltedMs, t0 = c.now();
+    if (left < 50) break;
+    const atoms = terms.map((t) => ({ label: describe(t.node), text: t.vals[i], ...t.node.op === "field" || t.node.op === "time" ? { kind: "field", where: "query", ...t.node.op === "field" ? { name: t.node.name } : {} } : { kind: t.node.op === "path" ? "whole" : "canon" } }));
+    const m = recomputeDigest(T[i], [...atoms, ...salts], extra, { maxMs: Math.min(left, 500), totalMs: left }).match;
+    if (m) out = saltedNodes(m, T, i, terms, c);
+    const used = c.now() - t0;
+    c.saltedMs += used;
+    c.deadline += used;
+    if (!m || out.length) break;
+  }
+  c.salted.set(mk, out);
+  return out;
+}
+function saltedNodes(m, T, at, terms, c) {
+  const std = digestStdOf({ ...m, inner: void 0 });
+  if (!std) return [];
+  const lit2 = (text) => {
+    const x = constCand(text, c);
+    return { node: x.node, cost: x.cost };
+  };
+  const from = (a) => "sep" in a ? [lit2(a.sep)] : [
+    ...a.kind === "salt" ? [lit2(a.text)] : [],
+    ...terms.filter((t) => t.vals[at] === a.text).map((t) => ({ node: attach(t.node, t.notes), cost: t.cost + (t.notes.length - (t.over ?? 0)) * 5, ...t.clocks ? { clocks: t.clocks } : {} }))
+  ];
+  const slots = [...m.parts, ...m.inner?.tail ? [m.inner.tail] : []].filter((p) => !("sep" in p) || p.sep).map(from);
+  const total = slots.reduce((x, l) => x * l.length, 1);
+  const notes = std.out === "base64" ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 是标准写法")) : [];
+  const join = (l) => l.length === 1 ? l[0] : { op: "concat", sep: "", parts: l, ev: "摘要的输入由这几段依次拼成" };
+  for (let k = 0; k < Math.min(total, 64); k++) {
+    let r = k;
+    const pick = slots.map((l) => {
+      const x = l[r % l.length];
+      r = Math.floor(r / l.length);
+      return x;
+    });
+    const clocks = pick.find((x) => x.clocks)?.clocks;
+    if (pick.some((x) => x.clocks && x.clocks.some((v, i) => v !== clocks[i]))) continue;
+    const nodes = pick.map((x) => x.node), tail = m.inner?.tail ? nodes.pop() : void 0;
+    const of = m.inner ? join([{ op: "digest", alg: m.inner.kind.name, out: m.inner.upper ? "HEX" : "hex", of: join(nodes), ev: "里面一层摘要" }, ...tail ? [tail] : []]) : join(nodes);
+    const d = withNotes({ op: "digest", alg: std.alg, out: std.out, ...std.swap ? { swap: std.swap } : {}, ...std.shifts ? { shifts: std.shifts } : {}, ...std.hmac !== void 0 ? { hmac: std.hmac } : {}, of, ev: SALTED_EV }, notes);
+    const node = std.slice ? { op: "slice", from: std.slice.from, to: std.slice.to, of: d, ev: "各次都是这个摘要的十六进制里的同一段" } : d;
+    if (!T.every((v, i) => {
+      const x = runPipeline(node, c.samples[i], { clock: clocks?.[i] });
+      return "value" in x && x.value === v;
+    })) continue;
+    return [{ node, cost: pick.reduce((x, p) => x + p.cost, 3), ...clocks ? { clocks } : {}, unknown: false }];
+  }
+  return [];
+}
 function peelCipher(T, depth, c) {
   const out = [];
   for (const s of c.ciphers) {
@@ -27183,27 +27263,33 @@ function explain(T, depth, c) {
   if (had) return had;
   c.memo.set(mk, []);
   const all = [];
-  if (c.ciphers.length) {
-    all.push(...peelCipher(T, depth, c));
-    if (all.some((x) => !x.unknown)) {
-      const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8);
-      c.memo.set(mk, got);
-      return got;
+  c.around.push(T);
+  try {
+    if (c.ciphers.length) {
+      all.push(...peelCipher(T, depth, c));
+      if (all.some((x) => !x.unknown)) {
+        const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8);
+        c.memo.set(mk, got);
+        return got;
+      }
     }
-  }
-  if (T.some((v) => printable(v) < 0.9)) {
-    if (depth < MAX_DEPTH$1 && !over(c)) all.push(...peelXor(T, depth, c));
-  } else {
-    if (!over(c)) all.push(...explainConcat(T, depth, c));
-  }
-  if (depth < MAX_DEPTH$1 && !T.some((v) => printable(v) < 0.9)) {
-    if (!over(c)) all.push(...digestOf(T, depth, c));
-    if (!over(c)) all.push(...peelUrl(T, depth, c));
-    if (!over(c)) all.push(...peelBase64(T, depth, c));
-    if (!over(c)) all.push(...peelHex(T, depth, c));
-    if (!over(c)) all.push(...peelXor(T, depth, c));
-    if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
-    if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
+    if (T.some((v) => printable(v) < 0.9)) {
+      if (depth < MAX_DEPTH$1 && !over(c)) all.push(...peelXor(T, depth, c));
+    } else {
+      if (!over(c)) all.push(...explainConcat(T, depth, c));
+    }
+    if (depth < MAX_DEPTH$1 && !T.some((v) => printable(v) < 0.9)) {
+      if (!over(c)) all.push(...digestOf(T, depth, c));
+      if (!over(c)) all.push(...peelUrl(T, depth, c));
+      if (!over(c)) all.push(...peelBase64(T, depth, c));
+      if (!over(c)) all.push(...peelHex(T, depth, c));
+      if (!over(c)) all.push(...peelXor(T, depth, c));
+      if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
+      if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
+      if (!over(c) && all.every((x) => x.unknown)) all.push(...saltedDigestOf(T, c));
+    }
+  } finally {
+    c.around.pop();
   }
   const seen = /* @__PURE__ */ new Set();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => {
@@ -27352,17 +27438,19 @@ const OTHER_LIT = "（那种写法用到了脚本里别的字面量）";
 function needsScript(note) {
   return note.endsWith(OTHER_LIT) || note === CUT_NOTE || note.includes("是写死的，还是从它算出来的") || note.includes("在脚本里没找到");
 }
-function litsOf(n, out = /* @__PURE__ */ new Set()) {
+function litsOf(n, out = /* @__PURE__ */ new Set(), salted = false) {
+  if (salted && n.op === "const") out.add("k:" + n.value);
+  salted ||= n.op === "digest" && n.ev === SALTED_EV;
   if (n.op === "xor") out.add("k:" + n.key);
   if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
   if (n.op === "base64" && n.table) out.add("k:" + n.table);
   if (n.op === "cipher") out.add("c:" + JSON.stringify(cipherSpec(n)));
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
-  if ("of" in n) litsOf(n.of, out);
+  if ("of" in n) litsOf(n.of, out, salted);
   if (n.op === "concat") {
     if (n.sep.length >= 2) out.add("s:" + n.sep);
-    for (const p of n.parts) litsOf(p, out);
+    for (const p of n.parts) litsOf(p, out, salted);
   }
   return out;
 }
@@ -27478,7 +27566,10 @@ function searchPipeline(inp) {
     now,
     cut: false,
     memo: /* @__PURE__ */ new Map(),
-    tried: 0
+    tried: 0,
+    around: [],
+    salted: /* @__PURE__ */ new Map(),
+    saltedMs: 0
   };
   buildPool(c);
   c.timed = timedTerms(c);
@@ -28971,7 +29062,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-XIpww1mD.js",
+        "/assets/decoder-analysis.worker-CvTYesYA.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -29705,7 +29796,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-XIpww1mD.js",
+          "/assets/decoder-analysis.worker-CvTYesYA.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -30906,7 +30997,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-XIpww1mD.js",
+        "/assets/decoder-analysis.worker-CvTYesYA.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -36238,11 +36329,17 @@ function pipeBlock(r, f, root, v, samples, clocks, scripts2) {
   return pipe;
 }
 const CIPHER_PIPE_MS = 1500;
-async function cipherPipe(r, f, hit, samples, consts, scripts2) {
+async function cipherPipe(r, f, hit, samples, consts, scripts2, findings = []) {
   const spec = cipherSpecOf(hit);
   if (!spec || samples.length < 2) return [];
-  const sl = await searchLeadFor(f, samples, consts, { ciphers: [spec], maxMs: CIPHER_PIPE_MS });
+  const sl = await searchLeadFor(f, samples, consts, { ciphers: [spec], findings, maxMs: CIPHER_PIPE_MS });
   if (!sl || sl.verdict.unknown || sl.verdict.exact !== sl.verdict.n || !cipherOf(sl.root)) return [];
+  if (analyzed(sl.verdict)) notePipe(r, f, sl.root, sl.samples, sl.clocks);
+  return pipeBlock(r, f, sl.root, sl.verdict, sl.samples, sl.clocks, scripts2);
+}
+async function encodedPipe(r, f, samples, consts, scripts2, findings) {
+  const sl = await searchLeadFor(f, samples, consts, { findings, maxMs: CIPHER_PIPE_MS });
+  if (!sl || sl.verdict.unknown || sl.verdict.exact !== sl.verdict.n || !stepsOf(sl.root).some((n) => n.op === "digest")) return [];
   if (analyzed(sl.verdict)) notePipe(r, f, sl.root, sl.samples, sl.clocks);
   return pipeBlock(r, f, sl.root, sl.verdict, sl.samples, sl.clocks, scripts2);
 }
@@ -40840,6 +40937,7 @@ async function fieldOriginLines(r, f, alive, progress) {
     if (dec && (dec.text.trim().length >= 16 || /^[[{]/.test(dec.text.trim()))) {
       out.push(provHead("ok", "加密方式", "没有加密，只是编码（" + dec.steps.join(" → ") + "之后就是读得通的文本）"));
       out.push(bodyBlock(dec.text, { plain: true }));
+      res.encoded = dec.text;
       return settled2();
     }
   }
@@ -42477,6 +42575,23 @@ async function noteDigest(r, f, prepared, alive) {
   if (m.recipe) noteRecipe(r, f, m.recipe);
   if (m.std) await digestPipe(r, f, m.std, m.parts ?? [], prepared, alive);
 }
+const holdsDigest = (text) => (text.match(/[A-Za-z0-9+/_-]{16,}={0,2}/g) ?? []).some((x) => canBeDigest(valueShape(x)));
+async function encodedLines(r, f, prepared, alive) {
+  const smp = fieldSamples(r, f);
+  if (smp.length < 2) return [];
+  const salts = [], nums = [];
+  for (const p of prepared.slice(0, 8)) {
+    await nearLiterals(p, f.value, salts, [], /* @__PURE__ */ new Map());
+    if (!alive()) return [];
+    const got = await localTry({ job: "num-literals", code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, "field", "加密方式核对：分析 " + shortUrl(p.sc.url) + " 出错");
+    if (!alive()) return [];
+    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
+    await cryptoOf(p.sc, p.restored, p.code);
+    if (!alive()) return [];
+  }
+  const lines = await encodedPipe(r, f, smp, [...salts.map((x) => x.text), ...nums], writerScripts(prepared), [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged));
+  return alive() ? lines : [];
+}
 async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progress, why = [], wasm = null, found = []) {
   const out = [...origin.lines];
   const v = f.value;
@@ -42638,7 +42753,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
         out.push(bodyBlock(h.text, { plain: true }));
       }
       if (smp.length >= 2) progress("正在用这一页带「" + f.path + "」的 " + smp.length + " 个请求核对明文是怎么拼的…");
-      out.push(...await cipherPipe(r, f, h, smp, [...salts.map((x) => x.text), ...numLits], writerScripts(prepared)));
+      out.push(...await cipherPipe(r, f, h, smp, [...salts.map((x) => x.text), ...numLits], writerScripts(prepared), modified.map((x) => x.f)));
       if (!alive()) return null;
       return out;
     }
@@ -43256,6 +43371,8 @@ async function showFieldProvenance(r, f, out) {
     hashSlot.hidden = true;
     lines.splice(verdictAt, 0, hashSlot);
   }
+  const encodedSlot = origin.encoded && holdsDigest(origin.encoded) ? provLine("info", "正在核对解开的文本里的摘要是怎么算的…") : null;
+  if (encodedSlot) lines.splice(headEnd, 0, encodedSlot);
   const found = [];
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
@@ -43353,6 +43470,11 @@ async function showFieldProvenance(r, f, out) {
     const hp = await hashPlaceLines(r, f, found, prepared, () => seq === session.provSeq);
     if (seq !== session.provSeq) return;
     if (hp?.length) hashSlot.replaceWith(...hp);
+  }
+  if (encodedSlot) {
+    const el = await encodedLines(r, f, prepared, () => seq === session.provSeq);
+    if (seq !== session.provSeq) return;
+    encodedSlot.replaceWith(...el);
   }
   if (!verdictPending) return;
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === session.provSeq, (text) => {

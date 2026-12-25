@@ -60618,9 +60618,9 @@ function factsOf(p) {
       return l && joinPre(l, prefixes(p2.get("right"), depth + 1) ?? [{ s: "", done: false }]);
     }
     if (libExports$2.isConditionalExpression(n) || libExports$2.isLogicalExpression(n)) {
-      const two = libExports$2.isConditionalExpression(n) ? ["consequent", "alternate"] : ["left", "right"];
-      const a = prefixes(p2.get(two[0]), depth + 1);
-      const b = a && prefixes(p2.get(two[1]), depth + 1);
+      const two2 = libExports$2.isConditionalExpression(n) ? ["consequent", "alternate"] : ["left", "right"];
+      const a = prefixes(p2.get(two2[0]), depth + 1);
+      const b = a && prefixes(p2.get(two2[1]), depth + 1);
       return a && b ? [...a, ...b] : null;
     }
     if (libExports$2.isSequenceExpression(n)) return prefixes(p2.get(`expressions.${n.expressions.length - 1}`), depth + 1);
@@ -62737,6 +62737,32 @@ function decodeOnly(value) {
 function cipherName(h) {
   return (h.sbox ? "改过 S 盒的 " : "") + (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
 }
+function msTimestampNear(value, at2) {
+  if (!/^1\d{12}$/.test(value)) return null;
+  const d = Number(value) - at2;
+  return Math.abs(d) < 864e5 ? d : null;
+}
+function stampedParts(v, near2) {
+  for (const sep of [":", "|", "_", ",", ";", "~", ".", "-", "#", "&"]) {
+    if (!v.includes(sep)) continue;
+    const parts = v.split(sep);
+    if (parts.length < 2 || parts.length > 8) continue;
+    if (sep === "." && parts.every((x) => /^\d+$/.test(x))) continue;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!/^\d{10}$|^\d{13}$/.test(p)) continue;
+      const ms2 = p.length === 13 ? Number(p) : Number(p) * 1e3;
+      if (msTimestampNear(String(ms2), near2) === null) continue;
+      return { sep, lens: parts.map((x) => x.length), index: i, ms: ms2, unit: p.length === 13 ? "毫秒" : "秒" };
+    }
+  }
+  return null;
+}
+const two = (n) => String(n).padStart(2, "0");
+function localTime(ms2) {
+  const d = new Date(ms2);
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+}
 const JWT_ALG = {
   HS256: "HMAC-SHA-256",
   HS384: "HMAC-SHA-384",
@@ -62789,12 +62815,19 @@ function valueShape(value, near2) {
     return { bytes: null, enc: null, text: v.length + " 个字符，" + segs.length + " 段十六进制用「" + v[segs[0].length] + "」连着（各段 " + segs.map((x) => x.length).join("、") + " 个字符）" };
   }
   if (/^\d+$/.test(v)) {
+    const ms2 = near2 === void 0 ? null : v.length === 13 ? Number(v) : v.length === 10 ? Number(v) * 1e3 : null;
+    if (ms2 !== null && near2 !== void 0 && msTimestampNear(String(ms2), near2) !== null) return { bytes: null, enc: null, text: v.length + " 个字符，" + (v.length === 13 ? "毫秒" : "秒级") + "时间戳（" + localTime(ms2) + "）", stamp: { ms: ms2 } };
     return { bytes: null, enc: null, text: v.length + " 个字符，全是数字" };
   }
   const hx = v.length >= 8 ? hexBytes(v) : null;
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? "HEX" : "hex", text: v.length + " 个字符，十六进制" + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? "（大写）" : "") + "，" + hx.length + " 个字节" };
   const b = v.length >= 12 ? base64Canonical(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? "base64url" : "base64", text: v.length + " 个字符，Base64" + (/[-_]/.test(v) ? "（URL 写法）" : "") + "，解码后 " + b.length + " 个字节" };
+  const st = near2 === void 0 ? null : stampedParts(v, near2);
+  if (st) {
+    const parts = st.lens.map((n, i) => i === st.index ? "第 " + (i + 1) + " 段是" + st.unit + "时间戳（" + localTime(st.ms) + "）" : "第 " + (i + 1) + " 段 " + n + " 个字符");
+    return { bytes: null, enc: null, text: v.length + " 个字符，用「" + st.sep + "」分成 " + st.lens.length + " 段：" + parts.join("，"), stamp: { ms: st.ms } };
+  }
   return { bytes: null, enc: null, text: v.length + " 个字符" };
 }
 const BY_SIZE = { 4: ["CRC32"], 16: ["MD5"], 20: ["SHA-1"], 28: ["SHA-224"], 32: ["SHA-256", "SM3"], 48: ["SHA-384"], 64: ["SHA-512"] };
@@ -62904,7 +62937,8 @@ function orderedSubsets(items, maxLen) {
   walk2(0, []);
   return out;
 }
-function recomputeDigest(value, atoms, extra = [], opts = {}) {
+function recomputeDigest(value, atoms, extra = [], given = {}) {
+  const until = given.totalMs === void 0 ? Infinity : Date.now() + given.totalMs, opts = { ...given, until };
   const shape2 = valueShape(value);
   if (!shape2.bytes || !shape2.enc) return { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
   const n = shape2.bytes.length, hexed = shape2.enc === "hex" || shape2.enc === "HEX";
@@ -62914,7 +62948,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const rare = first.match ? [] : rareDigests(n).map((x) => ({ k: kindOf$1(x), sliced: false }));
   const plus = (b) => ({ match: b.match, kinds: [...first.kinds, ...b.kinds], tried: first.tried + b.tried, ms: first.ms + b.ms, timedOut: first.timedOut || b.timedOut });
   if (rare.length) first = plus(digestPass(value, shape2, atoms, rare, { ...opts, maxMs: Math.min(opts.maxMs ?? 1500, RARE_MS) }));
-  if (first.match || !hexed) return first;
+  if (first.match || !hexed || Date.now() > until) return first;
   const had = new Set(whole.map((x) => x.k.name));
   const cut = [...cutDigests(n).map(kindOf$1), ...cutDigests(n).length ? extra.filter((k) => k.size > n) : []].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
   if (!cut.length) return first;
@@ -62967,9 +63001,12 @@ function digestPass(value, shape2, atoms, kinds, opts) {
     return o;
   };
   let ticks = 0;
-  const every = kinds.length > 3 ? 15 : 255;
+  const every = kinds.length > 3 || opts.until !== Infinity ? 15 : 255;
   const late = () => {
-    if ((++ticks & every) === 0 && Date.now() - t0 > maxMs) res.timedOut = true;
+    if ((++ticks & every) === 0) {
+      const now = Date.now();
+      if (now - t0 > maxMs || now > opts.until) res.timedOut = true;
+    }
     return res.timedOut;
   };
   const tryMsg = (parts, msg, hmacKey) => {
@@ -63015,7 +63052,7 @@ function digestPass(value, shape2, atoms, kinds, opts) {
   const lineKeys = [...small.filter((a) => a.text.length >= 6 && a.text.length <= 128), ...keyLike(salts).slice(0, 40)];
   const tryLines = () => {
     if (!lineUrls.length || !lineRest.length) return null;
-    const deadline = Date.now() + 700;
+    const deadline = Math.min(Date.now() + 700, opts.until);
     const orders = [];
     for (const u of lineUrls) {
       for (const a of lineRest) orders.push([u, a], [a, u]);
@@ -63040,7 +63077,7 @@ function digestPass(value, shape2, atoms, kinds, opts) {
     return null;
   };
   const tryShapes = (shapes) => {
-    const deadline = Date.now() + 700, rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
+    const deadline = Math.min(Date.now() + 700, opts.until), rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
     const main = rest.filter((a) => a.kind === "whole" && a.how && ["path", "body", "search"].includes(a.how.k) && !("without" in a.how)), short = small.filter((a) => !stamped.includes(a));
     const uniq = (l, max) => [...new Set(l)].slice(0, max);
     const fill = [[], uniq([...stamped, ...rest], 60), uniq([...stamped, ...main, ...rest], 40), uniq([...stamped, ...main, ...short, ...rest], 14), uniq([...stamped, ...main, ...short], 7), uniq([...stamped, ...main, ...short], 5)];
@@ -70020,6 +70057,10 @@ function splitGap(g, depth, c) {
   }
   return best;
 }
+function wholeTerm(col, c) {
+  const t2 = c.pool.find((x) => x.vals.every((v, i) => v === col[i]));
+  return t2 ? { node: attach(t2.node, t2.notes), cost: t2.cost + (t2.notes.length - (t2.over ?? 0)) * 5, ...t2.clocks ? { clocks: t2.clocks } : {}, unknown: false } : null;
+}
 function splitOnSeps(g, depth, c) {
   if (depth >= MAX_DEPTH$1) return null;
   const seps = /* @__PURE__ */ new Set();
@@ -70042,7 +70083,7 @@ function splitOnSeps(g, depth, c) {
         continue;
       }
       const tm = solveTime(col, c);
-      const sub2 = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] : void 0;
+      const sub2 = tm ? timeCand(tm) : col.every((x) => x.length >= 4) ? explain(col, depth + 1, c).filter((x) => !x.unknown)[0] ?? splitGap(col, depth, c) : wholeTerm(col, c);
       if (!sub2 || sub2.clocks && clocks && sub2.clocks.some((x, i) => x !== clocks[i])) {
         ok = false;
         break;
@@ -70190,8 +70231,8 @@ function peelXor(T, depth, c) {
   }
   return out;
 }
-function timedTerms(c) {
-  const runs = c.samples.map((s) => [...s.value.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
+function timedTerms(c, texts0 = c.samples.map((s) => s.value)) {
+  const runs = texts0.map((s) => [...s.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   for (let k = 0; k < Math.min(runs[0].length, 3); k++) {
@@ -70279,6 +70320,78 @@ function cutDigestOf(T, c) {
   }
   return out;
 }
+const SALTED_MAX = 3, SALTED_MS = 1500;
+const SALTED_EV = "用请求里的值和脚本里的字面量重算，各次都等于这一段";
+function saltedDigestOf(T, c) {
+  const mk = key(T), had = c.salted.get(mk);
+  if (had) return had;
+  if (c.salted.size >= SALTED_MAX || T.every((v, i) => v === c.samples[i].value) || T.some((v) => v.length !== T[0].length)) return [];
+  const shapes = T.map(valueShape), enc = shapes[0].enc, size2 = shapes[0].bytes?.length ?? 0, hexed = enc === "hex" || enc === "HEX";
+  if (!hexed && enc !== "base64" || shapes.some((x) => x.bytes?.length !== size2) || !(digestsOfSize(size2).some((x) => x !== "CRC32") || hexed && size2 === 8)) return [];
+  c.salted.set(mk, []);
+  const seen = /* @__PURE__ */ new Set();
+  const terms = [...c.base, ...c.timed, ...c.around.flatMap((x) => timedTerms(c, x))].filter((t2) => {
+    if (t2.node.op === "join" && t2.node.sep !== "" && t2.node.sep !== "&") return false;
+    const k = shape(t2.node) + key(t2.vals);
+    return t2.vals.every((v) => v !== "") && !seen.has(k) && !!seen.add(k);
+  });
+  const salts = keyLike(c.consts.filter((x) => x.length >= 2 && x.length <= 1024 && /[\p{L}\p{N}]/u.test(x)).map((text2) => ({ label: "字面量 " + q(text2), text: text2, kind: "salt" })));
+  const extra = c.variants.flatMap((v) => {
+    const fn = swappedDigest(v.alg, v.swap, v.shifts), d = DIGESTS[v.alg];
+    return fn ? [{ name: "改过的 " + v.alg, fn, size: d.size, block: d.block, changes: ["常量"], alg: v.alg, swaps: v.swap, ...v.shifts ? { shifts: v.shifts } : {} }] : [];
+  });
+  const order = T.map((_, i) => ({ i, n: new Set(terms.map((t2) => t2.vals[i])).size })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.i);
+  let out = [];
+  for (const i of order.slice(0, 2)) {
+    const left = SALTED_MS - c.saltedMs, t0 = c.now();
+    if (left < 50) break;
+    const atoms = terms.map((t2) => ({ label: describe(t2.node), text: t2.vals[i], ...t2.node.op === "field" || t2.node.op === "time" ? { kind: "field", where: "query", ...t2.node.op === "field" ? { name: t2.node.name } : {} } : { kind: t2.node.op === "path" ? "whole" : "canon" } }));
+    const m = recomputeDigest(T[i], [...atoms, ...salts], extra, { maxMs: Math.min(left, 500), totalMs: left }).match;
+    if (m) out = saltedNodes(m, T, i, terms, c);
+    const used = c.now() - t0;
+    c.saltedMs += used;
+    c.deadline += used;
+    if (!m || out.length) break;
+  }
+  c.salted.set(mk, out);
+  return out;
+}
+function saltedNodes(m, T, at2, terms, c) {
+  const std = digestStdOf({ ...m, inner: void 0 });
+  if (!std) return [];
+  const lit2 = (text2) => {
+    const x = constCand(text2, c);
+    return { node: x.node, cost: x.cost };
+  };
+  const from = (a) => "sep" in a ? [lit2(a.sep)] : [
+    ...a.kind === "salt" ? [lit2(a.text)] : [],
+    ...terms.filter((t2) => t2.vals[at2] === a.text).map((t2) => ({ node: attach(t2.node, t2.notes), cost: t2.cost + (t2.notes.length - (t2.over ?? 0)) * 5, ...t2.clocks ? { clocks: t2.clocks } : {} }))
+  ];
+  const slots = [...m.parts, ...m.inner?.tail ? [m.inner.tail] : []].filter((p) => !("sep" in p) || p.sep).map(from);
+  const total = slots.reduce((x, l) => x * l.length, 1);
+  const notes = std.out === "base64" ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 是标准写法")) : [];
+  const join = (l) => l.length === 1 ? l[0] : { op: "concat", sep: "", parts: l, ev: "摘要的输入由这几段依次拼成" };
+  for (let k = 0; k < Math.min(total, 64); k++) {
+    let r = k;
+    const pick = slots.map((l) => {
+      const x = l[r % l.length];
+      r = Math.floor(r / l.length);
+      return x;
+    });
+    const clocks = pick.find((x) => x.clocks)?.clocks;
+    if (pick.some((x) => x.clocks && x.clocks.some((v, i) => v !== clocks[i]))) continue;
+    const nodes2 = pick.map((x) => x.node), tail = m.inner?.tail ? nodes2.pop() : void 0;
+    const of = m.inner ? join([{ op: "digest", alg: m.inner.kind.name, out: m.inner.upper ? "HEX" : "hex", of: join(nodes2), ev: "里面一层摘要" }, ...tail ? [tail] : []]) : join(nodes2);
+    const d = withNotes({ op: "digest", alg: std.alg, out: std.out, ...std.swap ? { swap: std.swap } : {}, ...std.shifts ? { shifts: std.shifts } : {}, ...std.hmac !== void 0 ? { hmac: std.hmac } : {}, of, ev: SALTED_EV }, notes);
+    const node2 = std.slice ? { op: "slice", from: std.slice.from, to: std.slice.to, of: d, ev: "各次都是这个摘要的十六进制里的同一段" } : d;
+    if (!T.every((v, i) => {
+      const x = runPipeline(node2, c.samples[i], { clock: clocks?.[i] });
+      return "value" in x && x.value === v;
+    })) continue;
+    return [{ node: node2, cost: pick.reduce((x, p) => x + p.cost, 3), ...clocks ? { clocks } : {}, unknown: false }];
+  }
+  return [];
+}
 function peelCipher(T, depth, c) {
   const out = [];
   for (const s of c.ciphers) {
@@ -70299,27 +70412,33 @@ function explain(T, depth, c) {
   if (had) return had;
   c.memo.set(mk, []);
   const all = [];
-  if (c.ciphers.length) {
-    all.push(...peelCipher(T, depth, c));
-    if (all.some((x) => !x.unknown)) {
-      const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8);
-      c.memo.set(mk, got);
-      return got;
+  c.around.push(T);
+  try {
+    if (c.ciphers.length) {
+      all.push(...peelCipher(T, depth, c));
+      if (all.some((x) => !x.unknown)) {
+        const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8);
+        c.memo.set(mk, got);
+        return got;
+      }
     }
-  }
-  if (T.some((v) => printable(v) < 0.9)) {
-    if (depth < MAX_DEPTH$1 && !over(c)) all.push(...peelXor(T, depth, c));
-  } else {
-    if (!over(c)) all.push(...explainConcat(T, depth, c));
-  }
-  if (depth < MAX_DEPTH$1 && !T.some((v) => printable(v) < 0.9)) {
-    if (!over(c)) all.push(...digestOf(T, depth, c));
-    if (!over(c)) all.push(...peelUrl(T, depth, c));
-    if (!over(c)) all.push(...peelBase64(T, depth, c));
-    if (!over(c)) all.push(...peelHex(T, depth, c));
-    if (!over(c)) all.push(...peelXor(T, depth, c));
-    if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
-    if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
+    if (T.some((v) => printable(v) < 0.9)) {
+      if (depth < MAX_DEPTH$1 && !over(c)) all.push(...peelXor(T, depth, c));
+    } else {
+      if (!over(c)) all.push(...explainConcat(T, depth, c));
+    }
+    if (depth < MAX_DEPTH$1 && !T.some((v) => printable(v) < 0.9)) {
+      if (!over(c)) all.push(...digestOf(T, depth, c));
+      if (!over(c)) all.push(...peelUrl(T, depth, c));
+      if (!over(c)) all.push(...peelBase64(T, depth, c));
+      if (!over(c)) all.push(...peelHex(T, depth, c));
+      if (!over(c)) all.push(...peelXor(T, depth, c));
+      if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
+      if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
+      if (!over(c) && all.every((x) => x.unknown)) all.push(...saltedDigestOf(T, c));
+    }
+  } finally {
+    c.around.pop();
   }
   const seen = /* @__PURE__ */ new Set();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => {
@@ -70465,17 +70584,19 @@ function pageNotes(root, samples, clocks) {
 const CUT_NOTE = "时间到了没搜完：别的写法没有找全，分不出是不是只有这一种";
 const otherWayNote = (what, lit2 = false) => "这一页还有别的写法也逐字对得上，" + what + "时两种算出来不一样，分不出是哪一种" + (lit2 ? OTHER_LIT : "");
 const OTHER_LIT = "（那种写法用到了脚本里别的字面量）";
-function litsOf(n, out = /* @__PURE__ */ new Set()) {
+function litsOf(n, out = /* @__PURE__ */ new Set(), salted = false) {
+  if (salted && n.op === "const") out.add("k:" + n.value);
+  salted ||= n.op === "digest" && n.ev === SALTED_EV;
   if (n.op === "xor") out.add("k:" + n.key);
   if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
   if (n.op === "base64" && n.table) out.add("k:" + n.table);
   if (n.op === "cipher") out.add("c:" + JSON.stringify(cipherSpec(n)));
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
-  if ("of" in n) litsOf(n.of, out);
+  if ("of" in n) litsOf(n.of, out, salted);
   if (n.op === "concat") {
     if (n.sep.length >= 2) out.add("s:" + n.sep);
-    for (const p of n.parts) litsOf(p, out);
+    for (const p of n.parts) litsOf(p, out, salted);
   }
   return out;
 }
@@ -70550,7 +70671,10 @@ function searchPipeline(inp) {
     now,
     cut: false,
     memo: /* @__PURE__ */ new Map(),
-    tried: 0
+    tried: 0,
+    around: [],
+    salted: /* @__PURE__ */ new Map(),
+    saltedMs: 0
   };
   buildPool(c);
   c.timed = timedTerms(c);

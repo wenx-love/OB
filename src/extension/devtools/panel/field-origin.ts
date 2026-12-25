@@ -376,7 +376,9 @@ export async function digestVectorsOf(sc: Script): Promise<CryptoVectorResult[]>
 }
 export interface FieldOrigin { lines: HTMLElement[]; settled: boolean; looked: number; pageDocs: number; otherScripts: number;
   /** 结论已经完整，不再找写入位置（空的值、JSONP 的回调名：写入位置只会列出不相干的同名键） */
-  final?: boolean }
+  final?: boolean;
+  /** 只是编码的：解开之后的文本（里面可能套着摘要，见 encodedLines） */
+  encoded?: string }
 /** literalInScripts 的结果（值 → 是否原样写在脚本里）；脚本列表变了就重来 */
 const literalSeen = { key: '', hits: new Map<string, boolean>() };
 /**

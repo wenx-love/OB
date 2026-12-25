@@ -45,7 +45,7 @@ import { goneLines, startCallRecording } from './call-recording.js';
 import { type FoundWriter, type RuleShown, explained, headerValueSourceLines, writerSpot, ruleOnlyLines, ruleStepsByCode, xorLeadFor, xorLeadLines } from './field-custom.js';
 import { wasmLeadFor, wasmWriterLines } from './field-wasm.js';
 import { envelopeLines, recordedVerdictLines, sm2VerdictLines, subtleVerdictLines } from './field-verdict-lines.js';
-import { fieldVerdictLines, hashPlaceLines, noteDigest } from './standard-verdict.js';
+import { encodedLines, fieldVerdictLines, hashPlaceLines, holdsDigest, noteDigest } from './standard-verdict.js';
 import { noteLater } from './analysis-store.js';
 
 // ── WASM 写的字段 ──
@@ -474,6 +474,9 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
   // 2026-12-18（match/1）：加密方式已经按规则定了的，真正算摘要的那一处也写在加密方式后面、写入位置上面（见 hashPlaceLines）。值是页面、脚本里写死的不写
   const hashSlot = settledEarly && !origin.settled && !recorded?.located ? document.createElement('div') : null;
   if (hashSlot) { hashSlot.hidden = true; lines.splice(verdictAt, 0, hashSlot); }
+  // 2026-12-25：只是编码的，解开的文本里套着摘要：写入位置列出来以后再核对它怎么拼的，写在解开的文本下面
+  const encodedSlot = origin.encoded && holdsDigest(origin.encoded) ? provLine('info', '正在核对解开的文本里的摘要是怎么算的…') : null;
+  if (encodedSlot) lines.splice(headEnd, 0, encodedSlot);
   const found: FoundWriter[] = [];
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
@@ -599,6 +602,11 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
     const hp = await hashPlaceLines(r, f, found, prepared, () => seq === session.provSeq);
     if (seq !== session.provSeq) return;
     if (hp?.length) hashSlot.replaceWith(...hp);
+  }
+  if (encodedSlot) {
+    const el = await encodedLines(r, f, prepared, () => seq === session.provSeq);
+    if (seq !== session.provSeq) return;
+    encodedSlot.replaceWith(...el);
   }
   // 写入位置已经显示出来；加密方式核对完再填到值的下面
   if (!verdictPending) return;
