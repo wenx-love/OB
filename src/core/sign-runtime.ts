@@ -250,6 +250,66 @@ const PIECES: Record<string, Piece> = {
   for (var i = 0; i < m.length; i++) { c ^= m[i]; for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
   return obWords([(c ^ 0xffffffff) >>> 0], false);
 }` },
+  // size：输出的字节数；pad：SHA-3 是 6，原来的 Keccak 是 1
+  obKeccak: { code: String.raw`function obKeccak(m, size, pad) {
+  var rot = [], to = [], rc = [], x = 1, y = 0, i, j, t, r = 1, rate = 200 - 2 * size, b = m.slice(), s = [], o, n;
+  for (i = 0; i < 24; i++) { rot[x + 5 * y] = ((i + 1) * (i + 2) / 2) % 64; t = y; y = (2 * x + 3 * y) % 5; x = t; }
+  rot[0] = 0;
+  for (x = 0; x < 5; x++) for (y = 0; y < 5; y++) to[x + 5 * y] = y + 5 * ((2 * x + 3 * y) % 5);
+  for (i = 0; i < 48; i++) rc.push(0);
+  for (i = 0; i < 24; i++) for (j = 0; j < 7; j++) { r = ((r << 1) ^ ((r >> 7) * 0x71)) & 255; if (r & 2) { t = (1 << j) - 1; rc[2 * i + (t >> 5)] ^= 1 << (t & 31); } }
+  b.push(pad);
+  while (b.length % rate) b.push(0);
+  b[b.length - 1] |= 128;
+  for (i = 0; i < 50; i++) s.push(0);
+  for (o = 0; o < b.length; o += rate) {
+    for (i = 0; i < rate; i += 4) s[i / 4] ^= b[o + i] | (b[o + i + 1] << 8) | (b[o + i + 2] << 16) | (b[o + i + 3] << 24);
+    for (n = 0; n < 24; n++) {
+      var c = [], q = [];
+      for (i = 0; i < 10; i++) c.push(s[i] ^ s[i + 10] ^ s[i + 20] ^ s[i + 30] ^ s[i + 40]);
+      for (x = 0; x < 5; x++) {
+        var l = c[2 * ((x + 1) % 5)], h = c[2 * ((x + 1) % 5) + 1], p = 2 * ((x + 4) % 5), dl = c[p] ^ ((l << 1) | (h >>> 31)), dh = c[p + 1] ^ ((h << 1) | (l >>> 31));
+        for (i = 2 * x; i < 50; i += 10) { s[i] ^= dl; s[i + 1] ^= dh; }
+      }
+      for (i = 0; i < 25; i++) {
+        var k = rot[i] & 31, w = rot[i] >> 5, u = s[2 * i + w], v = s[2 * i + 1 - w];
+        q[2 * to[i]] = k ? (u << k) | (v >>> (32 - k)) : u; q[2 * to[i] + 1] = k ? (v << k) | (u >>> (32 - k)) : v;
+      }
+      for (y = 0; y < 50; y += 10) for (i = 0; i < 10; i++) s[y + i] = q[y + i] ^ (~q[y + (i + 2) % 10] & q[y + (i + 4) % 10]);
+      s[0] ^= rc[2 * n]; s[1] ^= rc[2 * n + 1];
+    }
+  }
+  var out = [];
+  for (i = 0; i < size; i++) out.push((s[i >> 2] >>> (8 * (i & 3))) & 255);
+  return out;
+}` },
+  obSha3b256: { needs: ['obKeccak'], code: 'function obSha3b256(m) { return obKeccak(m, 32, 6); }' },
+  obSha3b512: { needs: ['obKeccak'], code: 'function obSha3b512(m) { return obKeccak(m, 64, 6); }' },
+  obKeccak256: { needs: ['obKeccak'], code: 'function obKeccak256(m) { return obKeccak(m, 32, 1); }' },
+  obKeccak512: { needs: ['obKeccak'], code: 'function obKeccak512(m) { return obKeccak(m, 64, 1); }' },
+  obRmd160: { needs: ['obPad', 'obWords', 'obRol'], code: String.raw`function obRmd160(m) {
+  var rho = [7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8], by = ['befc5879bdef6798', 'cdbf6997cfbd7877', 'dfeb7768dedc5569', 'ebce8655fcfe9986', 'fcdd9586ebcb8655'];
+  var K = [[0, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e], [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0]], h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], w = obPad(m, true);
+  function f(j, x, y, z) { return j === 0 ? x ^ y ^ z : j === 1 ? (x & y) | (~x & z) : j === 2 ? (x | ~y) ^ z : j === 3 ? (x & z) | (y & ~z) : x ^ (y | ~z); }
+  for (var o = 0; o < w.length; o += 16) {
+    var both = [];
+    for (var side = 0; side < 2; side++) {
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], at = [], i, x;
+      for (i = 0; i < 16; i++) at.push(side ? (9 * i + 5) % 16 : i);
+      for (i = 0; i < 80; i++) {
+        var j = i >> 4;
+        x = (obRol((a + f(side ? 4 - j : j, b, c, d) + w[o + at[i & 15]] + K[side][j]) >>> 0, parseInt(by[j].charAt(at[i & 15]), 16)) + e) >>> 0;
+        a = e; e = d; d = obRol(c, 10); c = b; b = x;
+        if ((i & 15) === 15) for (x = 0; x < 16; x++) at[x] = rho[at[x]];
+      }
+      both.push([a, b, c, d, e]);
+    }
+    var n = [];
+    for (i = 0; i < 5; i++) n.push((h[(i + 1) % 5] + both[0][(i + 2) % 5] + both[1][(i + 3) % 5]) >>> 0);
+    h = n;
+  }
+  return obWords(h, true);
+}` },
   obHmac: { code: String.raw`function obHmac(hash, block, key, msg) {
   var k = (key.length > block ? hash(key) : key).slice(), i = [], o = [];
   while (k.length < block) k.push(0);
@@ -497,5 +557,7 @@ export function runtimeFor(names: Iterable<string>): string {
 export const DIGEST_FN: Record<DigestName, { fn: string; block: number }> = {
   MD5: { fn: 'obMd5', block: 64 }, 'SHA-1': { fn: 'obSha1', block: 64 }, 'SHA-224': { fn: 'obSha224', block: 64 }, 'SHA-256': { fn: 'obSha256', block: 64 },
   'SHA-384': { fn: 'obSha384', block: 128 }, 'SHA-512': { fn: 'obSha512', block: 128 }, SM3: { fn: 'obSm3', block: 64 }, CRC32: { fn: 'obCrc32', block: 0 },
+  'SHA3-256': { fn: 'obSha3b256', block: 136 }, 'SHA3-512': { fn: 'obSha3b512', block: 72 }, 'Keccak-256': { fn: 'obKeccak256', block: 136 }, 'Keccak-512': { fn: 'obKeccak512', block: 72 },
+  'RIPEMD-160': { fn: 'obRmd160', block: 64 },
 };
 export const CIPHER_FN: Record<CipherName, string> = { AES: 'obAes', DES: 'obDes', '3DES': 'ob3des', SM4: 'obSm4' };

@@ -80,7 +80,7 @@ export function argNames(args: ReproArg[], fnName: string): string[] {
 const literal = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
 export const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + '…' : s);
 
-const CJS_HASH: Record<string, string> = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512' };
+const CJS_HASH: Record<string, string> = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512', 'RIPEMD-160': 'RIPEMD160', 'Keccak-512': 'SHA3', 'Keccak-256': 'SHA3' };
 const OUTPUT_TEXT: Record<string, string> = {
   '十六进制（小写）': '小写十六进制', '十六进制（大写）': '大写十六进制', Base64: 'Base64', 'Base64（URL 写法）': 'URL 写法的 Base64',
 };
@@ -97,6 +97,9 @@ export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; a
   const sm3 = m.kind === 'SM3';
   const cjs = CJS_HASH[m.kind];
   if (!sm3 && !cjs) return null;
+  // CryptoJS.SHA3 默认就是 Keccak-512；Keccak-256 要写明输出长度，CryptoJS.HmacSHA3 改不了长度
+  const only = m.kind === 'Keccak-256' ? ', { outputLength: 256 }' : '';
+  if (only && m.hmac) return null;
   const name = reproName(c.callee);
   // 函数的参数：消息、密钥按这次调用的位置；别的参数（不影响结果的开关）照样留着
   const params = c.args.map((_, i) => (i === m.msg ? (m.hmac ? 'msg' : 'text') : m.hmac && i === m.key ? 'key' : 'arg' + (i + 1)));
@@ -118,7 +121,7 @@ export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; a
   } else {
     L.push("const CryptoJS = require('crypto-js');");
     const enc = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'CryptoJS.enc.Latin1.parse(' + p + ')' : as === 'utf16le' ? 'CryptoJS.enc.Utf16LE.parse(' + p + ')' : p);
-    const call = m.hmac ? 'CryptoJS.Hmac' + cjs + '(' + enc(msgP, m.msgAs) + ', ' + enc(keyP, m.keyAs) + ')' : 'CryptoJS.' + cjs + '(' + enc(msgP, m.msgAs) + ')';
+    const call = m.hmac ? 'CryptoJS.Hmac' + cjs + '(' + enc(msgP, m.msgAs) + ', ' + enc(keyP, m.keyAs) + ')' : 'CryptoJS.' + cjs + '(' + enc(msgP, m.msgAs) + only + ')';
     body = out === '十六进制（大写）' ? call + '.toString().toUpperCase()'
       : out === '十六进制（小写）' ? call + '.toString()'
       : call + '.toString(CryptoJS.enc.Base64)' + (out === 'Base64（URL 写法）' ? b64url(padded) : '');

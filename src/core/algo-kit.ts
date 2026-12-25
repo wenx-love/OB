@@ -316,7 +316,69 @@ export function crc32(m: Bytes): Bytes {
   return wordsOut([(c ^ 0xffffffff) >>> 0], false);
 }
 
-export type DigestName = 'MD5' | 'SHA-1' | 'SHA-224' | 'SHA-256' | 'SHA-384' | 'SHA-512' | 'SM3' | 'CRC32';
+/** Keccak 的循环位数、换位、24 个轮常量（各 64 位，低 32 位在前），按定义算 */
+const KECCAK = lazy(() => {
+  const rot = new Array<number>(25).fill(0), to = new Array<number>(25).fill(0);
+  for (let n = 0, x = 1, y = 0; n < 24; n++) { rot[x + 5 * y] = (((n + 1) * (n + 2)) / 2) % 64; [x, y] = [y, (2 * x + 3 * y) % 5]; }
+  for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) to[x + 5 * y] = y + 5 * ((2 * x + 3 * y) % 5);
+  const rc = new Int32Array(48);
+  for (let i = 0, r = 1; i < 24; i++) for (let j = 0; j < 7; j++) { r = ((r << 1) ^ ((r >> 7) * 0x71)) & 0xff; if (r & 2) { const at = (1 << j) - 1; rc[2 * i + (at >> 5)] ^= 1 << (at & 31); } }
+  return { rot, to, rc };
+});
+/** 输出 size 个字节；pad：SHA-3（FIPS 202）是 0x06，原来的 Keccak（以太坊、CryptoJS.SHA3）是 0x01 */
+function keccak(m: Bytes, size: number, pad: number): Bytes {
+  const { rot, to, rc } = KECCAK(), rate = 200 - 2 * size;
+  const buf = new Uint8Array((Math.floor(m.length / rate) + 1) * rate);
+  buf.set(m); buf[m.length] = pad; buf[buf.length - 1] |= 0x80;
+  const dv = new DataView(buf.buffer), s = new Int32Array(50), b = new Int32Array(50), c = new Int32Array(10);
+  for (let off = 0; off < buf.length; off += rate) {
+    for (let i = 0; i < rate / 4; i++) s[i] ^= dv.getInt32(off + 4 * i, true);
+    for (let round = 0; round < 24; round++) {
+      for (let i = 0; i < 10; i++) c[i] = s[i] ^ s[i + 10] ^ s[i + 20] ^ s[i + 30] ^ s[i + 40];
+      for (let x = 0; x < 5; x++) {
+        const l = c[2 * ((x + 1) % 5)], h = c[2 * ((x + 1) % 5) + 1], p = 2 * ((x + 4) % 5);
+        const dl = c[p] ^ ((l << 1) | (h >>> 31)), dh = c[p + 1] ^ ((h << 1) | (l >>> 31));
+        for (let i = 2 * x; i < 50; i += 10) { s[i] ^= dl; s[i + 1] ^= dh; }
+      }
+      for (let i = 0; i < 25; i++) {
+        const n = rot[i] & 31, sw = rot[i] >> 5, l = s[2 * i + sw], h = s[2 * i + 1 - sw], o = 2 * to[i];
+        b[o] = n ? (l << n) | (h >>> (32 - n)) : l; b[o + 1] = n ? (h << n) | (l >>> (32 - n)) : h;
+      }
+      for (let y = 0; y < 50; y += 10) for (let i = 0; i < 10; i++) s[y + i] = b[y + i] ^ (~b[y + ((i + 2) % 10)] & b[y + ((i + 4) % 10)]);
+      s[0] ^= rc[2 * round]; s[1] ^= rc[2 * round + 1];
+    }
+  }
+  return wordsOut(Array.from(s.subarray(0, size / 4)), true);
+}
+
+/** RIPEMD-160 两条线各 80 步用第几个字、左移几位 */
+const RMD = lazy(() => {
+  const rho = [7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8];
+  const by = ['befc5879bdef6798', 'cdbf6997cfbd7877', 'dfeb7768dedc5569', 'ebce8655fcfe9986', 'fcdd9586ebcb8655'].map((x) => [...x].map((d) => parseInt(d, 16)));
+  const line = (first: number[]): { w: number[]; s: number[] } => { const w: number[] = []; let r = first; for (let j = 0; j < 5; j++) { w.push(...r); r = r.map((i) => rho[i]); } return { w, s: w.map((i, n) => by[n >> 4][i]) }; };
+  return { left: line(Array.from({ length: 16 }, (_, i) => i)), right: line(Array.from({ length: 16 }, (_, i) => (9 * i + 5) % 16)) };
+});
+const RMD_K = [[0, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e], [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0]];
+export function ripemd160(m: Bytes): Bytes {
+  const { left, right } = RMD(), dv = pad64(m, true);
+  const F = (j: number, x: number, y: number, z: number): number => (j === 0 ? x ^ y ^ z : j === 1 ? (x & y) | (~x & z) : j === 2 ? (x | ~y) ^ z : j === 3 ? (x & z) | (y & ~z) : x ^ (y | ~z));
+  let h = SHA1_INIT.slice();
+  for (let off = 0; off < dv.byteLength; off += 64) {
+    const run = (t: { w: number[]; s: number[] }, other: boolean): number[] => {
+      let [a, b, c, d, e] = h;
+      for (let i = 0; i < 80; i++) {
+        const j = i >> 4, x = (rotl((a + F(other ? 4 - j : j, b, c, d) + dv.getUint32(off + 4 * t.w[i], true) + RMD_K[other ? 1 : 0][j]) >>> 0, t.s[i]) + e) >>> 0;
+        a = e; e = d; d = rotl(c, 10); c = b; b = x;
+      }
+      return [a, b, c, d, e];
+    };
+    const l = run(left, false), r = run(right, true);
+    h = h.map((_, i) => (h[(i + 1) % 5] + l[(i + 2) % 5] + r[(i + 3) % 5]) >>> 0);
+  }
+  return wordsOut(h, true);
+}
+
+export type DigestName = 'MD5' | 'SHA-1' | 'SHA-224' | 'SHA-256' | 'SHA-384' | 'SHA-512' | 'SM3' | 'CRC32' | 'SHA3-256' | 'SHA3-512' | 'Keccak-256' | 'Keccak-512' | 'RIPEMD-160';
 export const DIGESTS: Record<DigestName, { fn: (m: Bytes) => Bytes; size: number; block: number }> = {
   MD5: { fn: md5, size: 16, block: 64 },
   'SHA-1': { fn: sha1, size: 20, block: 64 },
@@ -326,6 +388,12 @@ export const DIGESTS: Record<DigestName, { fn: (m: Bytes) => Bytes; size: number
   'SHA-512': { fn: sha512, size: 64, block: 128 },
   SM3: { fn: sm3, size: 32, block: 64 },
   CRC32: { fn: crc32, size: 4, block: 0 },
+  // 2026-12-25：少见的几种。CryptoJS.SHA3 算的是 Keccak-512
+  'SHA3-256': { fn: (m) => keccak(m, 32, 6), size: 32, block: 136 },
+  'SHA3-512': { fn: (m) => keccak(m, 64, 6), size: 64, block: 72 },
+  'Keccak-256': { fn: (m) => keccak(m, 32, 1), size: 32, block: 136 },
+  'Keccak-512': { fn: (m) => keccak(m, 64, 1), size: 64, block: 72 },
+  'RIPEMD-160': { fn: ripemd160, size: 20, block: 64 },
 };
 
 /**

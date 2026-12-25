@@ -17,7 +17,7 @@
  */
 import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
-import { cutDigests, variantsFromFindings } from './field-verdict.js';
+import { cutDigests, rareDigests, variantsFromFindings } from './field-verdict.js';
 import { cipherLabel, cipherSpec, fromTable, isB64Table, isCipherSpec, openText, runPipeline, stepsOf, toTable, verifyPipeline, type CipherSpec, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
@@ -845,7 +845,8 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
       const fn = swappedDigest(v.alg, v.swap, v.shifts);
       if (fn) kinds.push({ alg: v.alg, ...(v.swap.length ? { swap: v.swap } : {}), ...(v.shifts ? { shifts: v.shifts } : {}), fn, cost: 0.5 });
     }
-    for (const k of kinds) for (const enc of [undefined, 'utf16le' as const]) ways.push({ ...k, out: f.out, ...(enc ? { enc } : {}), cost: k.cost + (enc ? 0.5 : 0) });
+    // 少见的几种只按 UTF-8：都试一遍会占掉别的解释的时间
+    for (const k of kinds) for (const enc of rareDigests(f.size).includes(k.alg) ? [undefined] : [undefined, 'utf16le' as const]) ways.push({ ...k, out: f.out, ...(enc ? { enc } : {}), cost: k.cost + (enc ? 0.5 : 0) });
   }
   if (!ways.length) return [];
   const calc = (w: DigestWay, v: string): string => {

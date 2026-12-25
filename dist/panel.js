@@ -1,4 +1,4 @@
-import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-DQmUj_tn.js";
+import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-bqbnXOuF.js";
 import { G as msTimestampNear, A as callersOf, v as readerExpression, H as dispatchExpression, I as rangeCondition, b as wasmFrameUrl, F as FN_SOURCE_MAX, J as reachedImports, K as heldPulled, L as wasmStringTokens, k as noHash, M as expiryText, N as valueLifecycle, O as sharedBlock, P as neverChanged, Q as rmScriptSrcs, R as htmlTags, S as secretHeaders, T as pickSamples, U as notWhole, V as defaultPath, X as setCookieAttrs, Y as isDeletion, p as parseSetCookie, Z as SAMPLE_MAX, o as observedRequest, _ as msTimestampParam, $ as utf8Text$1, j as sampleOf, l as longText, s as sameLong, a0 as dataHasText, a1 as wasmCallGraph, B as exportedFunctions, a2 as functionExpr, a3 as evalExpr, a4 as exprText, a5 as functionJs } from "./chunks/wasm-code-f1WF05Mt.js";
 import { h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES, R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
@@ -3232,7 +3232,7 @@ function argNames(args, fnName2) {
 }
 const literal$1 = (v) => JSON.stringify(v) ?? "undefined";
 const cut = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
-const CJS_HASH = { MD5: "MD5", "SHA-1": "SHA1", "SHA-224": "SHA224", "SHA-256": "SHA256", "SHA-384": "SHA384", "SHA-512": "SHA512" };
+const CJS_HASH = { MD5: "MD5", "SHA-1": "SHA1", "SHA-224": "SHA224", "SHA-256": "SHA256", "SHA-384": "SHA384", "SHA-512": "SHA512", "RIPEMD-160": "RIPEMD160", "Keccak-512": "SHA3", "Keccak-256": "SHA3" };
 const OUTPUT_TEXT = {
   "十六进制（小写）": "小写十六进制",
   "十六进制（大写）": "大写十六进制",
@@ -3247,6 +3247,8 @@ function standardReproCode(m, c) {
   const sm32 = m.kind === "SM3";
   const cjs = CJS_HASH[m.kind];
   if (!sm32 && !cjs) return null;
+  const only = m.kind === "Keccak-256" ? ", { outputLength: 256 }" : "";
+  if (only && m.hmac) return null;
   const name = reproName(c.callee);
   const params = c.args.map((_, i) => i === m.msg ? m.hmac ? "msg" : "text" : m.hmac && i === m.key ? "key" : "arg" + (i + 1));
   const msgP = params[m.msg];
@@ -3264,7 +3266,7 @@ function standardReproCode(m, c) {
   } else {
     L.push("const CryptoJS = require('crypto-js');");
     const enc2 = (p, as) => as === "latin1" ? "CryptoJS.enc.Latin1.parse(" + p + ")" : as === "utf16le" ? "CryptoJS.enc.Utf16LE.parse(" + p + ")" : p;
-    const call = m.hmac ? "CryptoJS.Hmac" + cjs + "(" + enc2(msgP, m.msgAs) + ", " + enc2(keyP, m.keyAs) + ")" : "CryptoJS." + cjs + "(" + enc2(msgP, m.msgAs) + ")";
+    const call = m.hmac ? "CryptoJS.Hmac" + cjs + "(" + enc2(msgP, m.msgAs) + ", " + enc2(keyP, m.keyAs) + ")" : "CryptoJS." + cjs + "(" + enc2(msgP, m.msgAs) + only + ")";
     body = out === "十六进制（大写）" ? call + ".toString().toUpperCase()" : out === "十六进制（小写）" ? call + ".toString()" : call + ".toString(CryptoJS.enc.Base64)" + (out === "Base64（URL 写法）" ? b64url(padded) : "");
   }
   L.push("");
@@ -7136,6 +7138,11 @@ const BY_SIZE = { 4: ["CRC32"], 16: ["MD5"], 20: ["SHA-1"], 28: ["SHA-224"], 32:
 function digestsOfSize(bytes) {
   return BY_SIZE[bytes] ?? [];
 }
+const RARE = { 20: ["RIPEMD-160"], 32: ["SHA3-256", "Keccak-256"], 64: ["SHA3-512", "Keccak-512"] };
+function rareDigests(bytes) {
+  return RARE[bytes] ?? [];
+}
+const RARE_MS = 500;
 const MIN_CUT_BYTES = 8;
 const CUT_FROM = ["MD5", "SHA-1", "SHA-256", "SM3", "SHA-224", "SHA-384", "SHA-512"];
 const cutDigests = (bytes) => bytes < MIN_CUT_BYTES ? [] : CUT_FROM.filter((n) => DIGESTS[n].size > bytes);
@@ -7321,14 +7328,16 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const n = shape2.bytes.length, hexed = shape2.enc === "hex" || shape2.enc === "HEX";
   const whole = [...digestsOfSize(n).map(kindOf$2), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
   if (hexed && n === 8) whole.push({ k: kindOf$2("MD5"), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
-  const first = digestPass(value, shape2, atoms, whole, opts);
+  let first = digestPass(value, shape2, atoms, whole, opts);
+  const rare = first.match ? [] : rareDigests(n).map((x) => ({ k: kindOf$2(x), sliced: false }));
+  const plus = (b) => ({ match: b.match, kinds: [...first.kinds, ...b.kinds], tried: first.tried + b.tried, ms: first.ms + b.ms, timedOut: first.timedOut || b.timedOut });
+  if (rare.length) first = plus(digestPass(value, shape2, atoms, rare, { ...opts, maxMs: Math.min(opts.maxMs ?? 1500, RARE_MS) }));
   if (first.match || !hexed) return first;
   const had = new Set(whole.map((x) => x.k.name));
   const cut2 = [...cutDigests(n).map(kindOf$2), ...cutDigests(n).length ? extra.filter((k) => k.size > n) : []].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
   if (!cut2.length) return first;
   const maxMs = opts.maxMs ?? 1500;
-  const second = digestPass(value, shape2, atoms, cut2, { ...opts, maxMs: whole.length ? Math.min(maxMs, 800) : maxMs });
-  return { match: second.match, kinds: [...first.kinds, ...second.kinds], tried: first.tried + second.tried, ms: first.ms + second.ms, timedOut: first.timedOut || second.timedOut };
+  return plus(digestPass(value, shape2, atoms, cut2, { ...opts, maxMs: whole.length ? Math.min(maxMs, 800) : maxMs }));
 }
 function digestPass(value, shape2, atoms, kinds, opts) {
   let t0 = Date.now();
@@ -10709,7 +10718,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CeTIM6N4.js",
+          "/assets/decoder-analysis.worker-BeVFYWCs.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -18261,6 +18270,66 @@ const PIECES = {
   for (var i = 0; i < m.length; i++) { c ^= m[i]; for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
   return obWords([(c ^ 0xffffffff) >>> 0], false);
 }` },
+  // size：输出的字节数；pad：SHA-3 是 6，原来的 Keccak 是 1
+  obKeccak: { code: String.raw`function obKeccak(m, size, pad) {
+  var rot = [], to = [], rc = [], x = 1, y = 0, i, j, t, r = 1, rate = 200 - 2 * size, b = m.slice(), s = [], o, n;
+  for (i = 0; i < 24; i++) { rot[x + 5 * y] = ((i + 1) * (i + 2) / 2) % 64; t = y; y = (2 * x + 3 * y) % 5; x = t; }
+  rot[0] = 0;
+  for (x = 0; x < 5; x++) for (y = 0; y < 5; y++) to[x + 5 * y] = y + 5 * ((2 * x + 3 * y) % 5);
+  for (i = 0; i < 48; i++) rc.push(0);
+  for (i = 0; i < 24; i++) for (j = 0; j < 7; j++) { r = ((r << 1) ^ ((r >> 7) * 0x71)) & 255; if (r & 2) { t = (1 << j) - 1; rc[2 * i + (t >> 5)] ^= 1 << (t & 31); } }
+  b.push(pad);
+  while (b.length % rate) b.push(0);
+  b[b.length - 1] |= 128;
+  for (i = 0; i < 50; i++) s.push(0);
+  for (o = 0; o < b.length; o += rate) {
+    for (i = 0; i < rate; i += 4) s[i / 4] ^= b[o + i] | (b[o + i + 1] << 8) | (b[o + i + 2] << 16) | (b[o + i + 3] << 24);
+    for (n = 0; n < 24; n++) {
+      var c = [], q = [];
+      for (i = 0; i < 10; i++) c.push(s[i] ^ s[i + 10] ^ s[i + 20] ^ s[i + 30] ^ s[i + 40]);
+      for (x = 0; x < 5; x++) {
+        var l = c[2 * ((x + 1) % 5)], h = c[2 * ((x + 1) % 5) + 1], p = 2 * ((x + 4) % 5), dl = c[p] ^ ((l << 1) | (h >>> 31)), dh = c[p + 1] ^ ((h << 1) | (l >>> 31));
+        for (i = 2 * x; i < 50; i += 10) { s[i] ^= dl; s[i + 1] ^= dh; }
+      }
+      for (i = 0; i < 25; i++) {
+        var k = rot[i] & 31, w = rot[i] >> 5, u = s[2 * i + w], v = s[2 * i + 1 - w];
+        q[2 * to[i]] = k ? (u << k) | (v >>> (32 - k)) : u; q[2 * to[i] + 1] = k ? (v << k) | (u >>> (32 - k)) : v;
+      }
+      for (y = 0; y < 50; y += 10) for (i = 0; i < 10; i++) s[y + i] = q[y + i] ^ (~q[y + (i + 2) % 10] & q[y + (i + 4) % 10]);
+      s[0] ^= rc[2 * n]; s[1] ^= rc[2 * n + 1];
+    }
+  }
+  var out = [];
+  for (i = 0; i < size; i++) out.push((s[i >> 2] >>> (8 * (i & 3))) & 255);
+  return out;
+}` },
+  obSha3b256: { needs: ["obKeccak"], code: "function obSha3b256(m) { return obKeccak(m, 32, 6); }" },
+  obSha3b512: { needs: ["obKeccak"], code: "function obSha3b512(m) { return obKeccak(m, 64, 6); }" },
+  obKeccak256: { needs: ["obKeccak"], code: "function obKeccak256(m) { return obKeccak(m, 32, 1); }" },
+  obKeccak512: { needs: ["obKeccak"], code: "function obKeccak512(m) { return obKeccak(m, 64, 1); }" },
+  obRmd160: { needs: ["obPad", "obWords", "obRol"], code: String.raw`function obRmd160(m) {
+  var rho = [7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8], by = ['befc5879bdef6798', 'cdbf6997cfbd7877', 'dfeb7768dedc5569', 'ebce8655fcfe9986', 'fcdd9586ebcb8655'];
+  var K = [[0, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e], [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0]], h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], w = obPad(m, true);
+  function f(j, x, y, z) { return j === 0 ? x ^ y ^ z : j === 1 ? (x & y) | (~x & z) : j === 2 ? (x | ~y) ^ z : j === 3 ? (x & z) | (y & ~z) : x ^ (y | ~z); }
+  for (var o = 0; o < w.length; o += 16) {
+    var both = [];
+    for (var side = 0; side < 2; side++) {
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], at = [], i, x;
+      for (i = 0; i < 16; i++) at.push(side ? (9 * i + 5) % 16 : i);
+      for (i = 0; i < 80; i++) {
+        var j = i >> 4;
+        x = (obRol((a + f(side ? 4 - j : j, b, c, d) + w[o + at[i & 15]] + K[side][j]) >>> 0, parseInt(by[j].charAt(at[i & 15]), 16)) + e) >>> 0;
+        a = e; e = d; d = obRol(c, 10); c = b; b = x;
+        if ((i & 15) === 15) for (x = 0; x < 16; x++) at[x] = rho[at[x]];
+      }
+      both.push([a, b, c, d, e]);
+    }
+    var n = [];
+    for (i = 0; i < 5; i++) n.push((h[(i + 1) % 5] + both[0][(i + 2) % 5] + both[1][(i + 3) % 5]) >>> 0);
+    h = n;
+  }
+  return obWords(h, true);
+}` },
   obHmac: { code: String.raw`function obHmac(hash, block, key, msg) {
   var k = (key.length > block ? hash(key) : key).slice(), i = [], o = [];
   while (k.length < block) k.push(0);
@@ -18509,7 +18578,12 @@ const DIGEST_FN = {
   "SHA-384": { fn: "obSha384", block: 128 },
   "SHA-512": { fn: "obSha512", block: 128 },
   SM3: { fn: "obSm3", block: 64 },
-  CRC32: { fn: "obCrc32", block: 0 }
+  CRC32: { fn: "obCrc32", block: 0 },
+  "SHA3-256": { fn: "obSha3b256", block: 136 },
+  "SHA3-512": { fn: "obSha3b512", block: 72 },
+  "Keccak-256": { fn: "obKeccak256", block: 136 },
+  "Keccak-512": { fn: "obKeccak512", block: 72 },
+  "RIPEMD-160": { fn: "obRmd160", block: 64 }
 };
 const CIPHER_FN = { AES: "obAes", DES: "obDes", "3DES": "ob3des", SM4: "obSm4" };
 function digestRecipe(m, value) {
@@ -20211,7 +20285,7 @@ function matchCalls(value, calls, opts = {}) {
     }
   }
   const extra = opts.extra ?? [];
-  const full = want ? [...digestsOfSize(want.length).filter((n) => n !== "CRC32").map(kindOf), ...extra.filter((k) => k.size === want.length)] : [];
+  const full = want ? [...digestsOfSize(want.length).filter((n) => n !== "CRC32").map(kindOf), ...extra.filter((k) => k.size === want.length), ...rareDigests(want.length).map(kindOf)] : [];
   const isHex2 = /^[0-9a-f]+$/.test(v) || /^[0-9A-F]+$/.test(v);
   const sliced = opts.slice && isHex2 && v.length >= MIN_SLICE ? [...ALL_DIGESTS.map(kindOf), ...extra].filter((k) => k.size * 2 > v.length) : [];
   res.kinds = [...new Set([...full, ...sliced].map((k) => k.name))];
@@ -27037,7 +27111,7 @@ function digestOf(T, depth, c) {
       const fn = swappedDigest(v.alg, v.swap, v.shifts);
       if (fn) kinds.push({ alg: v.alg, ...v.swap.length ? { swap: v.swap } : {}, ...v.shifts ? { shifts: v.shifts } : {}, fn, cost: 0.5 });
     }
-    for (const k of kinds) for (const enc2 of [void 0, "utf16le"]) ways.push({ ...k, out: f.out, ...enc2 ? { enc: enc2 } : {}, cost: k.cost + (enc2 ? 0.5 : 0) });
+    for (const k of kinds) for (const enc2 of rareDigests(f.size).includes(k.alg) ? [void 0] : [void 0, "utf16le"]) ways.push({ ...k, out: f.out, ...enc2 ? { enc: enc2 } : {}, cost: k.cost + (enc2 ? 0.5 : 0) });
   }
   if (!ways.length) return [];
   const calc = (w, v) => {
@@ -28897,7 +28971,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CeTIM6N4.js",
+        "/assets/decoder-analysis.worker-BeVFYWCs.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -29631,7 +29705,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CeTIM6N4.js",
+          "/assets/decoder-analysis.worker-BeVFYWCs.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -30832,7 +30906,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CeTIM6N4.js",
+        "/assets/decoder-analysis.worker-BeVFYWCs.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {

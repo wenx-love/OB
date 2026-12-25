@@ -512,6 +512,11 @@ export const STANDARD_VECTORS: Record<string, string> = {
   'SHA-256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   'SHA-512': 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f',
   SM3: '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0',
+  'SHA-384': 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7',
+  'SHA3-256': '3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532',
+  'SHA3-512': 'b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0',
+  'Keccak-256': '4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45',
+  'Keccak-512': '18587dc2ea106b9a1563e32b3312421ca164c7f1f07bc922a9c83d77cea3a1e5d0c69910739025372dc14ac9642629379540c17e2a65b19d77aa511a9d00bb96',
 };
 
 const hexToB64 = (h: string): string => {
@@ -544,8 +549,9 @@ const NAME_ALGO: [RegExp, string][] = [
   [/^(hex_?|b64_?|str_?)?(?:ripemd|rmd)_?160$/i, 'RIPEMD-160'],
   [/^(hex_?|b64_?|str_?)?md5$/i, 'MD5'], [/^(hex_?|b64_?|str_?)?sha_?1$/i, 'SHA-1'], [/^(hex_?|b64_?)?sha_?224$/i, 'SHA-224'],
   [/^(hex_?|b64_?|str_?)?sha_?256$/i, 'SHA-256'], [/^(hex_?|b64_?)?sha_?512$/i, 'SHA-512'], [/^sm3$/i, 'SM3'],
+  [/^(hex_?|b64_?)?sha_?384$/i, 'SHA-384'], [/^sha3_?256$/i, 'SHA3-256'], [/^sha3_?512$/i, 'SHA3-512'], [/^keccak_?256$/i, 'Keccak-256'], [/^keccak_?512$/i, 'Keccak-512'],
 ];
-const CRYPTOJS_HASH: Record<string, string> = { MD5: 'MD5', SHA1: 'SHA-1', RIPEMD160: 'RIPEMD-160', SHA224: 'SHA-224', SHA256: 'SHA-256', SHA512: 'SHA-512' };
+const CRYPTOJS_HASH: Record<string, string> = { MD5: 'MD5', SHA1: 'SHA-1', RIPEMD160: 'RIPEMD-160', SHA224: 'SHA-224', SHA256: 'SHA-256', SHA384: 'SHA-384', SHA512: 'SHA-512', SHA3: 'Keccak-512' };
 
 export function hashCandidates(ast: File): HashCandidate[] {
   const out: HashCandidate[] = [];

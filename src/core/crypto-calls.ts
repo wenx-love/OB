@@ -28,7 +28,7 @@ import { boundInside, LightPath, lightPathsTo, NeedScope, traverseLight, travers
 import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
 import { type Bytes, utf8Bytes, utf16leBytes, hexOf, hexBytes, base64Of, base64Bytes, DIGESTS, type DigestName } from './algo-kit.js';
 import { isBinaryString } from './binary-payload.js';
-import { valueShape, digestsOfSize, type DigestKind } from './field-verdict.js';
+import { valueShape, digestsOfSize, rareDigests, type DigestKind } from './field-verdict.js';
 
 // ── 1. 在哪些函数上记录 ──
 
@@ -309,7 +309,7 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
   }
   // ② 重算
   const extra = opts.extra ?? [];
-  const full: DigestKind[] = want ? [...digestsOfSize(want.length).filter((n) => n !== 'CRC32').map(kindOf), ...extra.filter((k) => k.size === want.length)] : [];
+  const full: DigestKind[] = want ? [...digestsOfSize(want.length).filter((n) => n !== 'CRC32').map(kindOf), ...extra.filter((k) => k.size === want.length), ...rareDigests(want.length).map(kindOf)] : [];
   const isHex = /^[0-9a-f]+$/.test(v) || /^[0-9A-F]+$/.test(v);
   const sliced: DigestKind[] = opts.slice && isHex && v.length >= MIN_SLICE ? [...ALL_DIGESTS.map(kindOf), ...extra].filter((k) => k.size * 2 > v.length) : [];
   res.kinds = [...new Set([...full, ...sliced].map((k) => k.name))];
