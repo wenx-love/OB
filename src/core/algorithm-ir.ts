@@ -9,7 +9,10 @@
  */
 
 /** 一次请求里管线能用的输入，和要算出的那个值 */
-import { DIGESTS, hexOf, base64Of as bytesBase64, hmac, type DigestName, type ConstSwap, swappedDigest, utf16leBytes } from './algo-kit.js';
+import {
+  DIGESTS, KEY_SIZES, addPad, base64Of as bytesBase64, blockCipher, decryptMode, encryptMode, hexBytes, hexOf, hmac, swappedDigest, unpad, utf16leBytes, utf8Text,
+  type CipherMode, type CipherName, type ConstSwap, type DigestName, type Padding,
+} from './algo-kit.js';
 
 export interface IrSample {
   /** 接口路径（/rank/offline），不带查询串 */
@@ -27,6 +30,9 @@ export interface IrSample {
   /** 这个字段在地址里原样的写法（URL 编码过的）；不在地址里、拿不到时没有 */
   raw?: string;
 }
+
+/** 分组加密的参数：key、iv 是十六进制（小写）；ECB 没有 iv */
+export interface CipherSpec { alg: CipherName; mode: CipherMode; padding: Exclude<Padding, 'ISO 10126'>; key: string; iv?: string }
 
 /**
  * 管线的节点。ev：这一步是凭什么定的（显示在悬停说明里）。
@@ -79,6 +85,11 @@ export type IrNode =
    * 2026-12-25：hmac 是 HMAC 的密钥（脚本里的字面量，按 UTF-8 转成字节），of 是消息；不和 enc、swap 一起用
    */
   | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; hmac?: string; of: IrNode; ev?: string; unsure?: string[] }
+  /**
+   * 2026-12-25：分组加密。输入按 UTF-8 转成字节、加好填充再加密；输出是密文的字节，每个字符一个字节，外面再接 Base64 或十六进制那一步
+   * （URL 写法、不带 =、自定义字母表都由那一步管）。参数见 CipherSpec
+   */
+  | ({ op: 'cipher'; of: IrNode; ev?: string; unsure?: string[] } & CipherSpec)
   /** 认不出的一段：管线不能执行 */
   | { op: 'unknown'; what: string; ev?: string };
 
@@ -118,6 +129,38 @@ export function fromTable(v: string, table: string): string | null {
   let out = '';
   for (const c of v.replace(/=+$/, '')) { const i = table.indexOf(c); if (i < 0) return null; out += B64[i]; }
   return out + (/=+$/.exec(v)?.[0] ?? '');
+}
+
+const MODES: readonly string[] = ['ECB', 'CBC', 'CFB', 'OFB', 'CTR'] satisfies CipherMode[];
+const PADS: readonly string[] = ['PKCS7', 'ANSI X.923', 'Zero', 'None'] satisfies CipherSpec['padding'][];
+const isHex = (x: unknown, sizes: number[]): boolean => typeof x === 'string' && /^(?:[0-9a-f]{2})+$/.test(x) && sizes.includes(x.length / 2);
+const blockOf = (alg: CipherName): number => (alg === 'AES' || alg === 'SM4' ? 16 : 8);
+/** 参数齐全、长度都对的（从存储里读回来的规则、交给搜索的都要过这一关） */
+export function isCipherSpec(x: { alg?: unknown; mode?: unknown; padding?: unknown; key?: unknown; iv?: unknown }): x is CipherSpec {
+  if (typeof x.alg !== 'string' || !Object.prototype.hasOwnProperty.call(KEY_SIZES, x.alg)) return false;
+  const alg = x.alg as CipherName;
+  if (!MODES.includes(x.mode as string) || !PADS.includes(x.padding as string) || !isHex(x.key, KEY_SIZES[alg])) return false;
+  return x.mode === 'ECB' ? x.iv === undefined : isHex(x.iv, [blockOf(alg)]);
+}
+/** 只留参数那几项 */
+export const cipherSpec = (n: CipherSpec): CipherSpec => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...(n.iv !== undefined ? { iv: n.iv } : {}) });
+/** AES-128-CBC、SM4-ECB */
+export const cipherLabel = (n: CipherSpec): string => (n.alg === 'AES' ? 'AES-' + n.key.length * 4 : n.alg) + '-' + n.mode;
+const bytesText = (b: Uint8Array): string => { let o = ''; for (const x of b) o += String.fromCharCode(x); return o; };
+/** 加密一段文本：密文每个字符一个字节；不行的（不填充、长度又不是整数倍）null */
+export function sealText(n: CipherSpec, text: string): string | null {
+  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const out = c && encryptMode(c, n.mode, addPad(new TextEncoder().encode(text), c.blockSize, n.padding), n.iv ? hexBytes(n.iv) : null);
+  return out ? bytesText(out) : null;
+}
+/** 解开一段密文（每个字符一个字节）：填充不对、不是合法的 UTF-8、再加密回去不一样的 null */
+export function openText(n: CipherSpec, data: string): string | null {
+  const b = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) { const x = data.charCodeAt(i); if (x > 255) return null; b[i] = x; }
+  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const out = c && decryptMode(c, n.mode, b, n.iv ? hexBytes(n.iv) : null), plain = out && unpad(out, c.blockSize, n.padding);
+  const text = plain ? utf8Text(plain) : null;
+  return text !== null && sealText(n, text) === data ? text : null;
 }
 
 function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string> | null): Val {
@@ -213,6 +256,12 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
       v = n.upper ? h.toUpperCase() : h;
       break;
     }
+    case 'cipher': {
+      const x = sealText(n, asText(evalNode(n.of, s, run, trace)));
+      if (x === null) throw new IrError(cipherLabel(n) + ' 加密不了：密钥、IV 或明文的长度不对');
+      v = x;
+      break;
+    }
     case 'unknown': throw new IrError('认不出的一段：' + n.what);
   }
   if (trace) trace.set(n, asText(v));
@@ -294,6 +343,11 @@ function base64Text(n: Extract<IrNode, { op: 'base64' }>, from: string, same: bo
   return from + (n.utf8 ? '按 UTF-8 转成字节，' : '') + '再' + (n.url ? ' URL 写法的' : ' ') + 'Base64' + (n.pad ? '' : '（不带 =）');
 }
 const SAME_BYTES = '这一页都是 ASCII 字符，一个字符一个字节';
+/** 密钥、IV：都是可见字符的写成字符串，别的写十六进制 */
+function secretText(hex: string): string {
+  const t = bytesText(hexBytes(hex) ?? new Uint8Array(0));
+  return /^[\x20-\x7e]+$/.test(t) ? JSON.stringify(t) : '十六进制 ' + hex;
+}
 /**
  * ascii：这一页各个请求里，这个节点的输入是不是都只有 ASCII 字符（asciiSteps 算的）。不给：照节点上写的写。
  * 都是 ASCII 时按 UTF-8 还是每个字符当一个字节转出来一样：没有依据的不说是 UTF-8
@@ -318,6 +372,8 @@ export function stepText(n: IrNode, no: Map<IrNode, number>, ascii?: (n: IrNode)
     case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 && ascii?.(n) ? '' : n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + (n.utf8 && ascii?.(n) ? '；' + SAME_BYTES : '') + '）';
     case 'digest': return '第 ' + no.get(n.of) + ' 步按 ' + (n.enc === 'utf16le' ? 'UTF-16（小端，每个字符两个字节）转成字节算' : 'UTF-8 转成字节算')
       + (n.swap?.length ? '改过的 ' + n.alg + '（' + swapText(n.swap) + '，别的常量与标准相同）' : n.hmac !== undefined ? ' HMAC-' + n.alg + '（密钥 ' + q(n.hmac) + '）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
+    case 'cipher': return '第 ' + no.get(n.of) + ' 步按 UTF-8 转成字节，用 ' + cipherLabel(n) + ' 加密（密钥 ' + secretText(n.key) + (n.iv !== undefined ? '，IV ' + secretText(n.iv) : '') + '，'
+      + (n.padding === 'None' ? '不填充' : '填充 ' + (n.padding === 'Zero' ? '补 0' : n.padding)) + '）';
     case 'unknown': return '认不出：' + n.what;
   }
 }

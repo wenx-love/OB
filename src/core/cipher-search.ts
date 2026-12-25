@@ -69,6 +69,8 @@ export interface KeyMaterial {
   /** 这些字节是怎么从值得到的 */
   how: 'UTF-8 文本' | '十六进制' | 'Base64' | '字节';
   source: SecretSource;
+  /** 2026-12-25：这些字节也能从脚本里的字面量得到（source 可能是闭包里读到的同一个值） */
+  inScript?: boolean;
 }
 
 const KEY_LENS = new Set([8, 12, 16, 24, 32]);
@@ -97,8 +99,9 @@ export function keyMaterial(sources: SecretSource[]): KeyMaterial[] {
     if (!KEY_LENS.has(bytes.length)) return;
     const k = hexOf(bytes);
     const had = seen.get(k);
+    if (had && source.at !== undefined) had.inScript = true;
     if (had) { if (source.near && !had.source.near) { had.source = source; had.how = how; } return; }
-    const m = { bytes, how, source };
+    const m: KeyMaterial = { bytes, how, source, ...(source.at !== undefined ? { inScript: true } : {}) };
     seen.set(k, m);
     out.push(m);
   };

@@ -36,7 +36,7 @@ import { cookieTwinLines, envelopeScriptsFor, uuidVerdictLines } from './field-o
 import { localHitLines } from './decrypt-lines.js';
 import { goneLines, startCallRecording } from './call-recording.js';
 import { noteRecipe } from './analysis-store.js';
-import { type FoundWriter, btoaInCode, digestPipe, fieldSamples, leadWith, searchLeadFor, searchLeadLines, writerScripts } from './field-custom.js';
+import { type FoundWriter, btoaInCode, cipherPipe, digestPipe, fieldSamples, leadWith, searchLeadFor, searchLeadLines, writerScripts } from './field-custom.js';
 import { type WasmLead, wasmModuleMatcher } from './field-wasm.js';
 
 type Prepared = { sc: Script; restored: boolean; code: string; writers: FieldWriter[] };
@@ -259,6 +259,10 @@ export async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, pre
       if (!(await withParamOrigins(h, det, r, f.where + ' ' + f.path, alive, f))) return null;
       out.push(...det, ...place);
       if (h.text !== null) { out.push(provHead('info', '解开后的明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {})); out.push(bodyBlock(h.text, { plain: true })); }
+      // 2026-12-25 加密识别升级第 1.4 步：明文怎么由请求里的值拼成的，写成管线，用各个请求核对
+      if (smp.length >= 2) progress('正在用这一页带「' + f.path + '」的 ' + smp.length + ' 个请求核对明文是怎么拼的…');
+      out.push(...await cipherPipe(r, f, h, smp, [...salts.map((x) => x.text), ...numLits], writerScripts(prepared)));
+      if (!alive()) return null;
       return out;
     }
   }

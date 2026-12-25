@@ -18,7 +18,7 @@
 import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
 import { cutDigests, variantsFromFindings } from './field-verdict.js';
-import { fromTable, isB64Table, runPipeline, toTable, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
+import { cipherLabel, cipherSpec, fromTable, isB64Table, isCipherSpec, openText, runPipeline, stepsOf, toTable, verifyPipeline, type CipherSpec, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
 import { heldPulled } from './held-time.js';
@@ -41,6 +41,8 @@ export interface SearchInput {
   findings?: CryptoFinding[];
   /** 2026-12-25：脚本里换过顺序的 Base64 字母表（value-envelope.ts 的 base64Tables）；consts 里正好是 64 个不同字符的也算 */
   tables?: string[];
+  /** 2026-12-25：已经在一个值上解开了的分组加密（cipher-pipeline.ts），或者规则里存的 */
+  ciphers?: CipherSpec[];
   /** 改过常量的摘要（规则里存的那几种；换一页再搜时手里没有那段脚本） */
   variants?: DigestVariant[];
   /** 最多用多少毫秒（默认 300） */
@@ -136,6 +138,7 @@ function describe(n: IrNode): string {
     case 'params': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '的值' + (n.order === 'sorted' ? '按字典序' : '照原来的先后');
     case 'pairs': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '写成「名字' + n.eq + '值」' + (n.order === 'sorted' ? '按名字排序' : '照原来的先后');
     case 'join': return describe(n.of) + (n.sep ? '用 ' + q(n.sep) + ' 拼起来' : '直接拼起来');
+    case 'cipher': return describe(n.of) + '的 ' + cipherLabel(n) + ' 密文';
     case 'base64': return describe(n.of) + '的 Base64' + (n.table ? '（脚本里的字母表）' : '');
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
@@ -186,6 +189,7 @@ interface Ctx {
   numConsts: number[];
   /** 脚本里换过顺序的 Base64 字母表 */
   tables: string[];
+  ciphers: CipherSpec[];
   pool: Term[];
   base: Term[];
   /** 值里直接有的时间（和它换个单位）：摘要的来源（timedTerms） */
@@ -897,6 +901,18 @@ function cutDigestOf(T: Vals, c: Ctx): Cand[] {
   return out;
 }
 
+/** 2026-12-25：值是密文的字节：各次都用给的密钥解得开、再加密回去一样的，明文接着解释（不算多一层：外面一定还有 Base64 或十六进制） */
+function peelCipher(T: Vals, depth: number, c: Ctx): Cand[] {
+  const out: Cand[] = [];
+  for (const s of c.ciphers) {
+    const inner: Vals = [];
+    for (const v of T) { const t = over(c) ? null : openText(s, v); if (!t || printable(t) < 0.9) break; inner.push(t); }
+    if (inner.length !== T.length) continue;
+    for (const x of explain(inner, depth, c)) out.push({ ...x, node: { op: 'cipher', ...s, of: x.node, ev: '各次请求的值都用这把密钥解得开，明文再加密回去和线上的一样' }, cost: x.cost + 1 });
+  }
+  return out;
+}
+
 /** 解释一组值（各样本一个）：拼接、往里剥一层、摘要；按代价排好，认不出的排在后面 */
 function explain(T: Vals, depth: number, c: Ctx): Cand[] {
   const mk = depth + '\u0002' + key(T);
@@ -904,6 +920,8 @@ function explain(T: Vals, depth: number, c: Ctx): Cand[] {
   if (had) return had;
   c.memo.set(mk, []);
   const all: Cand[] = [];
+  // 解得开、明文也解释得了的：别的写法不用再试
+  if (c.ciphers.length) { all.push(...peelCipher(T, depth, c)); if (all.some((x) => !x.unknown)) { const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8); c.memo.set(mk, got); return got; } }
   // 乱码（异或的结果、摘要、密文的字节）：只试和字面量异或
   if (T.some((v) => printable(v) < 0.9)) {
     if (depth < MAX_DEPTH && !over(c)) all.push(...peelXor(T, depth, c));
@@ -1089,6 +1107,7 @@ function litsOf(n: IrNode, out = new Set<string>()): Set<string> {
   if (n.op === 'xor') out.add('k:' + n.key);
   if (n.op === 'digest' && n.hmac !== undefined) out.add('k:' + n.hmac);
   if (n.op === 'base64' && n.table) out.add('k:' + n.table);
+  if (n.op === 'cipher') out.add('c:' + JSON.stringify(cipherSpec(n)));
   if (n.op === 'time' && n.minus) out.add('m:' + n.minus);
   if (n.op === 'const' && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add('s:' + n.value);
   if ('of' in n) litsOf(n.of, out);
@@ -1193,6 +1212,10 @@ export function ruleVariants(n: IrNode): DigestVariant[] {
   walk(n);
   return out;
 }
+/** 规则里的管线用到的分组加密（换一页再搜时交给搜索） */
+export function ruleCiphers(n: IrNode): CipherSpec[] {
+  return stepsOf(n).flatMap((x) => (x.op === 'cipher' ? [cipherSpec(x)] : []));
+}
 /** 字面量里的数字（减去的数只从这里认） */
 function numbersOf(consts: string[]): number[] {
   return [...new Set(consts.filter((x) => /^-?\d{4,16}$/.test(x)).map(Number))];
@@ -1218,7 +1241,7 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   if (!samples.length || samples.some((s) => !s.value) || allSame(samples.map((s) => s.value))) return null;
   const consts = [...new Set((inp.consts ?? []).filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 4096))];
   const c: Ctx = {
-    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), tables: [...new Set([...(inp.tables ?? []), ...consts].filter(isB64Table))].slice(0, 16), sortedHint: !!inp.sortedHint,
+    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), tables: [...new Set([...(inp.tables ?? []), ...consts].filter(isB64Table))].slice(0, 16), ciphers: (inp.ciphers ?? []).filter((x) => isCipherSpec(x)).map(cipherSpec).slice(0, 4), sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300), now, cut: false, memo: new Map(), tried: 0,
   };

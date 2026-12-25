@@ -320,6 +320,11 @@ class Writer {
           return { c: this.shown(this.mac(this.hash(n.alg), n.alg, lit(n.hmac), text(n.of)), n.out, true) };
         }
         const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
+      case 'cipher': {
+        const fn = CIPHER_FN[n.alg], key = (h: string): string => "obUnhex('" + h + "')";
+        for (const x of [fn, 'obSeal', 'obFill', 'obUnhex'] as const) this.runtime.add(x);
+        return { c: 'obSeal(' + fn + '(' + key(n.key) + '), ' + lit(n.mode) + ', obFill(' + bytes(text(n.of), true) + ', ' + (n.alg === 'AES' || n.alg === 'SM4' ? 16 : 8) + ', ' + lit(n.padding) + '), ' + (n.iv !== undefined ? key(n.iv) : 'null') + ')' };
+      }
       case 'unknown': throw new No('有认不出的一段');
     }
   }

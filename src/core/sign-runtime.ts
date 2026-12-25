@@ -362,6 +362,27 @@ const PIECES: Record<string, Piece> = {
   }
   return out;
 }` },
+  // 按模式加密（填充先加好）；密文写成每个字符一个字节的串
+  obSeal: { code: String.raw`function obSeal(c, mode, b, iv) {
+  var n = c.size, out = '', feed = iv ? iv.slice() : [], i, o;
+  if ((mode === 'ECB' || mode === 'CBC') && b.length % n) throw new Error('明文的长度不是 ' + n + ' 的整数倍');
+  for (o = 0; o < b.length; o += n) {
+    var p = b.slice(o, o + n), k = mode === 'ECB' || mode === 'CBC' ? null : c.enc(feed), x = [];
+    for (i = 0; i < p.length; i++) x.push(k ? p[i] ^ k[i] : mode === 'CBC' ? p[i] ^ feed[i] : p[i]);
+    if (!k) x = c.enc(x);
+    for (i = 0; i < x.length; i++) out += String.fromCharCode(x[i]);
+    if (mode === 'CBC' || mode === 'CFB') feed = x;
+    else if (mode === 'OFB') feed = k;
+    else for (i = n - 1; mode === 'CTR' && i >= 0; i--) { feed[i] = (feed[i] + 1) & 255; if (feed[i]) break; }
+  }
+  return out;
+}` },
+  obFill: { code: String.raw`function obFill(b, size, padding) {
+  var n = size - b.length % size, out = b.slice(), i;
+  if (padding === 'None' || (padding === 'Zero' && n === size)) return out;
+  for (i = 1; i <= n; i++) out.push(padding === 'PKCS7' || (padding === 'ANSI X.923' && i === n) ? n : 0);
+  return out;
+}` },
   obUnpad: { code: String.raw`function obUnpad(b, size, padding) {
   var n = b.length;
   if (padding === 'None' || !n) return b;

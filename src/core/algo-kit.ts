@@ -585,7 +585,38 @@ export function decryptMode(c: BlockCipher, mode: CipherMode, data: Bytes, iv: B
   return out;
 }
 
+/** 按模式加密（填充先加好）。ECB、CBC 要求长度是分组的整数倍；CFB（整组反馈）、OFB、CTR 长度随意 */
+export function encryptMode(c: BlockCipher, mode: CipherMode, data: Bytes, iv: Bytes | null): Bytes | null {
+  const bs = c.blockSize;
+  if (mode !== 'ECB' && (!iv || iv.length !== bs)) return null;
+  if ((mode === 'ECB' || mode === 'CBC') && (data.length % bs !== 0 || data.length === 0)) return null;
+  // 只用密钥流的两种，加密和解密是同一个运算
+  if (mode === 'OFB' || mode === 'CTR') return decryptMode(c, mode, data, iv);
+  const out = new Uint8Array(data.length), feed = Uint8Array.from(iv ?? new Uint8Array(bs)), tmp = new Uint8Array(bs);
+  for (let o = 0; o < data.length; o += bs) {
+    if (mode === 'CFB') {
+      c.encryptBlock(feed, 0, tmp, 0);
+      for (let i = 0; i < bs && o + i < data.length; i++) out[o + i] = feed[i] = data[o + i] ^ tmp[i];
+      continue;
+    }
+    for (let i = 0; i < bs; i++) tmp[i] = mode === 'CBC' ? data[o + i] ^ feed[i] : data[o + i];
+    c.encryptBlock(tmp, 0, out, o);
+    if (mode === 'CBC') feed.set(out.subarray(o, o + bs));
+  }
+  return out;
+}
+
 export type Padding = 'PKCS7' | 'ANSI X.923' | 'ISO 10126' | 'Zero' | 'None';
+/** 加填充（unpad 的反过来）。ISO 10126 填的是随机数，没有固定的写法。补 0 的：长度正好时不补（和 CryptoJS 的 ZeroPadding 一样） */
+export function addPad(b: Bytes, blockSize: number, padding: Exclude<Padding, 'ISO 10126'>): Bytes {
+  const n = blockSize - (b.length % blockSize);
+  if (padding === 'None' || (padding === 'Zero' && n === blockSize)) return b;
+  const out = new Uint8Array(b.length + n);
+  out.set(b);
+  if (padding === 'PKCS7') out.fill(n, b.length);
+  if (padding === 'ANSI X.923') out[out.length - 1] = n;
+  return out;
+}
 /** 去填充；不符合这种填充的返回 null */
 export function unpad(b: Bytes, blockSize: number, padding: Padding): Bytes | null {
   if (padding === 'None') return b;

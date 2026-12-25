@@ -57704,8 +57704,8 @@ const LONG_STRING = 80;
 const HIGHLIGHT_START = { mode: "code", prevEndsExpr: false, prevWasDot: false };
 const CODE_CHUNK_ROWS = 200;
 const HIGHLIGHT_MAX_LINES = 2e4;
-const MODES$1 = ["code", "block-comment", "template", "string-dq", "string-sq"];
-const packState = (s) => MODES$1.indexOf(s.mode) * 4 + (s.prevEndsExpr ? 2 : 0) + (s.prevWasDot ? 1 : 0);
+const MODES$2 = ["code", "block-comment", "template", "string-dq", "string-sq"];
+const packState = (s) => MODES$2.indexOf(s.mode) * 4 + (s.prevEndsExpr ? 2 : 0) + (s.prevWasDot ? 1 : 0);
 function chunkStates(code) {
   const lines = code.split("\n");
   if (lines.length <= HIGHLIGHT_MAX_LINES) return void 0;
@@ -58636,6 +58636,33 @@ function decryptMode(c, mode, data, iv, only = data.length) {
   }
   return out;
 }
+function encryptMode(c, mode, data, iv) {
+  const bs = c.blockSize;
+  if (mode !== "ECB" && (!iv || iv.length !== bs)) return null;
+  if ((mode === "ECB" || mode === "CBC") && (data.length % bs !== 0 || data.length === 0)) return null;
+  if (mode === "OFB" || mode === "CTR") return decryptMode(c, mode, data, iv);
+  const out = new Uint8Array(data.length), feed = Uint8Array.from(iv ?? new Uint8Array(bs)), tmp = new Uint8Array(bs);
+  for (let o = 0; o < data.length; o += bs) {
+    if (mode === "CFB") {
+      c.encryptBlock(feed, 0, tmp, 0);
+      for (let i = 0; i < bs && o + i < data.length; i++) out[o + i] = feed[i] = data[o + i] ^ tmp[i];
+      continue;
+    }
+    for (let i = 0; i < bs; i++) tmp[i] = mode === "CBC" ? data[o + i] ^ feed[i] : data[o + i];
+    c.encryptBlock(tmp, 0, out, o);
+    if (mode === "CBC") feed.set(out.subarray(o, o + bs));
+  }
+  return out;
+}
+function addPad(b, blockSize, padding) {
+  const n = blockSize - b.length % blockSize;
+  if (padding === "None" || padding === "Zero" && n === blockSize) return b;
+  const out = new Uint8Array(b.length + n);
+  out.set(b);
+  if (padding === "PKCS7") out.fill(n, b.length);
+  if (padding === "ANSI X.923") out[out.length - 1] = n;
+  return out;
+}
 function unpad(b, blockSize, padding) {
   if (padding === "None") return b;
   if (padding === "Zero") {
@@ -59315,7 +59342,7 @@ function numberLiterals(ast, near2, offsets, max = 64) {
   return out;
 }
 const ENCODERS = /* @__PURE__ */ new Set(["Utf8", "Hex", "Base64", "Base64url", "Latin1"]);
-const MODES = { CBC: "CBC", ECB: "ECB", CTR: "CTR", CTRGLADMAN: "CTR", CFB: "CFB", OFB: "OFB", GCM: "GCM" };
+const MODES$1 = { CBC: "CBC", ECB: "ECB", CTR: "CTR", CTRGLADMAN: "CTR", CFB: "CFB", OFB: "OFB", GCM: "GCM" };
 const BLOCK = { AES: 16, SM4: 16, DES: 8, "3DES": 8 };
 const GLOBAL_OBJ = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
 function show(n, depth = 0) {
@@ -61038,7 +61065,7 @@ function constWord(p) {
 function modeOf(w) {
   if (!w) return void 0;
   const u = w.toUpperCase();
-  return MODES[u] ?? MODES[/^AES-(CBC|CTR|GCM)$/.exec(u)?.[1] ?? ""];
+  return MODES$1[u] ?? MODES$1[/^AES-(CBC|CTR|GCM)$/.exec(u)?.[1] ?? ""];
 }
 function lastProp(o, name) {
   const ps = o.get("properties");
@@ -61807,6 +61834,7 @@ function keyMaterial(sources) {
     if (!KEY_LENS.has(bytes.length)) return;
     const k = hexOf(bytes);
     const had = seen.get(k);
+    if (had && source.at !== void 0) had.inScript = true;
     if (had) {
       if (source.near && !had.source.near) {
         had.source = source;
@@ -61814,7 +61842,7 @@ function keyMaterial(sources) {
       }
       return;
     }
-    const m = { bytes, how, source };
+    const m = { bytes, how, source, ...source.at !== void 0 ? { inScript: true } : {} };
     seen.set(k, m);
     out.push(m);
   };
@@ -63518,8 +63546,8 @@ function matchCalls(value, calls, opts = {}) {
   }
   const extra = opts.extra ?? [];
   const full = want ? [...digestsOfSize(want.length).filter((n) => n !== "CRC32").map(kindOf), ...extra.filter((k) => k.size === want.length)] : [];
-  const isHex = /^[0-9a-f]+$/.test(v) || /^[0-9A-F]+$/.test(v);
-  const sliced = opts.slice && isHex && v.length >= MIN_SLICE ? [...ALL_DIGESTS.map(kindOf), ...extra].filter((k) => k.size * 2 > v.length) : [];
+  const isHex2 = /^[0-9a-f]+$/.test(v) || /^[0-9A-F]+$/.test(v);
+  const sliced = opts.slice && isHex2 && v.length >= MIN_SLICE ? [...ALL_DIGESTS.map(kindOf), ...extra].filter((k) => k.size * 2 > v.length) : [];
   res.kinds = [...new Set([...full, ...sliced].map((k) => k.name))];
   if (!full.length && !sliced.length) return res;
   const lower = v.toLowerCase();
@@ -66694,12 +66722,12 @@ function derCipher(b) {
 function parseSm2Cipher(value) {
   const v = value.trim();
   if (v.length < 128 || v.length > 4e6) return null;
-  const isHex = /^[0-9a-fA-F]+$/.test(v);
-  const head = (isHex && v.length % 2 === 0 ? hexBytes(v.slice(0, 282)) : null) ?? base64Bytes(v.slice(0, 188).replace(/=+$/, ""));
+  const isHex2 = /^[0-9a-fA-F]+$/.test(v);
+  const head = (isHex2 && v.length % 2 === 0 ? hexBytes(v.slice(0, 282)) : null) ?? base64Bytes(v.slice(0, 188).replace(/=+$/, ""));
   if (!head || !(head[0] === 48 || pointAt(head, 0) || head[0] === 4 && pointAt(head, 1))) return null;
   let bytes = null;
   let encoding = "hex";
-  if (isHex) bytes = hexBytes(v);
+  if (isHex2) bytes = hexBytes(v);
   if (!bytes) {
     bytes = base64Bytes(v);
     encoding = "Base64";
@@ -68714,6 +68742,40 @@ function fromTable(v, table) {
   }
   return out + (/=+$/.exec(v)?.[0] ?? "");
 }
+const MODES = ["ECB", "CBC", "CFB", "OFB", "CTR"];
+const PADS = ["PKCS7", "ANSI X.923", "Zero", "None"];
+const isHex = (x, sizes) => typeof x === "string" && /^(?:[0-9a-f]{2})+$/.test(x) && sizes.includes(x.length / 2);
+const blockOf = (alg) => alg === "AES" || alg === "SM4" ? 16 : 8;
+function isCipherSpec(x) {
+  if (typeof x.alg !== "string" || !Object.prototype.hasOwnProperty.call(KEY_SIZES, x.alg)) return false;
+  const alg = x.alg;
+  if (!MODES.includes(x.mode) || !PADS.includes(x.padding) || !isHex(x.key, KEY_SIZES[alg])) return false;
+  return x.mode === "ECB" ? x.iv === void 0 : isHex(x.iv, [blockOf(alg)]);
+}
+const cipherSpec = (n) => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...n.iv !== void 0 ? { iv: n.iv } : {} });
+const cipherLabel = (n) => (n.alg === "AES" ? "AES-" + n.key.length * 4 : n.alg) + "-" + n.mode;
+const bytesText = (b) => {
+  let o = "";
+  for (const x of b) o += String.fromCharCode(x);
+  return o;
+};
+function sealText(n, text2) {
+  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const out = c && encryptMode(c, n.mode, addPad(new TextEncoder().encode(text2), c.blockSize, n.padding), n.iv ? hexBytes(n.iv) : null);
+  return out ? bytesText(out) : null;
+}
+function openText(n, data) {
+  const b = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    const x = data.charCodeAt(i);
+    if (x > 255) return null;
+    b[i] = x;
+  }
+  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const out = c && decryptMode(c, n.mode, b, n.iv ? hexBytes(n.iv) : null), plain = out && unpad(out, c.blockSize, n.padding);
+  const text2 = plain ? utf8Text(plain) : null;
+  return text2 !== null && sealText(n, text2) === data ? text2 : null;
+}
 function evalNode(n, s, run, trace) {
   let v;
   switch (n.op) {
@@ -68817,6 +68879,12 @@ function evalNode(n, s, run, trace) {
       let h = "";
       for (const b of bytes) h += (b < 16 ? "0" : "") + b.toString(16);
       v = n.upper ? h.toUpperCase() : h;
+      break;
+    }
+    case "cipher": {
+      const x = sealText(n, asText(evalNode(n.of, s, run, trace)));
+      if (x === null) throw new IrError(cipherLabel(n) + " 加密不了：密钥、IV 或明文的长度不对");
+      v = x;
       break;
     }
     case "unknown":
@@ -69038,6 +69106,8 @@ function describe(n) {
       return (n.from === "query" ? "其余地址参数" : "其余地址参数和请求体字段") + "写成「名字" + n.eq + "值」" + (n.order === "sorted" ? "按名字排序" : "照原来的先后");
     case "join":
       return describe(n.of) + (n.sep ? "用 " + q(n.sep) + " 拼起来" : "直接拼起来");
+    case "cipher":
+      return describe(n.of) + "的 " + cipherLabel(n) + " 密文";
     case "base64":
       return describe(n.of) + "的 Base64" + (n.table ? "（脚本里的字母表）" : "");
     case "urlencode":
@@ -69740,12 +69810,34 @@ function cutDigestOf(T, c) {
   }
   return out;
 }
+function peelCipher(T, depth, c) {
+  const out = [];
+  for (const s of c.ciphers) {
+    const inner = [];
+    for (const v of T) {
+      const t2 = over(c) ? null : openText(s, v);
+      if (!t2 || printable(t2) < 0.9) break;
+      inner.push(t2);
+    }
+    if (inner.length !== T.length) continue;
+    for (const x of explain(inner, depth, c)) out.push({ ...x, node: { op: "cipher", ...s, of: x.node, ev: "各次请求的值都用这把密钥解得开，明文再加密回去和线上的一样" }, cost: x.cost + 1 });
+  }
+  return out;
+}
 function explain(T, depth, c) {
   const mk = depth + "" + key(T);
   const had = c.memo.get(mk);
   if (had) return had;
   c.memo.set(mk, []);
   const all = [];
+  if (c.ciphers.length) {
+    all.push(...peelCipher(T, depth, c));
+    if (all.some((x) => !x.unknown)) {
+      const got = all.filter((x) => !x.unknown).sort((a, b) => a.cost - b.cost).slice(0, 8);
+      c.memo.set(mk, got);
+      return got;
+    }
+  }
   if (T.some((v) => printable(v) < 0.9)) {
     if (depth < MAX_DEPTH$1 && !over(c)) all.push(...peelXor(T, depth, c));
   } else {
@@ -69908,6 +70000,7 @@ function litsOf(n, out = /* @__PURE__ */ new Set()) {
   if (n.op === "xor") out.add("k:" + n.key);
   if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
   if (n.op === "base64" && n.table) out.add("k:" + n.table);
+  if (n.op === "cipher") out.add("c:" + JSON.stringify(cipherSpec(n)));
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
   if ("of" in n) litsOf(n.of, out);
@@ -69981,6 +70074,7 @@ function searchPipeline(inp) {
     timed: [],
     variants: variantsOf$1(inp),
     tables: [...new Set([...inp.tables ?? [], ...consts].filter(isB64Table))].slice(0, 16),
+    ciphers: (inp.ciphers ?? []).filter((x) => isCipherSpec(x)).map(cipherSpec).slice(0, 4),
     sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300),

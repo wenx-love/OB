@@ -6,8 +6,8 @@ import { type FieldWriter, type RelatedWriter } from '../../../core/field-writer
 import { type CryptoFinding } from '../../../core/crypto-detect.js';
 import { type Atom } from '../../../core/field-verdict.js';
 import { algorithmCard, cardFields, cardNode, ruleActionMenu, samplePair } from '../algorithm-card.js';
-import { verifyPipeline, stepsOf, stepLines, type IrNode, type IrSample, type IrVerdict } from '../../../core/algorithm-ir.js';
-import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, searchBudgetMs, type DigestVariant, type SearchResult } from '../../../core/pipeline-search.js';
+import { cipherLabel, runPipeline, verifyPipeline, stepsOf, stepLines, type CipherSpec, type IrNode, type IrSample, type IrVerdict } from '../../../core/algorithm-ir.js';
+import { pageFromSearch, ruleCiphers, ruleLiterals, ruleVariants, worthSearchAgain, searchBudgetMs, type DigestVariant, type SearchResult } from '../../../core/pipeline-search.js';
 import { envelopePipeline } from '../../../core/algorithm-synthesis.js';
 import { settleByBtoa, settleRuleByBtoa, markSeen } from '../../../core/btoa-settle.js';
 import { settleByCode, mayReplaceBtoa, type WrittenExpr } from '../../../core/btoa-source.js';
@@ -25,10 +25,13 @@ import { session } from './session.js';
 import { discoveredScripts, isInlineScript, pageLine, scripts } from './script-store.js';
 import { unlistedScripts } from './decoder-list.js';
 import { provClick, provEvidence, provHead, provLine, provLink, stepsBox } from './detail-lines.js';
+import { bodyBlock } from './body-block.js';
 import { type LocalOwner, localTry } from './local-worker.js';
 import { cryptoCalls, nativeCalls, primCalls } from './recording-store.js';
 import { HASH_CALL, frameScriptOffset, wireFieldsOf } from './field-origin.js';
 import { scriptBase64Tables } from './base64-tables.js';
+import { cipherSpecOf } from '../../../core/cipher-pipeline.js';
+import type { CipherHit } from '../../../core/cipher-search.js';
 import { requests, sameFieldIn } from './requests.js';
 import { scriptLabel } from './native-calls.js';
 import { type CodeSpot, codeSpot } from './code-links.js';
@@ -187,17 +190,41 @@ export async function digestPipe(r: NetworkRequestInfo, f: WireField, std: Diges
     const vals = [...new Set(fieldsUsed)].map((n) => n + ' = ' + JSON.stringify([...first.query, ...first.body].find((q) => q.name === n)?.value ?? ''));
     if (vals.length) inputs.push(provLine('info', '其中 ' + vals.join('、') + '（这次请求里的值）'));
   }
-  const st = stepLines(root, samples);
+  const pipe = pipeBlock(r, f, root, v, samples, [], code ? [{ url: code.p.sc.url, hash: scriptHash(code.p.sc.source) }] : []);
+  return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
+}
+/** 标准算法的管线：核对了几个请求、各步、规则（摘要、分组加密用；v 已经全都对上） */
+function pipeBlock(r: NetworkRequestInfo, f: WireField, root: IrNode, v: IrVerdict, samples: IrSample[], clocks: (number | undefined)[], scripts: RuleScript[]): HTMLElement[] {
+  const st = stepLines(root, samples, (_, i) => clocks[i]);
   const pipe: HTMLElement[] = [];
   if (analyzed(v)) pipe.push(provHead('ok', '管线', st.steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
   // 没定的原因只剩请求不到 3 个（2026-12-15：这一页看不出来的写法不再算，见 analyzed）
   else pipe.push(provHead('info', '管线', st.steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: (v.n < 3 ? '要 3 个以上的请求' : '有认不出的一段') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
   pipe.push(stepsBox(st));
-  const rl = ruleLines(f, r, { root, verdict: v, samples, scripts: code ? [{ url: code.p.sc.url, hash: scriptHash(code.p.sc.source) }] : [] });
+  const rl = ruleLines(f, r, { root, verdict: v, samples, scripts });
   if (rl.head) pipe[0] = rl.head;
   attachRuleMenu(pipe[0], rl.menu);
   pipe.push(...rl.lines);
-  return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
+  return pipe;
+}
+/** 分组加密的字段最多再等多久：算法已经写得出了，多知道的只是明文怎么拼的 */
+const CIPHER_PIPE_MS = 1500;
+/**
+ * 2026-12-25 加密识别升级第 1.4 步：在一个值上解开的分组加密（cipher-search.ts）写成管线——各个请求的值都解开，明文用请求里的值解释，再加密回去逐字比。
+ * 写不成的（密钥只在页面闭包里读到、IV 每次随机、明文里有请求里没有的东西……）返回空的，照原来的显示
+ */
+export async function cipherPipe(r: NetworkRequestInfo, f: WireField, hit: CipherHit, samples: IrSample[], consts: string[], scripts: RuleScript[]): Promise<HTMLElement[]> {
+  const spec = cipherSpecOf(hit);
+  if (!spec || samples.length < 2) return [];
+  const sl = await searchLeadFor(f, samples, consts, { ciphers: [spec], maxMs: CIPHER_PIPE_MS });
+  if (!sl || sl.verdict.unknown || sl.verdict.exact !== sl.verdict.n || !cipherOf(sl.root)) return [];
+  if (analyzed(sl.verdict)) notePipe(r, f, sl.root, sl.samples, sl.clocks);
+  return pipeBlock(r, f, sl.root, sl.verdict, sl.samples, sl.clocks, scripts);
+}
+/** 管线里的分组加密那一步；没有、不止一步的 undefined */
+function cipherOf(root: IrNode): Extract<IrNode, { op: 'cipher' }> | undefined {
+  const all = stepsOf(root).filter((n): n is Extract<IrNode, { op: 'cipher' }> => n.op === 'cipher');
+  return all.length === 1 ? all[0] : undefined;
 }
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
   const samples: IrSample[] = lead.samples.map((s, i) => (lead.raws[i] !== undefined ? { ...s, raw: lead.raws[i] } : s));
@@ -280,8 +307,8 @@ const countKey = (origin: string, f: WireField): string => origin + ' ' + f.wher
 /** 这一页用来核对规则的：这一页自己合成的管线（有的话）和它的核对结果、样本、写入的脚本 */
 interface RulePage { root?: IrNode; verdict?: ReturnType<typeof verifyPipeline>; samples: IrSample[]; scripts: RuleScript[] }
 /** 自定义算法标题：沿用普通加密方式的绿色标题，右侧放重算组数和规则操作菜单。 */
-function customAlgorithmHead(groups: number, menu?: HTMLElement): HTMLElement {
-  const head = provHead('ok', '加密方式', '自定义算法');
+function customAlgorithmHead(groups: number, menu?: HTMLElement, name = '自定义算法'): HTMLElement {
+  const head = provHead('ok', '加密方式', name);
   head.classList.add('arith-head');
   const tools = cardNode('span', 'rule-tools');
   tools.append(cardNode('span', 'arith-check', groups + ' 组重算一致'));
@@ -387,7 +414,7 @@ export async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: 
   // 等搜的时候用户点了别的字段：不再往下（不存规则、不改 btoa 盯的字段）
   const counted = ruleCounted.get(countKey(origin, f));
   if (!page.root && rule0.status === 'candidate' && worthSearchAgain(rule0.unsure) && samples.some((s) => !counted?.has(s.value))) {
-    const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline), { variants: ruleVariants(rule0.pipeline) });
+    const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline), { variants: ruleVariants(rule0.pipeline), ciphers: ruleCiphers(rule0.pipeline) });
     if (!alive()) return null;
     const pg = sl ? pageFromSearch(rule0, sl) : null;
     if (pg) page = { ...pg, samples, scripts: [] };
@@ -408,10 +435,14 @@ export async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: 
   notePipe(r, f, p.root, samples, p.clocks);
   // 2026-12-15 用户：「能分析出来就不要写不确定」：候选规则（存的时候 3 个以上请求逐字对上，只是有这一页分不出的地方）也照定了的写
   const cand = rule.status === 'candidate';
-  const head = customAlgorithmHead(rv.n, rl.menu);
+  // 2026-12-25：里面是标准的分组加密的，写它的名字；这次请求解开后的明文照样写
+  const enc = cipherOf(p.root), ran = enc ? runPipeline(p.root, samples[0], { clock: p.clocks[0] }) : null;
+  const plain = enc && ran && !('error' in ran) ? ran.trace.get(enc.of) : undefined;
+  const head = customAlgorithmHead(rv.n, rl.menu, enc ? cipherLabel(enc) : undefined);
   // 2026-12-15：这些值都是按规则逐字算出来的（「同一字段有不止一种长度」那句看它，见 showFieldProvenance）
   explained.set(head, new Set(samples.map((s) => s.value)));
   const box = stepsBox(st), lines: HTMLElement[] = [head, algorithmCard('计算步骤', box)];
+  if (plain !== undefined) lines.push(provHead('info', '解开后的明文', ''), bodyBlock(plain, { plain: true }));
   const pl = primLine(r);
   if (pl) lines.push(pl);
   // 规则里 Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（同 pipelineLines）。写这个字段的函数这一页没找（没有合成），
@@ -541,13 +572,13 @@ export function irSampleOf(x: NetworkRequestInfo, f: WireField, value: string): 
   return s && { ...s, ...(raw !== undefined ? { raw } : {}) };
 }
 /** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
-export async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[] } = {}, owner: LocalOwner = 'field'): Promise<SearchLead | null> {
+export async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[]; ciphers?: CipherSpec[]; maxMs?: number } = {}, owner: LocalOwner = 'field'): Promise<SearchLead | null> {
   if (given.length < 2) return null;
   // 2026-12-14（独立复核 #1）：按发请求的先后排好再搜：点哪一个请求都是同一组样本、同样的先后，搜出来一样
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   // 2026-12-15（match/1）：搜索的时间按字面量多少给（searchBudgetMs），不再固定 300 ms
   // 'ahead'：和试密钥同时跑，两边都会慢一点，多给三成时间，搜到的不比单独跑少
-  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, tables: scriptBase64Tables().map((x) => x.table), budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === 'ahead' ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, owner, '核对加密方式：搜算法的步骤出错');
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, tables: scriptBase64Tables().map((x) => x.table), budgetMs: Math.min(more.maxMs ?? Infinity, Math.round(searchBudgetMs(consts.length) * (owner === 'ahead' ? 1.3 : 1))), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}), ...(more.ciphers?.length ? { ciphers: more.ciphers } : {}) } }, owner, '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });

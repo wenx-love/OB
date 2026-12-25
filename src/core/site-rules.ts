@@ -13,7 +13,7 @@
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
 import { DIGESTS, SWAPPABLE, type ConstSwap, type DigestName } from './algo-kit.js';
-import { fromTable, hasUnknown, isB64Table, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
+import { cipherSpec, fromTable, hasUnknown, isB64Table, isCipherSpec, openText, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
 import { heldPulled } from './held-time.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
@@ -293,6 +293,8 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
   },
   // 2026-12-25：截取的一段
   slice: (n, c) => { const of = int(n.from, 0) && int(n.to, 1) && (n.to as number) > (n.from as number) && (n.to as number) <= MAX_STR ? c(n.of) : null; return keepUnsure(of ? { op: 'slice', from: n.from as number, to: n.to as number, of } : null, n); },
+  // 2026-12-25：分组加密；算法、模式、填充只认这几种，密钥、IV 的长度要对
+  cipher: (n, c) => { const of = isCipherSpec(n) ? c(n.of) : null; return keepUnsure(of && isCipherSpec(n) ? { op: 'cipher', ...cipherSpec(n), of } : null, n); },
   urlencode: (n, c) => { const of = c(n.of); return keepUnsure(of ? { op: 'urlencode', of } : null, n); },
   // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
   digest: (n, c) => {
@@ -418,6 +420,7 @@ export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): {
     if (n.op === 'time') return /^-?\d+$/.test(v) ? { t: Number(v), node: n } : null;
     if (n.op === 'urlencode') { n = n.of; continue; }
     if (n.op === 'base64') { const std = n.table ? fromTable(v, n.table) : v; const d = std === null ? null : unBase64(std, n.url, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
+    if (n.op === 'cipher') { const d = openText(n, v); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'hex') { const d = unHex(v, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'xor') { let o = ''; for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length)); v = o; n = n.of; continue; }
     if (n.op === 'concat') {
