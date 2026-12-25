@@ -28,6 +28,7 @@ import { provClick, provEvidence, provHead, provLine, provLink, stepsBox } from 
 import { type LocalOwner, localTry } from './local-worker.js';
 import { cryptoCalls, nativeCalls, primCalls } from './recording-store.js';
 import { HASH_CALL, frameScriptOffset, wireFieldsOf } from './field-origin.js';
+import { scriptBase64Tables } from './base64-tables.js';
 import { requests, sameFieldIn } from './requests.js';
 import { scriptLabel } from './native-calls.js';
 import { type CodeSpot, codeSpot } from './code-links.js';
@@ -546,7 +547,7 @@ export async function searchLeadFor(f: WireField, given: IrSample[], consts: str
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   // 2026-12-15（match/1）：搜索的时间按字面量多少给（searchBudgetMs），不再固定 300 ms
   // 'ahead'：和试密钥同时跑，两边都会慢一点，多给三成时间，搜到的不比单独跑少
-  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === 'ahead' ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, owner, '核对加密方式：搜算法的步骤出错');
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, tables: scriptBase64Tables().map((x) => x.table), budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === 'ahead' ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, owner, '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });

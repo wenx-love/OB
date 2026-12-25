@@ -57,6 +57,10 @@ const PIECES: Record<string, Piece> = {
   }
   return s;
 }` },
+  obTable: { code: String.raw`function obTable(s, table) {
+  var T = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  return s.replace(/[A-Za-z0-9+/]/g, function (c) { return table.charAt(T.indexOf(c)); });
+}` },
   obUnhex: { code: String.raw`function obUnhex(s) {
   var out = [];
   for (var i = 0; i + 1 < s.length; i += 2) out.push(parseInt(s.substr(i, 2), 16));

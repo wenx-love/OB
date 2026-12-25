@@ -13,7 +13,7 @@
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
 import { DIGESTS, SWAPPABLE, type ConstSwap, type DigestName } from './algo-kit.js';
-import { hasUnknown, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
+import { fromTable, hasUnknown, isB64Table, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
 import { heldPulled } from './held-time.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
@@ -65,7 +65,7 @@ const guessed = (a: B64, b: B64): boolean => a.utf8 && !a.utf8By && !b.utf8 && b
  * 另一边不知道、先按 UTF-8 写的。以前存的规则、代码里看不出来的那一页都是后一种，不能当成换了管线
  */
 export function samePipeline(a: IrNode, b: IrNode): boolean {
-  if (a.op === 'base64' && b.op === 'base64') return a.url === b.url && a.pad === b.pad && (a.utf8 === b.utf8 || guessed(a, b) || guessed(b, a)) && samePipeline(a.of, b.of);
+  if (a.op === 'base64' && b.op === 'base64') return a.url === b.url && a.pad === b.pad && a.table === b.table && (a.utf8 === b.utf8 || guessed(a, b) || guessed(b, a)) && samePipeline(a.of, b.of);
   if (a.op === 'concat' && b.op === 'concat') return a.sep === b.sep && a.parts.length === b.parts.length && a.parts.every((p, i) => samePipeline(p, b.parts[i]));
   if (a.op !== b.op) return false;
   if ('of' in a && 'of' in b) return pipelineShape({ ...a, of: END } as IrNode) === pipelineShape({ ...b, of: END } as IrNode) && samePipeline(a.of, b.of);
@@ -270,9 +270,11 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
     if (typeof n.utf8 !== 'boolean' || typeof n.url !== 'boolean' || typeof n.pad !== 'boolean' || !unsureOk(n)) return null;
     // 2026-12-16（match/12）：by 只有浏览器自带的 btoa；utf8By 只有按 UTF-8 转字节的那一步才有
     if ((n.by !== undefined && n.by !== 'btoa') || (n.utf8By !== undefined && (!n.utf8 || (n.utf8By !== 'code' && n.utf8By !== 'wire')))) return null;
+    // 2026-12-25：脚本里换过顺序的字母表；不会同时是 URL 写法，也不是 btoa 直接做的
+    if (n.table !== undefined && (!isB64Table(n.table) || n.url || n.by !== undefined)) return null;
     const of = c(n.of);
     return of ? {
-      op: 'base64', utf8: n.utf8, url: n.url, pad: n.pad, ...(n.by ? { by: 'btoa' as const } : {}), ...(n.utf8By ? { utf8By: n.utf8By as 'code' | 'wire' } : {}),
+      op: 'base64', utf8: n.utf8, url: n.url, pad: n.pad, ...(n.table !== undefined ? { table: n.table as string } : {}), ...(n.by ? { by: 'btoa' as const } : {}), ...(n.utf8By ? { utf8By: n.utf8By as 'code' | 'wire' } : {}),
       of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}),
     } : null;
   },
@@ -415,7 +417,7 @@ export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): {
     // 剥到最后就是时间本身（外面没有拼接）
     if (n.op === 'time') return /^-?\d+$/.test(v) ? { t: Number(v), node: n } : null;
     if (n.op === 'urlencode') { n = n.of; continue; }
-    if (n.op === 'base64') { const d = unBase64(v, n.url, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
+    if (n.op === 'base64') { const std = n.table ? fromTable(v, n.table) : v; const d = std === null ? null : unBase64(std, n.url, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'hex') { const d = unHex(v, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'xor') { let o = ''; for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length)); v = o; n = n.of; continue; }
     if (n.op === 'concat') {

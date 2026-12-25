@@ -58,9 +58,10 @@ export type IrNode =
    * by：这一步是浏览器自带的 btoa 做的（写它的代码里就是这么调的，或者记录到了这次调用）。btoa 把收到的每个字符当一个字节；
    * utf8 为 true 时是先转成 UTF-8 的字节、再交给它（btoa(unescape(encodeURIComponent(x)))）。
    * utf8By：按 UTF-8 转字节是怎么知道的——code 代码里就是这么写的，wire 有请求的这一步里有不是 ASCII 的字、按 UTF-8 算逐字对得上。
+   * table（2026-12-25）：脚本里换过顺序（或换了字符）的 64 个字符的字母表，有它时 url 是 false。
    * 没有 utf8By 的 utf8 只是先这么写：字都是 ASCII 时，按 UTF-8 还是每个字符当一个字节转出来一样（步骤里不说成 UTF-8，见 stepText 的 ascii）
    */
-  | { op: 'base64'; utf8: boolean; url: boolean; pad: boolean; by?: 'btoa'; utf8By?: 'code' | 'wire'; of: IrNode; ev?: string; unsure?: string[] }
+  | { op: 'base64'; utf8: boolean; url: boolean; pad: boolean; table?: string; by?: 'btoa'; utf8By?: 'code' | 'wire'; of: IrNode; ev?: string; unsure?: string[] }
   /** 几段用分隔符连起来 */
   | { op: 'concat'; sep: string; parts: IrNode[]; ev?: string; unsure?: string[] }
   /** 逐字符和密钥循环异或：第 i 个字符用 key[(i + shift) % key.length] */
@@ -105,6 +106,18 @@ function base64Of(bytes: number[], url: boolean, pad: boolean): string {
   }
   if (url) out = out.replace(/\+/g, '-').replace(/\//g, '_');
   return pad ? out : out.replace(/=+$/, '');
+}
+
+/** 能当 Base64 字母表的：64 个互不相同的可见字符，不含 =（填充用），也不是标准的两种 */
+export function isB64Table(x: unknown): x is string {
+  return typeof x === 'string' && x.length === 64 && /^[\x21-\x3c\x3e-\x7e]+$/.test(x) && new Set(x).size === 64 && x !== B64 && x !== B64.slice(0, 62) + '-_';
+}
+/** 标准写法的 Base64 换成这张字母表的写法（= 不动），和换回来（有表里没有的字符时 null） */
+export const toTable = (std: string, table: string): string => std.replace(/[A-Za-z0-9+/]/g, (c) => table[B64.indexOf(c)]);
+export function fromTable(v: string, table: string): string | null {
+  let out = '';
+  for (const c of v.replace(/=+$/, '')) { const i = table.indexOf(c); if (i < 0) return null; out += B64[i]; }
+  return out + (/=+$/.exec(v)?.[0] ?? '');
 }
 
 function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string> | null): Val {
@@ -167,6 +180,7 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
         for (let i = 0; i < x.length; i++) { const c = x.charCodeAt(i); if (c > 255) throw new IrError('有超过 255 的字符，不能按每个字符一个字节转 Base64'); bytes.push(c); }
       }
       v = base64Of(bytes, n.url, n.pad);
+      if (n.table) v = toTable(v, n.table);
       break;
     }
     case 'concat': v = n.parts.map((p) => asText(evalNode(p, s, run, trace))).join(n.sep); break;
@@ -271,6 +285,7 @@ function swapText(sw: readonly ConstSwap[]): string {
  * 「如果无法确认具体实现，至少不要把 btoa 场景写成 UTF-8 语义」。same：这一页这一步的字都是 ASCII、按 UTF-8 转字节又没有依据
  */
 function base64Text(n: Extract<IrNode, { op: 'base64' }>, from: string, same: boolean): string {
+  if (n.table) return from + (same ? '' : n.utf8 ? '按 UTF-8 转成字节，再' : '每个字符当一个字节，') + '转成 Base64，字母表是脚本里的 ' + JSON.stringify(n.table) + (same || !n.pad ? '（' + [...(same ? [SAME_BYTES] : []), ...(n.pad ? [] : ['不带 ='])].join('；') + '）' : '');
   if (n.by === 'btoa') {
     return from + (n.utf8 && !same ? '按 UTF-8 转成字节，再' : '') + '用浏览器自带的 btoa 转成 Base64' + (same ? '（' + SAME_BYTES + '）' : n.utf8 ? '' : '（每个字符当一个字节）')
       + (n.url ? '，+ / 换成 - _' : '') + (n.pad ? '' : '，去掉末尾的 =');

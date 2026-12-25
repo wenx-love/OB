@@ -303,7 +303,13 @@ class Writer {
       case 'const': return { c: lit(n.value) };
       case 'join': { const g = this.node(n.of); return { c: g.arr ? g.c + '.join(' + lit(n.sep) + ')' : g.c }; }
       case 'concat': return { c: '[' + n.parts.map(text).join(', ') + '].join(' + lit(n.sep) + ')' };
-      case 'base64': this.runtime.add('obB64'); return { c: 'obB64(' + bytes(text(n.of), n.utf8) + ', ' + n.url + ', ' + n.pad + ')' };
+      case 'base64': {
+        this.runtime.add('obB64');
+        const std = 'obB64(' + bytes(text(n.of), n.utf8) + ', ' + n.url + ', ' + n.pad + ')';
+        if (!n.table) return { c: std };
+        this.runtime.add('obTable');
+        return { c: 'obTable(' + std + ', ' + lit(n.table) + ')' };
+      }
       case 'hex': this.runtime.add('obHex'); return { c: 'obHex(' + bytes(text(n.of), n.utf8) + ', ' + n.upper + ')' };
       case 'xor': this.runtime.add('obXor'); return { c: 'obXor(' + text(n.of) + ', ' + lit(n.key) + ', ' + n.shift + ')' };
       case 'slice': return { c: text(n.of) + '.slice(' + n.from + ', ' + n.to + ')' };

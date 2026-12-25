@@ -4,7 +4,7 @@
 import { type WireField } from '../../../core/semantic-names.js';
 import { valueShape, digestsOfSize, requestAtoms } from '../../../core/field-verdict.js';
 import { groupAlgorithmDetails } from '../algorithm-card.js';
-import { openEnvelope, couldBeEnvelope, base64Tables, envelopeFieldShape } from '../../../core/value-envelope.js';
+import { openEnvelope, couldBeEnvelope, envelopeFieldShape } from '../../../core/value-envelope.js';
 import { isBinaryString, utf8TextOf } from '../../../core/binary-payload.js';
 import type { BigCall, RsaVerdict } from '../../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../../core/sm2.js';
@@ -33,6 +33,7 @@ import { type RecordedVerdict, frameNo, libraryLayers, stackFrames, traceStatusL
 import { callFrameRow, codeSpot, jumpToFunction } from './code-links.js';
 import { explainCallParam, explainCallValue, withParamOrigins } from './value-origin.js';
 import { rsaLines } from './field-origin-lines.js';
+import { scriptBase64Tables } from './base64-tables.js';
 import { callStackRows, processLines } from './native-lines.js';
 import { startCallRecording } from './call-recording.js';
 
@@ -651,17 +652,6 @@ export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, 
     }
   }
   return res;
-}
-/** 各个脚本原文里换过顺序的 Base64 字母表（value-envelope.ts 的 base64Tables）：按脚本记着，源码换了重找。11 MB 的脚本找一遍十几毫秒 */
-const base64TablesOf = new WeakMap<Script, { len: number; tables: { table: string; at: number }[] }>();
-function scriptBase64Tables(): { sc: Script; table: string; at: number }[] {
-  const out: { sc: Script; table: string; at: number }[] = [];
-  for (const sc of scripts) {
-    let c = base64TablesOf.get(sc);
-    if (!c || c.len !== sc.source.length) { c = { len: sc.source.length, tables: base64Tables(sc.source) }; base64TablesOf.set(sc, c); }
-    for (const x of c.tables) if (!out.some((y) => y.table === x.table)) out.push({ sc, table: x.table, at: x.at });
-  }
-  return out;
 }
 /**
  * 2026-12-07 用户（请求页四站实测）：值是「前缀 + Base64 包着的 JSON」（字母表可能是脚本里换过顺序的）时，整个值重算不出来，面板只写了「不确定」。

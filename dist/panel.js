@@ -11610,7 +11610,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B1sYmHwa.js",
+          "/assets/decoder-analysis.worker-CXDXj_aS.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -18969,6 +18969,10 @@ const PIECES = {
   }
   return s;
 }` },
+  obTable: { code: String.raw`function obTable(s, table) {
+  var T = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  return s.replace(/[A-Za-z0-9+/]/g, function (c) { return table.charAt(T.indexOf(c)); });
+}` },
   obUnhex: { code: String.raw`function obUnhex(s) {
   var out = [];
   for (var i = 0; i + 1 < s.length; i += 2) out.push(parseInt(s.substr(i, 2), 16));
@@ -19596,9 +19600,13 @@ class Writer {
       }
       case "concat":
         return { c: "[" + n.parts.map(text).join(", ") + "].join(" + lit$1(n.sep) + ")" };
-      case "base64":
+      case "base64": {
         this.runtime.add("obB64");
-        return { c: "obB64(" + bytes(text(n.of), n.utf8) + ", " + n.url + ", " + n.pad + ")" };
+        const std = "obB64(" + bytes(text(n.of), n.utf8) + ", " + n.url + ", " + n.pad + ")";
+        if (!n.table) return { c: std };
+        this.runtime.add("obTable");
+        return { c: "obTable(" + std + ", " + lit$1(n.table) + ")" };
+      }
       case "hex":
         this.runtime.add("obHex");
         return { c: "obHex(" + bytes(text(n.of), n.utf8) + ", " + n.upper + ")" };
@@ -26279,6 +26287,19 @@ function base64Of$1(bytes, url, pad2) {
   if (url) out = out.replace(/\+/g, "-").replace(/\//g, "_");
   return pad2 ? out : out.replace(/=+$/, "");
 }
+function isB64Table(x) {
+  return typeof x === "string" && x.length === 64 && /^[\x21-\x3c\x3e-\x7e]+$/.test(x) && new Set(x).size === 64 && x !== B64$1 && x !== B64$1.slice(0, 62) + "-_";
+}
+const toTable = (std, table) => std.replace(/[A-Za-z0-9+/]/g, (c) => table[B64$1.indexOf(c)]);
+function fromTable(v, table) {
+  let out = "";
+  for (const c of v.replace(/=+$/, "")) {
+    const i = table.indexOf(c);
+    if (i < 0) return null;
+    out += B64$1[i];
+  }
+  return out + (/=+$/.exec(v)?.[0] ?? "");
+}
 function evalNode(n, s, run2, trace) {
   let v;
   switch (n.op) {
@@ -26343,6 +26364,7 @@ function evalNode(n, s, run2, trace) {
         }
       }
       v = base64Of$1(bytes, n.url, n.pad);
+      if (n.table) v = toTable(v, n.table);
       break;
     }
     case "concat":
@@ -26434,6 +26456,7 @@ function swapText$1(sw) {
   return sw.length + " 个常量和标准不同：" + sw.map((x) => hx(x.from) + " 改成了 " + (x.text ? x.text + "（按 32 位算是 " + hx(x.to) + "）" : hx(x.to))).join("、");
 }
 function base64Text(n, from, same2) {
+  if (n.table) return from + (same2 ? "" : n.utf8 ? "按 UTF-8 转成字节，再" : "每个字符当一个字节，") + "转成 Base64，字母表是脚本里的 " + JSON.stringify(n.table) + (same2 || !n.pad ? "（" + [...same2 ? [SAME_BYTES] : [], ...n.pad ? [] : ["不带 ="]].join("；") + "）" : "");
   if (n.by === "btoa") {
     return from + (n.utf8 && !same2 ? "按 UTF-8 转成字节，再" : "") + "用浏览器自带的 btoa 转成 Base64" + (same2 ? "（" + SAME_BYTES + "）" : n.utf8 ? "" : "（每个字符当一个字节）") + (n.url ? "，+ / 换成 - _" : "") + (n.pad ? "" : "，去掉末尾的 =");
   }
@@ -26518,7 +26541,7 @@ function pipelineShape(n) {
 }
 const guessed = (a, b) => a.utf8 && !a.utf8By && !b.utf8 && b.by === "btoa";
 function samePipeline(a, b) {
-  if (a.op === "base64" && b.op === "base64") return a.url === b.url && a.pad === b.pad && (a.utf8 === b.utf8 || guessed(a, b) || guessed(b, a)) && samePipeline(a.of, b.of);
+  if (a.op === "base64" && b.op === "base64") return a.url === b.url && a.pad === b.pad && a.table === b.table && (a.utf8 === b.utf8 || guessed(a, b) || guessed(b, a)) && samePipeline(a.of, b.of);
   if (a.op === "concat" && b.op === "concat") return a.sep === b.sep && a.parts.length === b.parts.length && a.parts.every((p, i) => samePipeline(p, b.parts[i]));
   if (a.op !== b.op) return false;
   if ("of" in a && "of" in b) return pipelineShape({ ...a, of: END }) === pipelineShape({ ...b, of: END }) && samePipeline(a.of, b.of);
@@ -26667,12 +26690,14 @@ const OPS_READ = {
   base64: (n, c) => {
     if (typeof n.utf8 !== "boolean" || typeof n.url !== "boolean" || typeof n.pad !== "boolean" || !unsureOk(n)) return null;
     if (n.by !== void 0 && n.by !== "btoa" || n.utf8By !== void 0 && (!n.utf8 || n.utf8By !== "code" && n.utf8By !== "wire")) return null;
+    if (n.table !== void 0 && (!isB64Table(n.table) || n.url || n.by !== void 0)) return null;
     const of = c(n.of);
     return of ? {
       op: "base64",
       utf8: n.utf8,
       url: n.url,
       pad: n.pad,
+      ...n.table !== void 0 ? { table: n.table } : {},
       ...n.by ? { by: "btoa" } : {},
       ...n.utf8By ? { utf8By: n.utf8By } : {},
       of,
@@ -26835,7 +26860,8 @@ function timeOfValue(root, value, sample) {
       continue;
     }
     if (n.op === "base64") {
-      const d = unBase64(v, n.url, n.utf8);
+      const std = n.table ? fromTable(v, n.table) : v;
+      const d = std === null ? null : unBase64(std, n.url, n.utf8);
       if (d === null) return null;
       v = d;
       n = n.of;
@@ -26944,7 +26970,7 @@ function replaceNode(n, from, to) {
 }
 const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
 function base64Nodes(n, out = []) {
-  if (n.op === "base64") out.push(n);
+  if (n.op === "base64" && !n.table) out.push(n);
   if (n.op === "concat") n.parts.forEach((p) => base64Nodes(p, out));
   else if ("of" in n) base64Nodes(n.of, out);
   return out;
@@ -26989,7 +27015,7 @@ function markSeen(root, samples, clocks, btoaArgs2) {
       const of = walk2(n.of);
       if (of !== n.of) x = { ...n, of };
     }
-    if (n.op !== "base64" || x.op !== "base64") return x;
+    if (n.op !== "base64" || x.op !== "base64" || n.table) return x;
     const ins = traces.map((t) => t.get(n.of)).filter((v) => v !== void 0);
     const called = !n.by && given.size > 0 && ins.some((v) => {
       const b = latin1(v, n.utf8);
@@ -27098,7 +27124,7 @@ function describe(n) {
     case "join":
       return describe(n.of) + (n.sep ? "用 " + q(n.sep) + " 拼起来" : "直接拼起来");
     case "base64":
-      return describe(n.of) + "的 Base64";
+      return describe(n.of) + "的 Base64" + (n.table ? "（脚本里的字母表）" : "");
     case "urlencode":
       return describe(n.of) + "的 URL 编码";
     case "hex":
@@ -27637,6 +27663,31 @@ function peelBase64(T, depth, c) {
   }
   return out;
 }
+function peelTables(T, depth, c) {
+  if (!T.every((v) => v.length >= 8)) return [];
+  const sawPad = T.some((v) => /=$/.test(v)), sawBare = T.some((v) => v.length % 4 !== 0);
+  if (sawPad && sawBare) return [];
+  const pad2 = sawPad ? true : !sawBare;
+  const notes = !sawPad && !sawBare ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 带不带 =")) : [];
+  const out = [];
+  for (const table of c.tables) {
+    if (over(c)) break;
+    const bytes = [];
+    for (const v of T) {
+      const std = fromTable(v, table), b = std === null ? null : b64Decode(std, false);
+      if (!b?.length || toTable(b64Encode(b, false, pad2), table) !== v) break;
+      bytes.push(b);
+    }
+    if (bytes.length !== T.length) continue;
+    for (const it of innerTexts(bytes)) {
+      if (depth > 0 && it.vals.some((v) => printable(v) < 0.9)) continue;
+      for (const x of explain(it.vals, depth + 1, c)) {
+        out.push({ ...x, node: withNotes({ op: "base64", utf8: it.utf8, url: false, pad: pad2, table, of: x.node, ev: "字母表写在脚本里，各次请求的值按它都解得开" + (pad2 ? "" : "（不带 =）") }, notes), cost: x.cost + 2 + notes.length * 5 });
+      }
+    }
+  }
+  return out;
+}
 function peelHex(T, depth, c) {
   if (!T.every((v) => v.length >= 8 && v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v))) return [];
   const lower = T.some((v) => /[a-f]/.test(v)), upper = T.some((v) => /[A-F]/.test(v));
@@ -27792,6 +27843,7 @@ function explain(T, depth, c) {
     if (!over(c)) all.push(...peelHex(T, depth, c));
     if (!over(c)) all.push(...peelXor(T, depth, c));
     if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
+    if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
   }
   const seen = /* @__PURE__ */ new Set();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => {
@@ -27943,6 +27995,7 @@ function needsScript(note) {
 function litsOf(n, out = /* @__PURE__ */ new Set()) {
   if (n.op === "xor") out.add("k:" + n.key);
   if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
+  if (n.op === "base64" && n.table) out.add("k:" + n.table);
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
   if ("of" in n) litsOf(n.of, out);
@@ -27965,6 +28018,7 @@ function ruleLiterals(n) {
   const walk2 = (x) => {
     if (x.op === "xor") out.push(x.key);
     if (x.op === "digest" && x.hmac !== void 0) out.push(x.hmac);
+    if (x.op === "base64" && x.table) out.push(x.table);
     if (x.op === "time" && x.minus && !(x.unsure ?? []).some(needsScript)) out.push(String(x.minus));
     if (x.op === "const") out.push(x.value);
     if (x.op === "concat" && x.sep) out.push(x.sep);
@@ -28052,6 +28106,7 @@ function searchPipeline(inp) {
     base: [],
     timed: [],
     variants: variantsOf$1(inp),
+    tables: [...new Set([...inp.tables ?? [], ...consts].filter(isB64Table))].slice(0, 16),
     sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300),
@@ -28827,7 +28882,7 @@ function settleByCode(root, samples, clocks, expr, where2 = () => "") {
       walk2(n.of, e, outer2);
       return;
     }
-    if (n.op === "base64") {
+    if (n.op === "base64" && !n.table) {
       let x = e, swapped = false;
       while (x.k === "swap") {
         x = x.of;
@@ -29540,7 +29595,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B1sYmHwa.js",
+        "/assets/decoder-analysis.worker-CXDXj_aS.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -30274,7 +30329,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B1sYmHwa.js",
+          "/assets/decoder-analysis.worker-CXDXj_aS.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -31475,7 +31530,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B1sYmHwa.js",
+        "/assets/decoder-analysis.worker-CXDXj_aS.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -36431,6 +36486,169 @@ function envelopePipeline(env, samples, o) {
   const skew = clocks.every((c) => c === void 0) ? [] : clocks.map((c, i) => c === void 0 ? NaN : c - samples[i].time);
   return { root, clocks, skew, expect };
 }
+const STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const STD_SET = new Set(STD);
+const URL_SET = new Set(URL_SAFE);
+const SEPARATORS = new Set("_-.:|~!@#$*,;= ");
+const PREFIX_MAX = 24;
+const BODY_MIN = 12;
+const VALUE_MAX = 65536;
+const FIELDS_MAX = 40;
+const DEPTH_MAX = 4;
+function base64Tables(code2) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const re = /(["'`])([A-Za-z0-9+/_-]{64})=?\1/g;
+  for (let m = re.exec(code2); m; m = re.exec(code2)) {
+    const table = m[2];
+    if (table === STD || table === URL_SAFE || seen.has(table)) continue;
+    const set = new Set(table);
+    if (set.size !== 64) continue;
+    let std = true, url = true;
+    for (const c of set) {
+      if (!STD_SET.has(c)) std = false;
+      if (!URL_SET.has(c)) url = false;
+    }
+    if (!std && !url) continue;
+    seen.add(table);
+    out.push({ table, at: m.index + 1 });
+  }
+  return out;
+}
+function decodeWith(body, table) {
+  const text = body.replace(/=+$/, "");
+  if (text.length % 4 === 1) return null;
+  const index = /* @__PURE__ */ new Map();
+  for (let i = 0; i < table.length; i++) index.set(table[i], i);
+  const out = new Uint8Array(Math.floor(text.length * 3 / 4));
+  let acc = 0, bits = 0, n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const x = index.get(text[i]);
+    if (x === void 0) return null;
+    acc = acc << 6 | x;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[n++] = acc >> bits & 255;
+      acc &= (1 << bits) - 1;
+    }
+  }
+  return out;
+}
+function jsonOf(bytes) {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+  const head = text.trimStart()[0];
+  if (head !== "{" && head !== "[") return null;
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (json === null || typeof json !== "object") return null;
+  if ((Array.isArray(json) ? json.length : Object.keys(json).length) === 0) return null;
+  return { text, json };
+}
+function flatten(json) {
+  const fields = [];
+  let more = 0;
+  const put2 = (f) => {
+    if (fields.length < FIELDS_MAX) fields.push(f);
+    else more++;
+  };
+  const walk2 = (v, path, depth) => {
+    if (v === null) {
+      put2({ path, type: "null", value: "null" });
+      return;
+    }
+    if (typeof v === "string") {
+      put2({ path, type: "string", value: v });
+      return;
+    }
+    if (typeof v === "number" || typeof v === "boolean") {
+      put2({ path, type: typeof v, value: String(v) });
+      return;
+    }
+    if (typeof v !== "object") return;
+    const arr = Array.isArray(v);
+    const keys = arr ? v.map((_x, i) => i) : Object.keys(v);
+    if (keys.length === 0 || depth >= DEPTH_MAX) {
+      put2({ path, type: arr ? "array" : "object", value: keys.length === 0 ? arr ? "[]" : "{}" : arr ? "[…]" : "{…}" });
+      return;
+    }
+    for (const k of keys) {
+      const sub = arr ? path + "[" + k + "]" : path ? path + "." + k : String(k);
+      walk2(v[k], sub, depth + 1);
+    }
+  };
+  walk2(json, "", 0);
+  return { fields, more };
+}
+const BODY = /^[A-Za-z0-9+/_-]+={0,2}$/;
+function prefixesOf(v) {
+  const out = [""];
+  for (let i = 0; i < v.length - BODY_MIN && i < PREFIX_MAX; i++) if (SEPARATORS.has(v[i])) out.push(v.slice(0, i + 1));
+  return out;
+}
+function couldBeEnvelope(value) {
+  const v = value.trim();
+  if (v.length < BODY_MIN || v.length > VALUE_MAX) return false;
+  return prefixesOf(v).some((p) => BODY.test(v.slice(p.length)));
+}
+function openEnvelope(value, tables = []) {
+  const v = value.trim();
+  if (v.length < BODY_MIN || v.length > VALUE_MAX) return null;
+  const prefixes = prefixesOf(v);
+  const kinds = [
+    { alphabet: "standard", table: STD },
+    { alphabet: "url", table: URL_SAFE },
+    ...tables.filter((x) => x.length === 64 && x !== STD && x !== URL_SAFE).map((table) => ({ alphabet: "custom", table }))
+  ];
+  for (const k of kinds) {
+    for (const prefix of prefixes) {
+      const body = v.slice(prefix.length);
+      if (!BODY.test(body)) continue;
+      const bytes = decodeWith(body, k.table);
+      const got = bytes && jsonOf(bytes);
+      if (!got) continue;
+      const { fields, more } = flatten(got.json);
+      return { prefix, alphabet: k.alphabet, ...k.alphabet === "custom" ? { table: k.table } : {}, text: got.text, fields, more };
+    }
+  }
+  return null;
+}
+function envelopeFieldShape(f, near) {
+  if (f.type === "null") return "null";
+  if (f.type === "boolean") return "布尔值";
+  if (f.type === "object" || f.type === "array") return f.value === "{}" ? "空对象" : f.value === "[]" ? "空数组" : f.type === "array" ? "数组（里面没再展开）" : "对象（里面没再展开）";
+  if (f.value === "") return "空字符串";
+  const unit = near === void 0 ? null : timestampUnit(f.value, near);
+  if (unit) return f.value.length + " 位数字，" + unit + "时间戳（和发这个请求的时间差不到一天）";
+  if (f.type === "number") return "数字";
+  const shape2 = valueShape(f.value, near);
+  if (shape2.bytes?.length === 20) return shape2.text;
+  const sized = shape2.bytes ? digestsOfSize(shape2.bytes.length) : [];
+  return shape2.text + (sized.length ? "（" + sized.join("、") + " 的输出是这么长，只凭长度定不了）" : "");
+}
+const base64TablesOf = /* @__PURE__ */ new WeakMap();
+function scriptBase64Tables() {
+  const out = [];
+  for (const sc of scripts) {
+    let c = base64TablesOf.get(sc);
+    if (!c || c.len !== sc.source.length) {
+      c = { len: sc.source.length, tables: base64Tables(sc.source) };
+      base64TablesOf.set(sc, c);
+    }
+    for (const x of c.tables) if (!out.some((y) => y.table === x.table)) out.push({ sc, table: x.table, at: x.at });
+  }
+  return out;
+}
 const signLater = /* @__PURE__ */ new Map();
 const LATER_MAX = 12;
 const signNotes = /* @__PURE__ */ new Map();
@@ -36923,7 +37141,7 @@ function irSampleOf(x, f, value) {
 async function searchLeadFor(f, given, consts, more = {}, owner = "field") {
   if (given.length < 2) return null;
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-  const res = await localTry({ job: "pipeline-search", input: { samples, consts, budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === "ahead" ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === "query", ...more.findings?.length ? { findings: more.findings } : {}, ...more.variants?.length ? { variants: more.variants } : {} } }, owner, "核对加密方式：搜算法的步骤出错");
+  const res = await localTry({ job: "pipeline-search", input: { samples, consts, tables: scriptBase64Tables().map((x) => x.table), budgetMs: Math.round(searchBudgetMs(consts.length) * (owner === "ahead" ? 1.3 : 1)), btoaArgs: btoaArgs(), inQuery: f.where === "query", ...more.findings?.length ? { findings: more.findings } : {}, ...more.variants?.length ? { variants: more.variants } : {} } }, owner, "核对加密方式：搜算法的步骤出错");
   if (!res) return null;
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
   const sl = { root: res.root, clocks: res.clocks, verdict, samples, cut: res.cut };
@@ -41590,156 +41808,6 @@ function wasmWriterLines(r, f, w) {
   if (w.link) out.push(provEvidence("依据：JS 脚本里没有写「" + f.field + "」的代码；" + w.link + "；" + w.b.exportName + " 沿直接调用会经胶水的导入" + (w.b.container === "setRequestHeader" ? "调用 setRequestHeader" : "构造 " + w.b.container + "、往里写键值") + "，胶水把它的返回值交给 JS"));
   return out;
 }
-const STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const STD_SET = new Set(STD);
-const URL_SET = new Set(URL_SAFE);
-const SEPARATORS = new Set("_-.:|~!@#$*,;= ");
-const PREFIX_MAX = 24;
-const BODY_MIN = 12;
-const VALUE_MAX = 65536;
-const FIELDS_MAX = 40;
-const DEPTH_MAX = 4;
-function base64Tables(code2) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const re = /(["'`])([A-Za-z0-9+/_-]{64})=?\1/g;
-  for (let m = re.exec(code2); m; m = re.exec(code2)) {
-    const table = m[2];
-    if (table === STD || table === URL_SAFE || seen.has(table)) continue;
-    const set = new Set(table);
-    if (set.size !== 64) continue;
-    let std = true, url = true;
-    for (const c of set) {
-      if (!STD_SET.has(c)) std = false;
-      if (!URL_SET.has(c)) url = false;
-    }
-    if (!std && !url) continue;
-    seen.add(table);
-    out.push({ table, at: m.index + 1 });
-  }
-  return out;
-}
-function decodeWith(body, table) {
-  const text = body.replace(/=+$/, "");
-  if (text.length % 4 === 1) return null;
-  const index = /* @__PURE__ */ new Map();
-  for (let i = 0; i < table.length; i++) index.set(table[i], i);
-  const out = new Uint8Array(Math.floor(text.length * 3 / 4));
-  let acc = 0, bits = 0, n = 0;
-  for (let i = 0; i < text.length; i++) {
-    const x = index.get(text[i]);
-    if (x === void 0) return null;
-    acc = acc << 6 | x;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[n++] = acc >> bits & 255;
-      acc &= (1 << bits) - 1;
-    }
-  }
-  return out;
-}
-function jsonOf(bytes) {
-  let text;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-  const head = text.trimStart()[0];
-  if (head !== "{" && head !== "[") return null;
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (json === null || typeof json !== "object") return null;
-  if ((Array.isArray(json) ? json.length : Object.keys(json).length) === 0) return null;
-  return { text, json };
-}
-function flatten(json) {
-  const fields = [];
-  let more = 0;
-  const put2 = (f) => {
-    if (fields.length < FIELDS_MAX) fields.push(f);
-    else more++;
-  };
-  const walk2 = (v, path, depth) => {
-    if (v === null) {
-      put2({ path, type: "null", value: "null" });
-      return;
-    }
-    if (typeof v === "string") {
-      put2({ path, type: "string", value: v });
-      return;
-    }
-    if (typeof v === "number" || typeof v === "boolean") {
-      put2({ path, type: typeof v, value: String(v) });
-      return;
-    }
-    if (typeof v !== "object") return;
-    const arr = Array.isArray(v);
-    const keys = arr ? v.map((_x, i) => i) : Object.keys(v);
-    if (keys.length === 0 || depth >= DEPTH_MAX) {
-      put2({ path, type: arr ? "array" : "object", value: keys.length === 0 ? arr ? "[]" : "{}" : arr ? "[…]" : "{…}" });
-      return;
-    }
-    for (const k of keys) {
-      const sub = arr ? path + "[" + k + "]" : path ? path + "." + k : String(k);
-      walk2(v[k], sub, depth + 1);
-    }
-  };
-  walk2(json, "", 0);
-  return { fields, more };
-}
-const BODY = /^[A-Za-z0-9+/_-]+={0,2}$/;
-function prefixesOf(v) {
-  const out = [""];
-  for (let i = 0; i < v.length - BODY_MIN && i < PREFIX_MAX; i++) if (SEPARATORS.has(v[i])) out.push(v.slice(0, i + 1));
-  return out;
-}
-function couldBeEnvelope(value) {
-  const v = value.trim();
-  if (v.length < BODY_MIN || v.length > VALUE_MAX) return false;
-  return prefixesOf(v).some((p) => BODY.test(v.slice(p.length)));
-}
-function openEnvelope(value, tables = []) {
-  const v = value.trim();
-  if (v.length < BODY_MIN || v.length > VALUE_MAX) return null;
-  const prefixes = prefixesOf(v);
-  const kinds = [
-    { alphabet: "standard", table: STD },
-    { alphabet: "url", table: URL_SAFE },
-    ...tables.filter((x) => x.length === 64 && x !== STD && x !== URL_SAFE).map((table) => ({ alphabet: "custom", table }))
-  ];
-  for (const k of kinds) {
-    for (const prefix of prefixes) {
-      const body = v.slice(prefix.length);
-      if (!BODY.test(body)) continue;
-      const bytes = decodeWith(body, k.table);
-      const got = bytes && jsonOf(bytes);
-      if (!got) continue;
-      const { fields, more } = flatten(got.json);
-      return { prefix, alphabet: k.alphabet, ...k.alphabet === "custom" ? { table: k.table } : {}, text: got.text, fields, more };
-    }
-  }
-  return null;
-}
-function envelopeFieldShape(f, near) {
-  if (f.type === "null") return "null";
-  if (f.type === "boolean") return "布尔值";
-  if (f.type === "object" || f.type === "array") return f.value === "{}" ? "空对象" : f.value === "[]" ? "空数组" : f.type === "array" ? "数组（里面没再展开）" : "对象（里面没再展开）";
-  if (f.value === "") return "空字符串";
-  const unit = near === void 0 ? null : timestampUnit(f.value, near);
-  if (unit) return f.value.length + " 位数字，" + unit + "时间戳（和发这个请求的时间差不到一天）";
-  if (f.type === "number") return "数字";
-  const shape2 = valueShape(f.value, near);
-  if (shape2.bytes?.length === 20) return shape2.text;
-  const sized = shape2.bytes ? digestsOfSize(shape2.bytes.length) : [];
-  return shape2.text + (sized.length ? "（" + sized.join("、") + " 的输出是这么长，只凭长度定不了）" : "");
-}
 const MIN_BYTES = 16;
 const MAX_TRIES = 200;
 function valueForms(v) {
@@ -42414,19 +42482,6 @@ async function recordedVerdictLines(r, f, alive, progress) {
     }
   }
   return res;
-}
-const base64TablesOf = /* @__PURE__ */ new WeakMap();
-function scriptBase64Tables() {
-  const out = [];
-  for (const sc of scripts) {
-    let c = base64TablesOf.get(sc);
-    if (!c || c.len !== sc.source.length) {
-      c = { len: sc.source.length, tables: base64Tables(sc.source) };
-      base64TablesOf.set(sc, c);
-    }
-    for (const x of c.tables) if (!out.some((y) => y.table === x.table)) out.push({ sc, table: x.table, at: x.at });
-  }
-  return out;
 }
 function envelopeLines(value, near) {
   if (isBinaryString(value) || valueShape(value).jwt) return [];

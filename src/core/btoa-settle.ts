@@ -45,7 +45,8 @@ function replaceNode(n: IrNode, from: IrNode, to: IrNode): IrNode {
 export const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
 
 function base64Nodes(n: IrNode, out: Extract<IrNode, { op: 'base64' }>[] = []): Extract<IrNode, { op: 'base64' }>[] {
-  if (n.op === 'base64') out.push(n);
+  // 用脚本里的字母表的不是 btoa 直接做的
+  if (n.op === 'base64' && !n.table) out.push(n);
   if (n.op === 'concat') n.parts.forEach((p) => base64Nodes(p, out));
   else if ('of' in n) base64Nodes(n.of, out);
   return out;
@@ -108,7 +109,7 @@ export function markSeen(root: IrNode, samples: IrSample[], clocks: (number | un
     let x: IrNode = n;
     if (n.op === 'concat') { const parts = n.parts.map(walk); if (parts.some((p, i) => p !== n.parts[i])) x = { ...n, parts }; }
     else if ('of' in n) { const of = walk(n.of); if (of !== n.of) x = { ...n, of } as IrNode; }
-    if (n.op !== 'base64' || x.op !== 'base64') return x;
+    if (n.op !== 'base64' || x.op !== 'base64' || n.table) return x;
     const ins = traces.map((t) => t.get(n.of)).filter((v): v is string => v !== undefined);
     const called = !n.by && given.size > 0 && ins.some((v) => { const b = latin1(v, n.utf8); return !!b && given.has(b); });
     const wire = n.utf8 && !n.utf8By && ins.some((v) => /[^\x00-\x7f]/.test(v));

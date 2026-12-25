@@ -341,7 +341,7 @@ export function settleByCode(root: IrNode, samples: IrSample[], clocks: (number 
   const walk = (n: IrNode, e: WrittenExpr, outer: boolean): void => {
     if (e.k === 'url') { walk(n.op === 'urlencode' ? n.of : n, e.of, outer); return; }
     if (n.op === 'urlencode') { walk(n.of, e, outer); return; }
-    if (n.op === 'base64') {
+    if (n.op === 'base64' && !n.table) {
       let x: WrittenExpr = e, swapped = false;
       while (x.k === 'swap') { x = x.of; swapped = true; }
       if (x.k !== 'btoa') { if (outer && x.k === 'any' && x.call) other = true; return; }

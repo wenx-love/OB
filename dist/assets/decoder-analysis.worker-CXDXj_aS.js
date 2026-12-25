@@ -68701,6 +68701,19 @@ function base64Of(bytes, url, pad) {
   if (url) out = out.replace(/\+/g, "-").replace(/\//g, "_");
   return pad ? out : out.replace(/=+$/, "");
 }
+function isB64Table(x) {
+  return typeof x === "string" && x.length === 64 && /^[\x21-\x3c\x3e-\x7e]+$/.test(x) && new Set(x).size === 64 && x !== B64$1 && x !== B64$1.slice(0, 62) + "-_";
+}
+const toTable = (std, table) => std.replace(/[A-Za-z0-9+/]/g, (c) => table[B64$1.indexOf(c)]);
+function fromTable(v, table) {
+  let out = "";
+  for (const c of v.replace(/=+$/, "")) {
+    const i = table.indexOf(c);
+    if (i < 0) return null;
+    out += B64$1[i];
+  }
+  return out + (/=+$/.exec(v)?.[0] ?? "");
+}
 function evalNode(n, s, run, trace) {
   let v;
   switch (n.op) {
@@ -68765,6 +68778,7 @@ function evalNode(n, s, run, trace) {
         }
       }
       v = base64Of(bytes, n.url, n.pad);
+      if (n.table) v = toTable(v, n.table);
       break;
     }
     case "concat":
@@ -68906,7 +68920,7 @@ function replaceNode(n, from, to) {
 }
 const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
 function base64Nodes(n, out = []) {
-  if (n.op === "base64") out.push(n);
+  if (n.op === "base64" && !n.table) out.push(n);
   if (n.op === "concat") n.parts.forEach((p) => base64Nodes(p, out));
   else if ("of" in n) base64Nodes(n.of, out);
   return out;
@@ -69025,7 +69039,7 @@ function describe(n) {
     case "join":
       return describe(n.of) + (n.sep ? "用 " + q(n.sep) + " 拼起来" : "直接拼起来");
     case "base64":
-      return describe(n.of) + "的 Base64";
+      return describe(n.of) + "的 Base64" + (n.table ? "（脚本里的字母表）" : "");
     case "urlencode":
       return describe(n.of) + "的 URL 编码";
     case "hex":
@@ -69564,6 +69578,31 @@ function peelBase64(T, depth, c) {
   }
   return out;
 }
+function peelTables(T, depth, c) {
+  if (!T.every((v) => v.length >= 8)) return [];
+  const sawPad = T.some((v) => /=$/.test(v)), sawBare = T.some((v) => v.length % 4 !== 0);
+  if (sawPad && sawBare) return [];
+  const pad = sawPad ? true : !sawBare;
+  const notes = !sawPad && !sawBare ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 带不带 =")) : [];
+  const out = [];
+  for (const table of c.tables) {
+    if (over(c)) break;
+    const bytes = [];
+    for (const v of T) {
+      const std = fromTable(v, table), b = std === null ? null : b64Decode(std, false);
+      if (!b?.length || toTable(b64Encode(b, false, pad), table) !== v) break;
+      bytes.push(b);
+    }
+    if (bytes.length !== T.length) continue;
+    for (const it of innerTexts(bytes)) {
+      if (depth > 0 && it.vals.some((v) => printable(v) < 0.9)) continue;
+      for (const x of explain(it.vals, depth + 1, c)) {
+        out.push({ ...x, node: withNotes({ op: "base64", utf8: it.utf8, url: false, pad, table, of: x.node, ev: "字母表写在脚本里，各次请求的值按它都解得开" + (pad ? "" : "（不带 =）") }, notes), cost: x.cost + 2 + notes.length * 5 });
+      }
+    }
+  }
+  return out;
+}
 function peelHex(T, depth, c) {
   if (!T.every((v) => v.length >= 8 && v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v))) return [];
   const lower = T.some((v) => /[a-f]/.test(v)), upper = T.some((v) => /[A-F]/.test(v));
@@ -69719,6 +69758,7 @@ function explain(T, depth, c) {
     if (!over(c)) all.push(...peelHex(T, depth, c));
     if (!over(c)) all.push(...peelXor(T, depth, c));
     if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
+    if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
   }
   const seen = /* @__PURE__ */ new Set();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => {
@@ -69867,6 +69907,7 @@ const OTHER_LIT = "（那种写法用到了脚本里别的字面量）";
 function litsOf(n, out = /* @__PURE__ */ new Set()) {
   if (n.op === "xor") out.add("k:" + n.key);
   if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
+  if (n.op === "base64" && n.table) out.add("k:" + n.table);
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
   if ("of" in n) litsOf(n.of, out);
@@ -69939,6 +69980,7 @@ function searchPipeline(inp) {
     base: [],
     timed: [],
     variants: variantsOf$1(inp),
+    tables: [...new Set([...inp.tables ?? [], ...consts].filter(isB64Table))].slice(0, 16),
     sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300),

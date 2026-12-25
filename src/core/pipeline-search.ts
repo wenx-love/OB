@@ -18,7 +18,7 @@
 import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
 import { cutDigests, variantsFromFindings } from './field-verdict.js';
-import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
+import { fromTable, isB64Table, runPipeline, toTable, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
 import { heldPulled } from './held-time.js';
@@ -39,6 +39,8 @@ export interface SearchInput {
   inQuery?: boolean;
   /** 2026-12-14（match/1）：页面脚本里认出的、常量改过的摘要（crypto-detect 的结果）：摘要那一步也按改过的常量试 */
   findings?: CryptoFinding[];
+  /** 2026-12-25：脚本里换过顺序的 Base64 字母表（value-envelope.ts 的 base64Tables）；consts 里正好是 64 个不同字符的也算 */
+  tables?: string[];
   /** 改过常量的摘要（规则里存的那几种；换一页再搜时手里没有那段脚本） */
   variants?: DigestVariant[];
   /** 最多用多少毫秒（默认 300） */
@@ -134,7 +136,7 @@ function describe(n: IrNode): string {
     case 'params': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '的值' + (n.order === 'sorted' ? '按字典序' : '照原来的先后');
     case 'pairs': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '写成「名字' + n.eq + '值」' + (n.order === 'sorted' ? '按名字排序' : '照原来的先后');
     case 'join': return describe(n.of) + (n.sep ? '用 ' + q(n.sep) + ' 拼起来' : '直接拼起来');
-    case 'base64': return describe(n.of) + '的 Base64';
+    case 'base64': return describe(n.of) + '的 Base64' + (n.table ? '（脚本里的字母表）' : '');
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
     case 'slice': return describe(n.of) + '的第 ' + (n.from + 1) + '～' + n.to + ' 个字符';
@@ -182,6 +184,8 @@ interface Ctx {
   n: number;
   consts: string[];
   numConsts: number[];
+  /** 脚本里换过顺序的 Base64 字母表 */
+  tables: string[];
   pool: Term[];
   base: Term[];
   /** 值里直接有的时间（和它换个单位）：摘要的来源（timedTerms） */
@@ -716,6 +720,36 @@ function peelBase64(T: Vals, depth: number, c: Ctx): Cand[] {
   return out;
 }
 
+/**
+ * 2026-12-25：字母表是脚本里的（换过顺序、换了字符）。别的都解释不了才试。用错了表解出来是乱码：外层允许（里面可能再异或），
+ * 里面几层只要读得通的，不然每一段都要拿乱码去试密钥，时间不够用
+ */
+function peelTables(T: Vals, depth: number, c: Ctx): Cand[] {
+  if (!T.every((v) => v.length >= 8)) return [];
+  const sawPad = T.some((v) => /=$/.test(v)), sawBare = T.some((v) => v.length % 4 !== 0);
+  if (sawPad && sawBare) return [];
+  const pad = sawPad ? true : !sawBare;
+  const notes = !sawPad && !sawBare ? b64Notes(T, false, true).filter((x) => x.startsWith('Base64 带不带 =')) : [];
+  const out: Cand[] = [];
+  for (const table of c.tables) {
+    if (over(c)) break;
+    const bytes: number[][] = [];
+    for (const v of T) {
+      const std = fromTable(v, table), b = std === null ? null : b64Decode(std, false);
+      if (!b?.length || toTable(b64Encode(b, false, pad), table) !== v) break;
+      bytes.push(b);
+    }
+    if (bytes.length !== T.length) continue;
+    for (const it of innerTexts(bytes)) {
+      if (depth > 0 && it.vals.some((v) => printable(v) < 0.9)) continue;
+      for (const x of explain(it.vals, depth + 1, c)) {
+        out.push({ ...x, node: withNotes({ op: 'base64', utf8: it.utf8, url: false, pad, table, of: x.node, ev: '字母表写在脚本里，各次请求的值按它都解得开' + (pad ? '' : '（不带 =）') }, notes), cost: x.cost + 2 + notes.length * 5 });
+      }
+    }
+  }
+  return out;
+}
+
 function peelHex(T: Vals, depth: number, c: Ctx): Cand[] {
   if (!T.every((v) => v.length >= 8 && v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v))) return [];
   const lower = T.some((v) => /[a-f]/.test(v)), upper = T.some((v) => /[A-F]/.test(v));
@@ -883,6 +917,7 @@ function explain(T: Vals, depth: number, c: Ctx): Cand[] {
     if (!over(c)) all.push(...peelHex(T, depth, c));
     if (!over(c)) all.push(...peelXor(T, depth, c));
     if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
+    if (c.tables.length && !over(c) && all.every((x) => x.unknown)) all.push(...peelTables(T, depth, c));
   }
   const seen = new Set<string>();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => { const k = shape(x.node); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
@@ -1053,6 +1088,7 @@ export function needsScript(note: string): boolean {
 function litsOf(n: IrNode, out = new Set<string>()): Set<string> {
   if (n.op === 'xor') out.add('k:' + n.key);
   if (n.op === 'digest' && n.hmac !== undefined) out.add('k:' + n.hmac);
+  if (n.op === 'base64' && n.table) out.add('k:' + n.table);
   if (n.op === 'time' && n.minus) out.add('m:' + n.minus);
   if (n.op === 'const' && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add('s:' + n.value);
   if ('of' in n) litsOf(n.of, out);
@@ -1077,6 +1113,7 @@ export function ruleLiterals(n: IrNode): string[] {
   const walk = (x: IrNode): void => {
     if (x.op === 'xor') out.push(x.key);
     if (x.op === 'digest' && x.hmac !== undefined) out.push(x.hmac);
+    if (x.op === 'base64' && x.table) out.push(x.table);
     if (x.op === 'time' && x.minus && !(x.unsure ?? []).some(needsScript)) out.push(String(x.minus));
     if (x.op === 'const') out.push(x.value);
     if (x.op === 'concat' && x.sep) out.push(x.sep);
@@ -1181,7 +1218,7 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   if (!samples.length || samples.some((s) => !s.value) || allSame(samples.map((s) => s.value))) return null;
   const consts = [...new Set((inp.consts ?? []).filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 4096))];
   const c: Ctx = {
-    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), sortedHint: !!inp.sortedHint,
+    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), tables: [...new Set([...(inp.tables ?? []), ...consts].filter(isB64Table))].slice(0, 16), sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300), now, cut: false, memo: new Map(), tried: 0,
   };
