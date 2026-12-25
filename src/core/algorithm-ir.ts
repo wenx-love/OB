@@ -10,8 +10,8 @@
 
 /** 一次请求里管线能用的输入，和要算出的那个值 */
 import {
-  DIGESTS, KEY_SIZES, addPad, base64Of as bytesBase64, blockCipher, decryptMode, encryptMode, hexBytes, hexOf, hmac, swappedDigest, unpad, utf16leBytes, utf8Text,
-  type CipherMode, type CipherName, type ConstSwap, type DigestName, type Padding,
+  DIGESTS, KEY_SIZES, addPad, aesSbox, isSbox, base64Of as bytesBase64, blockCipher, decryptMode, encryptMode, hexBytes, hexOf, hmac, swappedDigest, unpad, utf16leBytes, utf8Text,
+  type BlockCipher, type CipherMode, type CipherName, type ConstSwap, type DigestName, type Padding,
 } from './algo-kit.js';
 
 export interface IrSample {
@@ -31,8 +31,8 @@ export interface IrSample {
   raw?: string;
 }
 
-/** 分组加密的参数：key、iv 是十六进制（小写）；ECB 没有 iv */
-export interface CipherSpec { alg: CipherName; mode: CipherMode; padding: Exclude<Padding, 'ISO 10126'>; key: string; iv?: string }
+/** 分组加密的参数：key、iv 是十六进制（小写）；ECB 没有 iv；sbox：脚本里改过的 AES S 盒（256 个字节的十六进制） */
+export interface CipherSpec { alg: CipherName; mode: CipherMode; padding: Exclude<Padding, 'ISO 10126'>; key: string; iv?: string; sbox?: string }
 
 /**
  * 管线的节点。ev：这一步是凭什么定的（显示在悬停说明里）。
@@ -137,20 +137,22 @@ const PADS: readonly string[] = ['PKCS7', 'ANSI X.923', 'Zero', 'None'] satisfie
 const isHex = (x: unknown, sizes: number[]): boolean => typeof x === 'string' && /^(?:[0-9a-f]{2})+$/.test(x) && sizes.includes(x.length / 2);
 const blockOf = (alg: CipherName): number => (alg === 'AES' || alg === 'SM4' ? 16 : 8);
 /** 参数齐全、长度都对的（从存储里读回来的规则、交给搜索的都要过这一关） */
-export function isCipherSpec(x: { alg?: unknown; mode?: unknown; padding?: unknown; key?: unknown; iv?: unknown }): x is CipherSpec {
+export function isCipherSpec(x: { alg?: unknown; mode?: unknown; padding?: unknown; key?: unknown; iv?: unknown; sbox?: unknown }): x is CipherSpec {
   if (typeof x.alg !== 'string' || !Object.prototype.hasOwnProperty.call(KEY_SIZES, x.alg)) return false;
   const alg = x.alg as CipherName;
   if (!MODES.includes(x.mode as string) || !PADS.includes(x.padding as string) || !isHex(x.key, KEY_SIZES[alg])) return false;
+  if (x.sbox !== undefined && (alg !== 'AES' || !isHex(x.sbox, [256]) || !isSbox(hexBytes(x.sbox as string)!) || x.sbox === hexOf(aesSbox()))) return false;
   return x.mode === 'ECB' ? x.iv === undefined : isHex(x.iv, [blockOf(alg)]);
 }
 /** 只留参数那几项 */
-export const cipherSpec = (n: CipherSpec): CipherSpec => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...(n.iv !== undefined ? { iv: n.iv } : {}) });
-/** AES-128-CBC、SM4-ECB */
-export const cipherLabel = (n: CipherSpec): string => (n.alg === 'AES' ? 'AES-' + n.key.length * 4 : n.alg) + '-' + n.mode;
+export const cipherSpec = (n: CipherSpec): CipherSpec => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...(n.iv !== undefined ? { iv: n.iv } : {}), ...(n.sbox !== undefined ? { sbox: n.sbox } : {}) });
+const engine = (n: CipherSpec): BlockCipher | null => blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0), n.sbox ? hexBytes(n.sbox)! : undefined);
+/** AES-128-CBC、SM4-ECB、改过 S 盒的 AES-128-CBC */
+export const cipherLabel = (n: CipherSpec): string => (n.sbox ? '改过 S 盒的 ' : '') + (n.alg === 'AES' ? 'AES-' + n.key.length * 4 : n.alg) + '-' + n.mode;
 const bytesText = (b: Uint8Array): string => { let o = ''; for (const x of b) o += String.fromCharCode(x); return o; };
 /** 加密一段文本：密文每个字符一个字节；不行的（不填充、长度又不是整数倍）null */
 export function sealText(n: CipherSpec, text: string): string | null {
-  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const c = engine(n);
   const out = c && encryptMode(c, n.mode, addPad(new TextEncoder().encode(text), c.blockSize, n.padding), n.iv ? hexBytes(n.iv) : null);
   return out ? bytesText(out) : null;
 }
@@ -158,7 +160,7 @@ export function sealText(n: CipherSpec, text: string): string | null {
 export function openText(n: CipherSpec, data: string): string | null {
   const b = new Uint8Array(data.length);
   for (let i = 0; i < data.length; i++) { const x = data.charCodeAt(i); if (x > 255) return null; b[i] = x; }
-  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const c = engine(n);
   const out = c && decryptMode(c, n.mode, b, n.iv ? hexBytes(n.iv) : null), plain = out && unpad(out, c.blockSize, n.padding);
   const text = plain ? utf8Text(plain) : null;
   return text !== null && sealText(n, text) === data ? text : null;

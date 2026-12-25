@@ -17,7 +17,7 @@
  */
 import {
   type Bytes, type BlockCipher, type CipherName, type CipherMode, type Padding,
-  utf8Bytes, utf8Text, hexBytes, hexOf, base64Bytes, blockCipher, decryptMode, unpad, rc4, evpBytesToKey, aesGcmDecrypt, concatBytes, md5, sha256, gunzip, zlibInflate, KEY_SIZES,
+  utf8Bytes, utf8Text, hexBytes, hexOf, base64Bytes, blockCipher, decryptMode, unpad, rc4, evpBytesToKey, aesGcmDecrypt, concatBytes, md5, sha256, gunzip, zlibInflate, KEY_SIZES, aesSbox,
 } from './algo-kit.js';
 import { isBinaryString, latin1Bytes } from './binary-payload.js';
 
@@ -252,6 +252,8 @@ export interface CipherHit {
   compressed?: 'gzip' | 'zlib';
   /** 解压之后的字节 */
   inflated?: Bytes;
+  /** 2026-12-25：AES 用的是脚本里改过的 S 盒（256 个字节）；没有就是标准的 */
+  sbox?: Bytes;
 }
 
 export interface CipherSearchStats {
@@ -314,9 +316,10 @@ const plainOf = (f: Finished): Pick<CipherHit, 'plain' | 'text' | 'compressed' |
  * 用这些来源去解 value。解出来（通过核对）返回 hit；否则 hit 为 null，stats 说明试过什么。
  * maxMs：要 IV 的流式模式组合多，超时就停（timedOut）
  */
-export function searchCipher(value: string, sources: SecretSource[], opts: { maxMs?: number } = {}): { hit: CipherHit | null; stats: CipherSearchStats } {
+export function searchCipher(value: string, sources: SecretSource[], opts: { maxMs?: number; /** 只按这个改过的 S 盒试 AES（标准的先试过了） */ sbox?: Bytes } = {}): { hit: CipherHit | null; stats: CipherSearchStats } {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 4000;
+  const box = opts.sbox, algos: CipherName[] = box ? ['AES'] : ALGOS;
   const mats = keyMaterial(sources);
   const passes: SecretSource[] = [];
   { const seen = new Set<string>(); for (const s of [...sources].sort((a, b) => Number(!!b.near) - Number(!!a.near))) if (typeof s.text === 'string' && s.text.length >= 1 && s.text.length <= 256 && !seen.has(s.text)) { seen.add(s.text); passes.push(s); } }
@@ -367,7 +370,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     stats.ms = Date.now() - t0;
     // 别的路上解出来的 IV（JSON、解压、记录到的明文核对过的，GCM、CTR……）和写明的一样：写它的那处调用的算法、模式、密钥都对得上，
     // 来历写成那处调用写明的；对不上的只注一句「与 … 写明的 iv 相同」（只换显示，不改结论的把握）
-    let hit = found;
+    let hit = found && box ? { ...found, sbox: box } : found;
     const iv = hit?.iv;
     if (hit && iv && !hit.ivDeclared && !hit.ivLikely) {
       const h = hit;
@@ -385,7 +388,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     if (!KEY_SIZES[algo].includes(m.bytes.length)) return null;
     const k = algo + hexOf(m.bytes);
     let c = cache.get(k);
-    if (!c) { c = blockCipher(algo, m.bytes)!; cache.set(k, c); }
+    if (!c) { c = blockCipher(algo, m.bytes, box)!; cache.set(k, c); }
     return c;
   };
   const late = (): boolean => { if (Date.now() - t0 > maxMs) { stats.timedOut = true; return true; } return false; };
@@ -393,7 +396,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
   // 证据门槛。密文短的时候（一两个分组），成千上万把候选密钥、几种算法和模式里总有碰巧解出「像文本」的：
   // 试过 tried 种组合，就要求证据比 log2(tried) 多 27 比特（24：碰巧通过的概率小于千万分之一；3：每种组合里还有几种填充、ECB 和 CBC 两种模式）。
   // 不够的不算解出来——宁可写不确定
-  const enough = (bits: number): boolean => bits >= 27 + Math.log2(Math.max(1, stats.tried));
+  const enough = (bits: number): boolean => bits >= 27 + (box ? 3 : 0) + Math.log2(Math.max(1, stats.tried));
   // 要 IV 的流式模式和 GCM：密钥乘 IV 的组合多，另给的 IV 只从近的、原样的值里找（派生出来的只当密钥），最多 64 个
   const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
   // 传进来的值原样的字节（CBC 的 IV 不在候选里时，拿它们对明文：见下面的 exact）
@@ -407,8 +410,9 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
 
   for (const { bytes: B, input } of inputs) {
     const base = { input, inputBytes: B.length };
+    // 改过 S 盒的：口令加盐、GCM、RC4 不试
     // ① CryptoJS 口令模式 / openssl enc：密文以 "Salted__" 开头，后面 8 字节是盐
-    if (B.length >= 24 && utf8Text(B.subarray(0, 8)) === 'Salted__') {
+    if (!box && B.length >= 24 && utf8Text(B.subarray(0, 8)) === 'Salted__') {
       const salt = B.subarray(8, 16), data = B.subarray(16);
       for (const p of passes) {
         for (const [algo, kl, il] of [['AES', 32, 16], ['3DES', 24, 8], ['DES', 8, 8]] as [CipherName, number, number][]) {
@@ -428,7 +432,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     // ② ECB、CBC：每把密钥只要解开头的一两个分组就知道对不对
     for (const m of mats) {
       if ((++n2 & 63) === 0 && late()) break;
-      for (const algo of ALGOS) {
+      for (const algo of algos) {
         const c = cipherOf(algo, m);
         if (!c) continue;
         const bs = c.blockSize;
@@ -557,7 +561,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     }
     if (partial) continue;
     // ③ AES-GCM：IV 另给，或带在密文开头（12 或 16 字节）；认证标签对得上才算
-    for (const m of mats) {
+    for (const m of box ? [] : mats) {
       const c = cipherOf('AES', m);
       if (!c || B.length < 16 + 12 + 1) continue;
       const tries: { iv: Bytes; data: Bytes; m: KeyMaterial | null; rule?: CipherHit['ivRule'] }[] = [
@@ -584,7 +588,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     // ④ CFB、OFB、CTR：要 IV。只用离解密代码近的密钥和 IV（组合多）
     const nearMats = mats.filter((x) => x.source.near);
     outer: for (const m of nearMats) {
-      for (const algo of ALGOS) {
+      for (const algo of algos) {
         const c = cipherOf(algo, m);
         if (!c) continue;
         const bs = c.blockSize;
@@ -607,7 +611,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
       }
     }
     // ⑤ RC4：密钥长度随意
-    for (const p of passes) {
+    for (const p of box ? [] : passes) {
       const key = utf8Bytes(p.text!);
       if (key.length < 4 || key.length > 256) continue;
       stats.tried++;
@@ -668,7 +672,7 @@ export function bytesLabel(b: Bytes): string {
 
 /** 算法的名字：AES-256-ECB、3DES-CBC、SM4-CTR、AES-128-GCM、RC4 */
 export function cipherName(h: CipherHit): string {
-  return (h.algo === 'AES' ? 'AES-' + h.keyBits : h.algo) + (h.mode ? '-' + h.mode : '');
+  return (h.sbox ? '改过 S 盒的 ' : '') + (h.algo === 'AES' ? 'AES-' + h.keyBits : h.algo) + (h.mode ? '-' + h.mode : '');
 }
 
 /** 结论与依据，一行一条（面板照着显示；导出的说明里也用） */
@@ -691,8 +695,9 @@ export function describeHit(h: CipherHit): string[] {
     else if (h.ivRule === 'prefix') out.push('IV：带在密文开头（前 ' + (h.mode === 'GCM' ? h.inputBytes - h.plain.length - 16 : bs) + ' 个字节），后面才是密文' + (h.mode === 'GCM' ? '，最后 16 个字节是认证标签' : ''));
     else if (h.ivUnknown) out.push('IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 ' + bs + ' 个字节');
   }
+  if (h.sbox) { const std = aesSbox(); out.push('S 盒：脚本里写的 256 个数里有 ' + h.sbox.filter((v, i) => v !== std[i]).length + ' 个和标准的不同，标准库解不开'); }
   if (h.padding) out.push('填充：' + (h.padding === 'None' ? (h.mode === 'CTR' || h.mode === 'CFB' || h.mode === 'OFB' ? '不填充（' + h.mode + ' 模式不需要填充：明文多长，密文就多长）' : '不填充（明文长度正好是分组的整数倍）') : h.padding === 'Zero' ? '末尾补 0' : h.padding));
-  out.push('依据：用上面的密钥在本地按标准 ' + cipherName(h) + ' 解这段密文，'
+  out.push('依据：用上面的密钥在本地按' + (h.sbox ? '' : '标准 ') + cipherName(h) + ' 解这段密文，'
     + (h.mode === 'GCM' ? '认证标签对得上' : (h.padding && h.padding !== 'None' && h.padding !== 'Zero' ? '填充合法、' : '') + (h.compressed ? '解出来是 ' + h.compressed + ' 压缩数据，解压成功、校验和（' + (h.compressed === 'gzip' ? 'CRC-32' : 'Adler-32') + '）对得上' : '解出来整段是读得通的文本'))
     + '——密钥、模式、填充有一样不对都得不到这个结果'
     + (h.ivDeclared || h.ivWhy ? '；IV 是调用里写明的那个，开头的分组用它解出来也读得通' : ''));

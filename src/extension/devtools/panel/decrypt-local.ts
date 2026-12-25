@@ -46,6 +46,8 @@ export async function localDecrypt(value: string, list: Script[], skip: Set<stri
   const owner: LocalOwner = kind === 'encrypt' ? 'field' : 'resp';
   const res: LocalDecrypt = { hit: null, site: null, used: [], kind, siteCount: 0, literals: 0, live: 0, keys: 0, tried: 0, notes: [], direct: null };
   const literals: SecretSource[] = [];
+  /** 改过的 AES S 盒；自己写的 AES 常常单独一个脚本，里面没有调用也要看 */
+  const sboxes: string[] = [];
   // deadline：请求里的字段点一下就要有结果，整个过程有时间上限；返回内容不限（每一步自己有上限）
   const left = (ms: number): number => Math.max(200, Math.min(ms, deadline - Date.now()));
   const jobs = siteJobs(list, kind).filter((j) => !skip.has(j.key));
@@ -61,6 +63,7 @@ export async function localDecrypt(value: string, list: Script[], skip: Set<stri
     if (!sitesBy.has(j.ck)) progress('正在 ' + shortUrl(sc.url) + ' 里找' + word + '的调用…');
     const got = await sitesOf(j, kind, owner);
     if (!alive()) { looking = false; return null; }
+    for (const b of got?.sboxes ?? []) if (sboxes.length < 4 && !sboxes.includes(b)) sboxes.push(b);
     if (!got || (!got.sites.length && !got.literals.length)) continue;
     const idx = res.used.length;
     res.used.push({ sc, restored, code, sites: got.sites });
@@ -72,7 +75,7 @@ export async function localDecrypt(value: string, list: Script[], skip: Set<stri
   res.literals = literals.length;
   const count = (s: CipherResult): void => { res.tried += s.stats.tried; res.keys = Math.max(res.keys, s.stats.keys + s.stats.passphrases); };
   progress('正在用脚本里的 ' + literals.length + ' 个字面量当密钥，在本地按标准算法试…');
-  const first = await localTry<CipherResult>({ job: 'cipher', value, sources: literals, maxMs: left(3000) }, owner, '本地' + word + '核对：试密钥出错');
+  const first = await localTry<CipherResult>({ job: 'cipher', value, sources: literals, maxMs: left(3000), ...(sboxes.length ? { sboxes } : {}) }, owner, '本地' + word + '核对：试密钥出错');
   if (!alive()) return null;
   if (first) count(first);
   let hit = first ? first.hit : null;
@@ -141,7 +144,7 @@ export async function localDecrypt(value: string, list: Script[], skip: Set<stri
       }
       if (!got) continue;
       progress('正在用' + word + '函数闭包里读到的 ' + live.length + ' 个值当密钥，在本地按标准算法试…');
-      const again = await localTry<CipherResult>({ job: 'cipher', value, sources: [...live, ...literals], maxMs: left(3000) }, owner, '本地' + word + '核对：试密钥出错');
+      const again = await localTry<CipherResult>({ job: 'cipher', value, sources: [...live, ...literals], maxMs: left(3000), ...(sboxes.length ? { sboxes } : {}) }, owner, '本地' + word + '核对：试密钥出错');
       if (!alive()) return null;
       if (!again) continue;
       count(again);

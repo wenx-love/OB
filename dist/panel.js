@@ -1,4 +1,4 @@
-import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, b as traverseWhere, ab as guessByShape, ac as publishedNames, ad as walkUp, w as walk$1, ae as standardVectorMatch, af as aliasPairsExpression, ag as freeGlobalReads, ah as globalValuesExpression, ai as parseGlobalValues, aj as resolvePauseBindings, ak as informative, al as structuralNamesAt, am as listEvalDecoderCalls, an as pausedFunctionRange, ao as VM_KIND_TEXT, ap as lineStartOffsets, aq as planSemanticNames, ar as observedConstantFields, as as highlightLines, at as HIGHLIGHT_MAX_LINES, au as CODE_CHUNK_ROWS, av as highlightLinesFrom, aw as unpackState, ax as HIGHLIGHT_START, ay as traverseLight, az as fnName$3, aA as lightPathsTo, aB as NeedScope, I as detectCryptoConstants, aC as LightPath, aD as boundInside, aE as extractWireFields, aF as vmReturnChain, E as detectInterpreters, O as hashCandidates, aG as sha256$1, aH as replacementOf, aI as helperReportFor, aJ as checkArgValues, aK as checkArg, k as replacementParentProblem, aL as functionOfBinding, aM as MAX_HELPER_DEPTH, aN as validateCaptures, aO as requestLabel, aP as matchPauseValues, R as aliasPairKey, aQ as recordFieldObservations, G as fieldValueText, aR as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-ryoZbglK.js";
+import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-DQmUj_tn.js";
 import { G as msTimestampNear, A as callersOf, v as readerExpression, H as dispatchExpression, I as rangeCondition, b as wasmFrameUrl, F as FN_SOURCE_MAX, J as reachedImports, K as heldPulled, L as wasmStringTokens, k as noHash, M as expiryText, N as valueLifecycle, O as sharedBlock, P as neverChanged, Q as rmScriptSrcs, R as htmlTags, S as secretHeaders, T as pickSamples, U as notWhole, V as defaultPath, X as setCookieAttrs, Y as isDeletion, p as parseSetCookie, Z as SAMPLE_MAX, o as observedRequest, _ as msTimestampParam, $ as utf8Text$1, j as sampleOf, l as longText, s as sameLong, a0 as dataHasText, a1 as wasmCallGraph, B as exportedFunctions, a2 as functionExpr, a3 as evalExpr, a4 as exprText, a5 as functionJs } from "./chunks/wasm-code-f1WF05Mt.js";
 import { h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES, R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
@@ -5090,950 +5090,6 @@ function decideRound(note, value, error, decider) {
   if (note.certainty === "structural") while (first > 0 && cases[first - 1].fallsThrough) first--;
   const dim = sure ? cases.slice(0, first).map((c) => c.range) : [];
   return { text: note.certainty === "structural" ? "断点在 case " + cases[idx].label + " 里" : pre + "进入了 case " + cases[idx].label + why, dim };
-}
-const encoder = new TextEncoder();
-const utf8Bytes$3 = (s) => encoder.encode(s);
-function validUtf8(b) {
-  const n = b.length;
-  let i = 0;
-  while (i < n) {
-    const c = b[i];
-    if (c < 128) {
-      i++;
-      continue;
-    }
-    let need, lo = 128, hi = 191;
-    if (c >= 194 && c <= 223) need = 1;
-    else if (c >= 224 && c <= 239) {
-      need = 2;
-      if (c === 224) lo = 160;
-      else if (c === 237) hi = 159;
-    } else if (c >= 240 && c <= 244) {
-      need = 3;
-      if (c === 240) lo = 144;
-      else if (c === 244) hi = 143;
-    } else return false;
-    if (i + need >= n) return false;
-    const c1 = b[i + 1];
-    if (c1 < lo || c1 > hi) return false;
-    for (let k = 2; k <= need; k++) {
-      const ck = b[i + k];
-      if (ck < 128 || ck > 191) return false;
-    }
-    i += need + 1;
-  }
-  return true;
-}
-const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
-function utf8Text(b) {
-  if (!validUtf8(b)) return null;
-  try {
-    return utf8Fatal.decode(b);
-  } catch {
-    return null;
-  }
-}
-function utf16leBytes(s) {
-  const o = new Uint8Array(s.length * 2);
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    o[2 * i] = c & 255;
-    o[2 * i + 1] = c >>> 8;
-  }
-  return o;
-}
-function hexOf$1(b) {
-  let s = "";
-  for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16);
-  return s;
-}
-function hexBytes(h) {
-  if (h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(h)) return null;
-  const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
-  return out;
-}
-const B64$3 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_REV = (() => {
-  const m = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) m[B64$3.charCodeAt(i)] = i;
-  m[45] = 62;
-  m[95] = 63;
-  return m;
-})();
-function base64Bytes(s) {
-  const body = s.replace(/=+$/, "");
-  if (s.length - body.length > 2 || body.length % 4 === 1 || !/^[A-Za-z0-9+/_-]*$/.test(body)) return null;
-  const out = new Uint8Array(Math.floor(body.length * 3 / 4));
-  let acc = 0, n = 0, o = 0;
-  for (let i = 0; i < body.length; i++) {
-    acc = acc << 6 | B64_REV[body.charCodeAt(i)];
-    n += 6;
-    if (n >= 8) {
-      n -= 8;
-      out[o++] = acc >>> n & 255;
-    }
-  }
-  return out;
-}
-function base64Canonical(s) {
-  const b = base64Bytes(s);
-  if (!b) return null;
-  const std = s.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
-  return base64Of$2(b).replace(/=+$/, "") === std ? b : null;
-}
-function base64Of$2(b) {
-  let s = "";
-  for (let i = 0; i < b.length; i += 3) {
-    const x = b[i] << 16 | (b[i + 1] ?? 0) << 8 | (b[i + 2] ?? 0);
-    s += B64$3[x >>> 18] + B64$3[x >>> 12 & 63] + (i + 1 < b.length ? B64$3[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64$3[x & 63] : "=");
-  }
-  return s;
-}
-function concatBytes(...parts) {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
-  }
-  return out;
-}
-const lazy = (make) => {
-  let v;
-  return () => v ??= make();
-};
-const PRIMES = lazy(() => {
-  const out = [];
-  for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n);
-  return out;
-});
-function iroot(x, k) {
-  let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
-  if (r < 1n) r = 1n;
-  r += (r >> 40n) + 2n;
-  for (; ; ) {
-    const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
-    if (next >= r) break;
-    r = next;
-  }
-  while ((r + 1n) ** k <= x) r++;
-  while (r ** k > x) r--;
-  return r;
-}
-const fracRoot = (p, k, bits) => iroot(BigInt(p) << BigInt(bits) * k, k) & (1n << BigInt(bits)) - 1n;
-const MD5_INIT = [1732584193, 4023233417, 2562383102, 271733878];
-const MD5_T = lazy(() => Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0));
-const MD5_SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-const SHA1_INIT = [1732584193, 4023233417, 2562383102, 271733878, 3285377520];
-const SHA1_K = [1518500249, 1859775393, 2400959708, 3395469782];
-const SHA256_INIT = lazy(() => PRIMES().slice(0, 8).map((p) => Number(fracRoot(p, 2n, 32))));
-const SHA256_K = lazy(() => PRIMES().slice(0, 64).map((p) => Number(fracRoot(p, 3n, 32))));
-const SHA224_INIT = lazy(() => PRIMES().slice(8, 16).map((p) => Number(fracRoot(p, 2n, 64) & 0xffffffffn)));
-const SHA512_INIT = lazy(() => PRIMES().slice(0, 8).map((p) => fracRoot(p, 2n, 64)));
-const SHA384_INIT = lazy(() => PRIMES().slice(8, 16).map((p) => fracRoot(p, 2n, 64)));
-const SHA512_K = lazy(() => PRIMES().slice(0, 80).map((p) => fracRoot(p, 3n, 64)));
-const SM3_IV = [1937774191, 1226093241, 388252375, 3666478592, 2842636476, 372324522, 3817729613, 2969243214];
-const SM3_T = [2043430169, 2055708042];
-const CRC32_TABLE = lazy(() => Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? (3988292384 ^ c >>> 1) >>> 0 : c >>> 1;
-  return c >>> 0;
-}));
-const rotl = (x, n) => (x << n | x >>> 32 - n) >>> 0;
-const rotr = (x, n) => (x >>> n | x << 32 - n) >>> 0;
-function pad64(m, little) {
-  const total = (m.length + 8 >> 6) + 1 << 6;
-  const buf = new Uint8Array(total);
-  buf.set(m);
-  buf[m.length] = 128;
-  const dv = new DataView(buf.buffer);
-  const lo = m.length << 3 >>> 0, hi = Math.floor(m.length / 536870912);
-  if (little) {
-    dv.setUint32(total - 8, lo, true);
-    dv.setUint32(total - 4, hi, true);
-  } else {
-    dv.setUint32(total - 8, hi, false);
-    dv.setUint32(total - 4, lo, false);
-  }
-  return dv;
-}
-function wordsOut(words, little) {
-  const out = new Uint8Array(words.length * 4);
-  const dv = new DataView(out.buffer);
-  words.forEach((w, i) => dv.setUint32(i * 4, w >>> 0, little));
-  return out;
-}
-function md5(m, v = {}) {
-  const K = v.t ?? MD5_T(), S = v.shifts ?? MD5_SHIFTS;
-  const h = (v.init ?? MD5_INIT).slice(0, 4);
-  const dv = pad64(m, true);
-  const M = new Array(16);
-  for (let off = 0; off < dv.byteLength; off += 64) {
-    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
-    let [a, b, c, d] = h;
-    for (let i = 0; i < 64; i++) {
-      let f, g2;
-      if (i < 16) {
-        f = b & c | ~b & d;
-        g2 = i;
-      } else if (i < 32) {
-        f = d & b | ~d & c;
-        g2 = (5 * i + 1) % 16;
-      } else if (i < 48) {
-        f = b ^ c ^ d;
-        g2 = (3 * i + 5) % 16;
-      } else {
-        f = c ^ (b | ~d);
-        g2 = 7 * i % 16;
-      }
-      const x = f + a + K[i] + M[g2] >>> 0;
-      a = d;
-      d = c;
-      c = b;
-      b = b + rotl(x, S[(i >> 4) * 4 + i % 4]) >>> 0;
-    }
-    h[0] = h[0] + a >>> 0;
-    h[1] = h[1] + b >>> 0;
-    h[2] = h[2] + c >>> 0;
-    h[3] = h[3] + d >>> 0;
-  }
-  return wordsOut(h, true);
-}
-function sha1(m, v = {}) {
-  const K = v.k ?? SHA1_K;
-  const h = (v.init ?? SHA1_INIT).slice(0, 5);
-  const dv = pad64(m, false);
-  const w = new Array(80);
-  for (let off = 0; off < dv.byteLength; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
-    for (let i = 16; i < 80; i++) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    let [a, b, c, d, e] = h;
-    for (let i = 0; i < 80; i++) {
-      const f = i < 20 ? b & c | ~b & d : i < 40 ? b ^ c ^ d : i < 60 ? b & c | b & d | c & d : b ^ c ^ d;
-      const x = rotl(a, 5) + f + e + K[Math.floor(i / 20)] + w[i] >>> 0;
-      e = d;
-      d = c;
-      c = rotl(b, 30);
-      b = a;
-      a = x;
-    }
-    h[0] = h[0] + a >>> 0;
-    h[1] = h[1] + b >>> 0;
-    h[2] = h[2] + c >>> 0;
-    h[3] = h[3] + d >>> 0;
-    h[4] = h[4] + e >>> 0;
-  }
-  return wordsOut(h, false);
-}
-function sha256Words(m, init2, K) {
-  const h = init2.slice(0, 8);
-  const dv = pad64(m, false);
-  const w = new Array(64);
-  for (let off = 0; off < dv.byteLength; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ w[i - 15] >>> 3;
-      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ w[i - 2] >>> 10;
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
-    }
-    let [a, b, c, d, e, f, g2, hh] = h;
-    for (let i = 0; i < 64; i++) {
-      const t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + (e & f ^ ~e & g2) + K[i] + w[i] >>> 0;
-      const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + (a & b ^ a & c ^ b & c) >>> 0;
-      hh = g2;
-      g2 = f;
-      f = e;
-      e = d + t1 >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = t1 + t2 >>> 0;
-    }
-    const s = [a, b, c, d, e, f, g2, hh];
-    for (let i = 0; i < 8; i++) h[i] = h[i] + s[i] >>> 0;
-  }
-  return h;
-}
-const sha256 = (m, v = {}) => wordsOut(sha256Words(m, v.init ?? SHA256_INIT(), v.k ?? SHA256_K()), false);
-const sha224 = (m) => wordsOut(sha256Words(m, SHA224_INIT(), SHA256_K()).slice(0, 7), false);
-const M64 = (1n << 64n) - 1n;
-const rotr64 = (x, n) => (x >> n | x << 64n - n) & M64;
-function sha512Words(m, init2) {
-  const K = SHA512_K();
-  const h = init2.slice();
-  const total = (m.length + 16 >> 7) + 1 << 7;
-  const buf = new Uint8Array(total);
-  buf.set(m);
-  buf[m.length] = 128;
-  const dv = new DataView(buf.buffer);
-  dv.setBigUint64(total - 8, BigInt(m.length) * 8n, false);
-  const w = new Array(80);
-  for (let off = 0; off < total; off += 128) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getBigUint64(off + i * 8, false);
-    for (let i = 16; i < 80; i++) {
-      const s0 = rotr64(w[i - 15], 1n) ^ rotr64(w[i - 15], 8n) ^ w[i - 15] >> 7n;
-      const s1 = rotr64(w[i - 2], 19n) ^ rotr64(w[i - 2], 61n) ^ w[i - 2] >> 6n;
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1 & M64;
-    }
-    let [a, b, c, d, e, f, g2, hh] = h;
-    for (let i = 0; i < 80; i++) {
-      const t1 = hh + (rotr64(e, 14n) ^ rotr64(e, 18n) ^ rotr64(e, 41n)) + (e & f ^ ~e & M64 & g2) + K[i] + w[i] & M64;
-      const t2 = (rotr64(a, 28n) ^ rotr64(a, 34n) ^ rotr64(a, 39n)) + (a & b ^ a & c ^ b & c) & M64;
-      hh = g2;
-      g2 = f;
-      f = e;
-      e = d + t1 & M64;
-      d = c;
-      c = b;
-      b = a;
-      a = t1 + t2 & M64;
-    }
-    const s = [a, b, c, d, e, f, g2, hh];
-    for (let i = 0; i < 8; i++) h[i] = h[i] + s[i] & M64;
-  }
-  return h;
-}
-function words64Out(words) {
-  const out = new Uint8Array(words.length * 8);
-  const dv = new DataView(out.buffer);
-  words.forEach((w, i) => dv.setBigUint64(i * 8, w, false));
-  return out;
-}
-const sha512 = (m) => words64Out(sha512Words(m, SHA512_INIT()));
-const sha384 = (m) => words64Out(sha512Words(m, SHA384_INIT()).slice(0, 6));
-function sm3(m, v = {}) {
-  const T = v.t ?? SM3_T;
-  const h = (v.iv ?? SM3_IV).slice(0, 8);
-  const dv = pad64(m, false);
-  const w = new Array(68), w1 = new Array(64);
-  const p0 = (x) => (x ^ rotl(x, 9) ^ rotl(x, 17)) >>> 0;
-  const p1 = (x) => (x ^ rotl(x, 15) ^ rotl(x, 23)) >>> 0;
-  for (let off = 0; off < dv.byteLength; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
-    for (let i = 16; i < 68; i++) w[i] = (p1(w[i - 16] ^ w[i - 9] ^ rotl(w[i - 3], 15)) ^ rotl(w[i - 13], 7) ^ w[i - 6]) >>> 0;
-    for (let i = 0; i < 64; i++) w1[i] = (w[i] ^ w[i + 4]) >>> 0;
-    let [a, b, c, d, e, f, g2, hh] = h;
-    for (let j = 0; j < 64; j++) {
-      const a12 = rotl(a, 12);
-      const ss1 = rotl(a12 + e + rotl(T[j < 16 ? 0 : 1], j % 32) >>> 0, 7);
-      const ss2 = (ss1 ^ a12) >>> 0;
-      const ff = j < 16 ? a ^ b ^ c : a & b | a & c | b & c;
-      const gg = j < 16 ? e ^ f ^ g2 : e & f | ~e & g2;
-      const tt1 = ff + d + ss2 + w1[j] >>> 0;
-      const tt2 = gg + hh + ss1 + w[j] >>> 0;
-      d = c;
-      c = rotl(b, 9);
-      b = a;
-      a = tt1;
-      hh = g2;
-      g2 = rotl(f, 19);
-      f = e;
-      e = p0(tt2);
-    }
-    const s = [a, b, c, d, e, f, g2, hh];
-    for (let i = 0; i < 8; i++) h[i] = (h[i] ^ s[i]) >>> 0;
-  }
-  return wordsOut(h, false);
-}
-function crc32(m) {
-  const T = CRC32_TABLE();
-  let c = 4294967295;
-  for (let i = 0; i < m.length; i++) c = (T[(c ^ m[i]) & 255] ^ c >>> 8) >>> 0;
-  return wordsOut([(c ^ 4294967295) >>> 0], false);
-}
-const DIGESTS = {
-  MD5: { fn: md5, size: 16, block: 64 },
-  "SHA-1": { fn: sha1, size: 20, block: 64 },
-  "SHA-224": { fn: sha224, size: 28, block: 64 },
-  "SHA-256": { fn: sha256, size: 32, block: 64 },
-  "SHA-384": { fn: sha384, size: 48, block: 128 },
-  "SHA-512": { fn: sha512, size: 64, block: 128 },
-  SM3: { fn: sm3, size: 32, block: 64 },
-  CRC32: { fn: crc32, size: 4, block: 0 }
-};
-const SWAPPABLE = ["MD5", "SHA-1", "SHA-256", "SM3"];
-const isMd5Shifts = (x) => Array.isArray(x) && x.length === 16 && x.every((v) => Number.isInteger(v) && v >= 1 && v <= 31) && x.some((v, i) => v !== MD5_SHIFTS[i]);
-const initOf = (alg) => alg === "MD5" ? MD5_INIT : alg === "SHA-1" ? SHA1_INIT : alg === "SHA-256" ? SHA256_INIT() : alg === "SM3" ? SM3_IV : [];
-function swappedDigest(alg, swaps, shifts) {
-  if (!SWAPPABLE.includes(alg) || shifts && alg !== "MD5") return null;
-  const map = new Map(swaps.map((s) => [s.from >>> 0, s.to >>> 0]));
-  const sw = (a) => a.map((v2) => map.get(v2 >>> 0) ?? v2);
-  if (alg === "MD5") {
-    const v2 = { t: sw(MD5_T()), init: sw(MD5_INIT), ...shifts ? { shifts } : {} };
-    return (m) => md5(m, v2);
-  }
-  if (alg === "SHA-1") {
-    const v2 = { init: sw(SHA1_INIT), k: sw(SHA1_K) };
-    return (m) => sha1(m, v2);
-  }
-  if (alg === "SHA-256") {
-    const v2 = { init: sw(SHA256_INIT()), k: sw(SHA256_K()) };
-    return (m) => sha256(m, v2);
-  }
-  const v = { iv: sw(SM3_IV), t: sw(SM3_T) };
-  return (m) => sm3(m, v);
-}
-function hmac(algo, key2, msg) {
-  const d = DIGESTS[algo];
-  if (!d.block) throw new Error("HMAC 不能用 " + algo);
-  const k = new Uint8Array(d.block);
-  k.set(key2.length > d.block ? d.fn(key2) : key2);
-  const ipad = k.map((x) => x ^ 54), opad = k.map((x) => x ^ 92);
-  return d.fn(concatBytes(opad, d.fn(concatBytes(ipad, msg))));
-}
-const AES_TABLES = lazy(() => {
-  const mul = (a, b) => {
-    let r = 0;
-    for (let i = 0; i < 8; i++) {
-      if (b & 1) r ^= a;
-      const hi = a & 128;
-      a = a << 1 & 255;
-      if (hi) a ^= 27;
-      b >>= 1;
-    }
-    return r;
-  };
-  const inv = (a) => {
-    if (a === 0) return 0;
-    for (let b = 1; b < 256; b++) if (mul(a, b) === 1) return b;
-    return 0;
-  };
-  const rot = (x, s) => (x << s | x >> 8 - s) & 255;
-  const sbox = new Uint8Array(256), inverse = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const b = inv(i);
-    sbox[i] = b ^ rot(b, 1) ^ rot(b, 2) ^ rot(b, 3) ^ rot(b, 4) ^ 99;
-    inverse[sbox[i]] = i;
-  }
-  const table = (k) => Uint8Array.from({ length: 256 }, (_, i) => mul(i, k));
-  return { sbox, inverse, m2: table(2), m3: table(3), m9: table(9), m11: table(11), m13: table(13), m14: table(14) };
-});
-function aes(key2) {
-  const { sbox, inverse, m2, m3, m9, m11, m13, m14 } = AES_TABLES();
-  const nk = key2.length / 4, nr = nk + 6;
-  const rk = new Uint8Array(16 * (nr + 1));
-  rk.set(key2);
-  let rcon = 1;
-  for (let i = nk; i < 4 * (nr + 1); i++) {
-    let t0 = rk[4 * i - 4], t1 = rk[4 * i - 3], t2 = rk[4 * i - 2], t3 = rk[4 * i - 1];
-    if (i % nk === 0) {
-      const x = t0;
-      t0 = sbox[t1] ^ rcon;
-      t1 = sbox[t2];
-      t2 = sbox[t3];
-      t3 = sbox[x];
-      rcon = m2[rcon];
-    } else if (nk > 6 && i % nk === 4) {
-      t0 = sbox[t0];
-      t1 = sbox[t1];
-      t2 = sbox[t2];
-      t3 = sbox[t3];
-    }
-    rk[4 * i] = rk[4 * (i - nk)] ^ t0;
-    rk[4 * i + 1] = rk[4 * (i - nk) + 1] ^ t1;
-    rk[4 * i + 2] = rk[4 * (i - nk) + 2] ^ t2;
-    rk[4 * i + 3] = rk[4 * (i - nk) + 3] ^ t3;
-  }
-  const s = new Uint8Array(16), t = new Uint8Array(16);
-  const add = (round) => {
-    for (let i = 0; i < 16; i++) s[i] ^= rk[round * 16 + i];
-  };
-  return {
-    blockSize: 16,
-    encryptBlock(src, so, dst, d) {
-      for (let i = 0; i < 16; i++) s[i] = src[so + i];
-      add(0);
-      for (let round = 1; round <= nr; round++) {
-        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) t[4 * c + r] = sbox[s[4 * ((c + r) % 4) + r]];
-        if (round < nr) {
-          for (let c = 0; c < 4; c++) {
-            const a0 = t[4 * c], a1 = t[4 * c + 1], a2 = t[4 * c + 2], a3 = t[4 * c + 3];
-            s[4 * c] = m2[a0] ^ m3[a1] ^ a2 ^ a3;
-            s[4 * c + 1] = a0 ^ m2[a1] ^ m3[a2] ^ a3;
-            s[4 * c + 2] = a0 ^ a1 ^ m2[a2] ^ m3[a3];
-            s[4 * c + 3] = m3[a0] ^ a1 ^ a2 ^ m2[a3];
-          }
-        } else s.set(t);
-        add(round);
-      }
-      for (let i = 0; i < 16; i++) dst[d + i] = s[i];
-    },
-    decryptBlock(src, so, dst, d) {
-      for (let i = 0; i < 16; i++) s[i] = src[so + i];
-      add(nr);
-      for (let round = nr - 1; round >= 0; round--) {
-        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) t[4 * c + r] = inverse[s[4 * ((c - r + 4) % 4) + r]];
-        s.set(t);
-        add(round);
-        if (round > 0) {
-          for (let c = 0; c < 4; c++) {
-            const a0 = s[4 * c], a1 = s[4 * c + 1], a2 = s[4 * c + 2], a3 = s[4 * c + 3];
-            s[4 * c] = m14[a0] ^ m11[a1] ^ m13[a2] ^ m9[a3];
-            s[4 * c + 1] = m9[a0] ^ m14[a1] ^ m11[a2] ^ m13[a3];
-            s[4 * c + 2] = m13[a0] ^ m9[a1] ^ m14[a2] ^ m11[a3];
-            s[4 * c + 3] = m11[a0] ^ m13[a1] ^ m9[a2] ^ m14[a3];
-          }
-        }
-      }
-      for (let i = 0; i < 16; i++) dst[d + i] = s[i];
-    }
-  };
-}
-const DES_IP = [58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7];
-const DES_FP = (() => {
-  const o = new Array(64);
-  DES_IP.forEach((v, i) => {
-    o[v - 1] = i + 1;
-  });
-  return o;
-})();
-const DES_P = [16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25];
-const DES_PC1 = [57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4];
-const DES_PC2 = [14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32];
-const DES_SHIFTS = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
-const DES_S = [
-  [14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7, 0, 15, 7, 4, 14, 2, 13, 1, 10, 6, 12, 11, 9, 5, 3, 8, 4, 1, 14, 8, 13, 6, 2, 11, 15, 12, 9, 7, 3, 10, 5, 0, 15, 12, 8, 2, 4, 9, 1, 7, 5, 11, 3, 14, 10, 0, 6, 13],
-  [15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 14, 12, 0, 1, 10, 6, 9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2, 11, 6, 7, 12, 0, 5, 14, 9],
-  [10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14, 12, 11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7, 4, 15, 14, 3, 11, 5, 2, 12],
-  [7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12, 1, 10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 1, 13, 8, 9, 4, 5, 11, 12, 7, 2, 14],
-  [2, 12, 4, 1, 7, 10, 11, 6, 8, 5, 3, 15, 13, 0, 14, 9, 14, 11, 2, 12, 4, 7, 13, 1, 5, 0, 15, 10, 3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13, 6, 15, 0, 9, 10, 4, 5, 3],
-  [12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14, 0, 11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10, 11, 14, 1, 7, 6, 0, 8, 13],
-  [4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12, 2, 15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7, 9, 5, 0, 15, 14, 2, 3, 12],
-  [13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11]
-];
-const permute = (bits, table) => {
-  const out = new Uint8Array(table.length);
-  for (let i = 0; i < table.length; i++) out[i] = bits[table[i] - 1];
-  return out;
-};
-function toBits(src, off, n) {
-  const out = new Uint8Array(n * 8);
-  for (let i = 0; i < n; i++) for (let b = 0; b < 8; b++) out[i * 8 + b] = src[off + i] >> 7 - b & 1;
-  return out;
-}
-const DES_SP = lazy(() => DES_S.map((box, j) => Uint32Array.from({ length: 64 }, (_, v) => {
-  const pre = box[(v >> 4 & 2 | v & 1) * 16 + (v >> 1 & 15)] << 28 - 4 * j >>> 0;
-  let out = 0;
-  for (let i = 0; i < 32; i++) if (pre >>> 32 - DES_P[i] & 1) out |= 1 << 31 - i;
-  return out >>> 0;
-})));
-function des(key2) {
-  const SP = DES_SP();
-  const cd = permute(toBits(key2, 0, 8), DES_PC1);
-  let c = cd.slice(0, 28), d = cd.slice(28);
-  const sub = [];
-  for (const sh of DES_SHIFTS) {
-    c = Uint8Array.from([...c.slice(sh), ...c.slice(0, sh)]);
-    d = Uint8Array.from([...d.slice(sh), ...d.slice(0, sh)]);
-    const k = permute(Uint8Array.from([...c, ...d]), DES_PC2);
-    sub.push(Uint8Array.from({ length: 8 }, (_, j) => {
-      let v = 0;
-      for (let n = 0; n < 6; n++) v = v << 1 | k[j * 6 + n];
-      return v;
-    }));
-  }
-  const word = (bits, from) => {
-    let v = 0;
-    for (let i = 0; i < 32; i++) v = v << 1 | bits[from + i];
-    return v >>> 0;
-  };
-  const crypt = (src, so, dst, o, dec) => {
-    const bits = permute(toBits(src, so, 8), DES_IP);
-    let l = word(bits, 0), r = word(bits, 32);
-    for (let i = 0; i < 16; i++) {
-      const k = sub[dec ? 15 - i : i];
-      let f = 0;
-      for (let j = 0; j < 8; j++) f |= SP[j][rotl(r, (4 * j + 5) % 32) & 63 ^ k[j]];
-      const nr = (l ^ f) >>> 0;
-      l = r;
-      r = nr;
-    }
-    const pre = new Uint8Array(64);
-    for (let i = 0; i < 32; i++) {
-      pre[i] = r >>> 31 - i & 1;
-      pre[32 + i] = l >>> 31 - i & 1;
-    }
-    const out = permute(pre, DES_FP);
-    for (let i = 0; i < 8; i++) {
-      let v = 0;
-      for (let b = 0; b < 8; b++) v = v << 1 | out[i * 8 + b];
-      dst[o + i] = v;
-    }
-  };
-  return { blockSize: 8, encryptBlock: (s, so, t, o) => crypt(s, so, t, o, false), decryptBlock: (s, so, t, o) => crypt(s, so, t, o, true) };
-}
-function tripleDes(key2) {
-  const k1 = des(key2.subarray(0, 8)), k2 = des(key2.subarray(8, 16)), k3 = des(key2.length >= 24 ? key2.subarray(16, 24) : key2.subarray(0, 8));
-  const a = new Uint8Array(8), b = new Uint8Array(8);
-  return {
-    blockSize: 8,
-    encryptBlock(src, so, dst, d) {
-      k1.encryptBlock(src, so, a, 0);
-      k2.decryptBlock(a, 0, b, 0);
-      k3.encryptBlock(b, 0, dst, d);
-    },
-    decryptBlock(src, so, dst, d) {
-      k3.decryptBlock(src, so, a, 0);
-      k2.encryptBlock(a, 0, b, 0);
-      k1.decryptBlock(b, 0, dst, d);
-    }
-  };
-}
-const SM4_SBOX = hexBytes(
-  "d690e9fecce13db716b614c228fb2c052b679a762abe04c3aa441326498606999c4250f491ef987a33540b43edcfac62e4b31ca9c908e89580df94fa758f3fa64707a7fcf37317ba83593c19e6854fa8686b81b27164da8bf8eb0f4b70569d351e240e5e6358d1a225227c3b01217887d40046579fd327524c3602e7a0c4c89eeabf8ad240c738b5a3f7f2cef96115a1e0ae5da49b341a55ad933230f58cb1e31df6e22e8266ca60c02923ab0d534e6fd5db3745defd8e2f03ff6a726d6c5b518d1baf92bbddbc7f11d95c411f105ad80ac13188a5cd7bbd2d74d012b8e5b4b08969974a0c96777e65b9f109c56ec68418f07dec3adc4d2079ee5f3ed7cb3948"
-);
-const SM4_FK = [2746333894, 1453994832, 1736282519, 2993693404];
-const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | (4 * i + j) * 7 & 255) >>> 0, 0));
-function sm4(key2) {
-  const tau = (x) => (SM4_SBOX[x >>> 24] << 24 | SM4_SBOX[x >>> 16 & 255] << 16 | SM4_SBOX[x >>> 8 & 255] << 8 | SM4_SBOX[x & 255]) >>> 0;
-  const dv = new DataView(key2.buffer, key2.byteOffset, 16);
-  const k = [0, 1, 2, 3].map((i) => (dv.getUint32(i * 4, false) ^ SM4_FK[i]) >>> 0);
-  const rk = new Array(32);
-  for (let i = 0; i < 32; i++) {
-    const b = tau((k[i + 1] ^ k[i + 2] ^ k[i + 3] ^ SM4_CK[i]) >>> 0);
-    k[i + 4] = rk[i] = (k[i] ^ b ^ rotl(b, 13) ^ rotl(b, 23)) >>> 0;
-  }
-  const crypt = (src, so, dst, o, dec) => {
-    const sv = new DataView(src.buffer, src.byteOffset + so, 16);
-    const x = [0, 1, 2, 3].map((i) => sv.getUint32(i * 4, false));
-    for (let i = 0; i < 32; i++) {
-      const b = tau((x[i + 1] ^ x[i + 2] ^ x[i + 3] ^ rk[dec ? 31 - i : i]) >>> 0);
-      x[i + 4] = (x[i] ^ b ^ rotl(b, 2) ^ rotl(b, 10) ^ rotl(b, 18) ^ rotl(b, 24)) >>> 0;
-    }
-    const ov = new DataView(dst.buffer, dst.byteOffset + o, 16);
-    for (let i = 0; i < 4; i++) ov.setUint32(i * 4, x[35 - i], false);
-  };
-  return { blockSize: 16, encryptBlock: (s, so, t, o) => crypt(s, so, t, o, false), decryptBlock: (s, so, t, o) => crypt(s, so, t, o, true) };
-}
-const DES_TABLES = { ip: DES_IP, fp: DES_FP, p: DES_P, pc1: DES_PC1, pc2: DES_PC2, s: DES_S };
-const KEY_SIZES = { AES: [16, 24, 32], DES: [8], "3DES": [16, 24], SM4: [16] };
-function blockCipher(algo, key2) {
-  if (!KEY_SIZES[algo].includes(key2.length)) return null;
-  return algo === "AES" ? aes(key2) : algo === "DES" ? des(key2) : algo === "3DES" ? tripleDes(key2) : sm4(key2);
-}
-function decryptMode(c, mode, data, iv, only = data.length) {
-  const bs2 = c.blockSize;
-  if (mode !== "ECB" && (!iv || iv.length !== bs2)) return null;
-  const n = Math.min(data.length, Math.ceil(only / bs2) * bs2);
-  if ((mode === "ECB" || mode === "CBC") && (data.length % bs2 !== 0 || data.length === 0)) return null;
-  const out = new Uint8Array(n);
-  const tmp = new Uint8Array(bs2);
-  if (mode === "ECB") {
-    for (let o = 0; o < n; o += bs2) c.decryptBlock(data, o, out, o);
-    return out;
-  }
-  if (mode === "CBC") {
-    for (let o = 0; o < n; o += bs2) {
-      c.decryptBlock(data, o, out, o);
-      for (let i = 0; i < bs2; i++) out[o + i] ^= o === 0 ? iv[i] : data[o - bs2 + i];
-    }
-    return out;
-  }
-  const feed = Uint8Array.from(iv);
-  for (let o = 0; o < n; o += bs2) {
-    c.encryptBlock(feed, 0, tmp, 0);
-    for (let i = 0; i < bs2 && o + i < n; i++) out[o + i] = data[o + i] ^ tmp[i];
-    if (mode === "CFB") {
-      for (let i = 0; i < bs2; i++) feed[i] = data[o + i] ?? 0;
-    } else if (mode === "OFB") feed.set(tmp);
-    else {
-      for (let i = bs2 - 1; i >= 0; i--) {
-        feed[i] = feed[i] + 1 & 255;
-        if (feed[i] !== 0) break;
-      }
-    }
-  }
-  return out;
-}
-function encryptMode(c, mode, data, iv) {
-  const bs2 = c.blockSize;
-  if (mode !== "ECB" && (!iv || iv.length !== bs2)) return null;
-  if ((mode === "ECB" || mode === "CBC") && (data.length % bs2 !== 0 || data.length === 0)) return null;
-  if (mode === "OFB" || mode === "CTR") return decryptMode(c, mode, data, iv);
-  const out = new Uint8Array(data.length), feed = Uint8Array.from(iv ?? new Uint8Array(bs2)), tmp = new Uint8Array(bs2);
-  for (let o = 0; o < data.length; o += bs2) {
-    if (mode === "CFB") {
-      c.encryptBlock(feed, 0, tmp, 0);
-      for (let i = 0; i < bs2 && o + i < data.length; i++) out[o + i] = feed[i] = data[o + i] ^ tmp[i];
-      continue;
-    }
-    for (let i = 0; i < bs2; i++) tmp[i] = mode === "CBC" ? data[o + i] ^ feed[i] : data[o + i];
-    c.encryptBlock(tmp, 0, out, o);
-    if (mode === "CBC") feed.set(out.subarray(o, o + bs2));
-  }
-  return out;
-}
-function addPad(b, blockSize, padding) {
-  const n = blockSize - b.length % blockSize;
-  if (padding === "None" || padding === "Zero" && n === blockSize) return b;
-  const out = new Uint8Array(b.length + n);
-  out.set(b);
-  if (padding === "PKCS7") out.fill(n, b.length);
-  if (padding === "ANSI X.923") out[out.length - 1] = n;
-  return out;
-}
-function unpad(b, blockSize, padding) {
-  if (padding === "None") return b;
-  if (padding === "Zero") {
-    let n2 = b.length;
-    while (n2 > 0 && b[n2 - 1] === 0) n2--;
-    return b.length - n2 < blockSize ? b.subarray(0, n2) : null;
-  }
-  if (b.length === 0) return null;
-  const n = b[b.length - 1];
-  if (n < 1 || n > blockSize || n > b.length) return null;
-  if (padding === "PKCS7") {
-    for (let i = b.length - n; i < b.length; i++) if (b[i] !== n) return null;
-  }
-  if (padding === "ANSI X.923") {
-    for (let i = b.length - n; i < b.length - 1; i++) if (b[i] !== 0) return null;
-  }
-  return b.subarray(0, b.length - n);
-}
-function rc4(key2, data) {
-  const s = Uint8Array.from({ length: 256 }, (_, i) => i);
-  for (let i = 0, j = 0; i < 256; i++) {
-    j = j + s[i] + key2[i % key2.length] & 255;
-    const x = s[i];
-    s[i] = s[j];
-    s[j] = x;
-  }
-  const out = new Uint8Array(data.length);
-  for (let n = 0, i = 0, j = 0; n < data.length; n++) {
-    i = i + 1 & 255;
-    j = j + s[i] & 255;
-    const x = s[i];
-    s[i] = s[j];
-    s[j] = x;
-    out[n] = data[n] ^ s[s[i] + s[j] & 255];
-  }
-  return out;
-}
-function evpBytesToKey(pass, salt, keyLen, ivLen) {
-  let all = new Uint8Array(0), prev = new Uint8Array(0);
-  while (all.length < keyLen + ivLen) {
-    prev = md5(concatBytes(prev, pass, salt));
-    all = concatBytes(all, prev);
-  }
-  return { key: all.subarray(0, keyLen), iv: all.subarray(keyLen, keyLen + ivLen) };
-}
-function aesGcmDecrypt(key2, iv, data, aad = new Uint8Array(0)) {
-  const c = blockCipher("AES", key2);
-  if (!c || data.length < 16 || iv.length === 0) return null;
-  const h = new Uint8Array(16);
-  c.encryptBlock(new Uint8Array(16), 0, h, 0);
-  const mulH = (x) => {
-    const z = new Uint8Array(16), v = Uint8Array.from(h);
-    for (let i = 0; i < 128; i++) {
-      if (x[i >> 3] >> 7 - (i & 7) & 1) for (let k = 0; k < 16; k++) z[k] ^= v[k];
-      const lsb = v[15] & 1;
-      for (let k = 15; k > 0; k--) v[k] = v[k] >> 1 | (v[k - 1] & 1) << 7;
-      v[0] >>= 1;
-      if (lsb) v[0] ^= 225;
-    }
-    return z;
-  };
-  const ghash = (...parts) => {
-    let y = new Uint8Array(16);
-    for (const p of parts) for (let o = 0; o < p.length; o += 16) {
-      for (let i = 0; i < 16 && o + i < p.length; i++) y[i] ^= p[o + i];
-      y = mulH(y);
-    }
-    return y;
-  };
-  const lens = (a, b) => {
-    const o = new Uint8Array(16);
-    const dv = new DataView(o.buffer);
-    dv.setUint32(4, a * 8, false);
-    dv.setUint32(12, b * 8, false);
-    return o;
-  };
-  const ct = data.subarray(0, data.length - 16), tag = data.subarray(data.length - 16);
-  let j0;
-  if (iv.length === 12) {
-    j0 = new Uint8Array(16);
-    j0.set(iv);
-    j0[15] = 1;
-  } else j0 = ghash(iv, lens(0, iv.length));
-  const want = ghash(aad, ct, lens(aad.length, ct.length));
-  const e0 = new Uint8Array(16);
-  c.encryptBlock(j0, 0, e0, 0);
-  for (let i = 0; i < 16; i++) if ((want[i] ^ e0[i]) !== tag[i]) return null;
-  const ctr = Uint8Array.from(j0);
-  for (let i = 15; i >= 12; i--) {
-    ctr[i] = ctr[i] + 1 & 255;
-    if (ctr[i] !== 0) break;
-  }
-  return decryptMode(c, "CTR", ct, ctr);
-}
-const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-function huffman(lengths, n) {
-  const count = new Uint16Array(16), symbol = new Uint16Array(n);
-  for (let i = 0; i < n; i++) count[lengths[i]]++;
-  let left = 1;
-  for (let len = 1; len < 16; len++) {
-    left = (left << 1) - count[len];
-    if (left < 0) return null;
-  }
-  const offs = new Uint16Array(16);
-  for (let len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
-  for (let i = 0; i < n; i++) if (lengths[i] !== 0) symbol[offs[lengths[i]]++] = i;
-  return { count, symbol };
-}
-const FIXED = lazy(() => {
-  const l = new Uint8Array(288);
-  l.fill(8, 0, 144);
-  l.fill(9, 144, 256);
-  l.fill(7, 256, 280);
-  l.fill(8, 280, 288);
-  return [huffman(l, 288), huffman(new Uint8Array(30).fill(5), 30)];
-});
-function inflateRaw(src, start = 0, max = 32 << 20) {
-  let pos2 = start, bitbuf = 0, bitcnt = 0, n = 0;
-  let out = new Uint8Array(Math.max(1024, Math.min(max, src.length * 4)));
-  const bits = (need) => {
-    let val = bitbuf;
-    while (bitcnt < need) {
-      if (pos2 >= src.length) return -1;
-      val |= src[pos2++] << bitcnt;
-      bitcnt += 8;
-    }
-    bitbuf = val >>> need;
-    bitcnt -= need;
-    return val & (1 << need) - 1;
-  };
-  const decode = (h) => {
-    let code2 = 0, first = 0, index = 0;
-    for (let len = 1; len <= 15; len++) {
-      const b = bits(1);
-      if (b < 0) return -1;
-      code2 |= b;
-      const count = h.count[len];
-      if (code2 - count < first) return h.symbol[index + (code2 - first)];
-      index += count;
-      first = first + count << 1;
-      code2 <<= 1;
-    }
-    return -1;
-  };
-  const put2 = (b) => {
-    if (n >= out.length) {
-      if (out.length >= max) return false;
-      const o = new Uint8Array(Math.min(max, out.length * 2));
-      o.set(out);
-      out = o;
-    }
-    out[n++] = b;
-    return true;
-  };
-  const codes = (lc, dc) => {
-    for (; ; ) {
-      const sym = decode(lc);
-      if (sym < 0) return false;
-      if (sym < 256) {
-        if (!put2(sym)) return false;
-        continue;
-      }
-      if (sym === 256) return true;
-      if (sym - 257 >= 29) return false;
-      const eb = bits(LEN_EXTRA[sym - 257]);
-      const ds = eb < 0 ? -1 : decode(dc);
-      if (ds < 0 || ds >= 30) return false;
-      const db = bits(DIST_EXTRA[ds]);
-      if (db < 0) return false;
-      const dist = DIST_BASE[ds] + db;
-      if (dist > n) return false;
-      for (let len = LEN_BASE[sym - 257] + eb; len > 0; len--) if (!put2(out[n - dist])) return false;
-    }
-  };
-  for (; ; ) {
-    const last = bits(1), type = bits(2);
-    if (last < 0 || type < 0) return null;
-    if (type === 0) {
-      bitbuf = 0;
-      bitcnt = 0;
-      if (pos2 + 4 > src.length) return null;
-      const len = src[pos2] | src[pos2 + 1] << 8, nlen = src[pos2 + 2] | src[pos2 + 3] << 8;
-      pos2 += 4;
-      if ((len ^ 65535) !== nlen || pos2 + len > src.length) return null;
-      for (let i = 0; i < len; i++) if (!put2(src[pos2++])) return null;
-    } else if (type === 1) {
-      const [l, d] = FIXED();
-      if (!codes(l, d)) return null;
-    } else if (type === 2) {
-      const nl = bits(5), nd = bits(5), nc = bits(4);
-      if (nl < 0 || nd < 0 || nc < 0 || nl + 257 > 286 || nd + 1 > 30) return null;
-      const NL2 = nl + 257, ND = nd + 1;
-      const cl = new Uint8Array(19);
-      for (let i = 0; i < nc + 4; i++) {
-        const b = bits(3);
-        if (b < 0) return null;
-        cl[CL_ORDER[i]] = b;
-      }
-      const clh = huffman(cl, 19);
-      if (!clh) return null;
-      const lengths = new Uint8Array(NL2 + ND);
-      for (let i = 0; i < NL2 + ND; ) {
-        const sym = decode(clh);
-        if (sym < 0) return null;
-        if (sym < 16) {
-          lengths[i++] = sym;
-          continue;
-        }
-        if (sym === 16 && i === 0) return null;
-        const prev = sym === 16 ? lengths[i - 1] : 0;
-        const b = bits(sym === 16 ? 2 : sym === 17 ? 3 : 7);
-        if (b < 0) return null;
-        let rep = (sym === 18 ? 11 : 3) + b;
-        if (i + rep > NL2 + ND) return null;
-        while (rep-- > 0) lengths[i++] = prev;
-      }
-      if (lengths[256] === 0) return null;
-      const lc = huffman(lengths.subarray(0, NL2), NL2), dc = huffman(lengths.subarray(NL2), ND);
-      if (!lc || !dc || !codes(lc, dc)) return null;
-    } else return null;
-    if (last) break;
-  }
-  return { out: out.subarray(0, n), end: pos2 };
-}
-const le32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
-function gunzip(b) {
-  if (b.length < 18 || b[0] !== 31 || b[1] !== 139 || b[2] !== 8) return null;
-  const flg = b[3];
-  let p = 10;
-  if (flg & 4) {
-    if (p + 2 > b.length) return null;
-    p += 2 + (b[p] | b[p + 1] << 8);
-  }
-  for (const bit of [8, 16]) if (flg & bit) {
-    while (p < b.length && b[p] !== 0) p++;
-    p++;
-  }
-  if (flg & 2) p += 2;
-  if (p >= b.length) return null;
-  const r = inflateRaw(b, p);
-  if (!r || r.end + 8 > b.length) return null;
-  const crc = crc32(r.out);
-  const want = le32(b, r.end);
-  if ((crc[0] << 24 | crc[1] << 16 | crc[2] << 8 | crc[3]) >>> 0 !== want || le32(b, r.end + 4) !== r.out.length >>> 0) return null;
-  return { out: r.out, end: r.end + 8 };
-}
-function zlibInflate(b) {
-  if (b.length < 6 || (b[0] & 15) !== 8 || (b[0] << 8 | b[1]) % 31 !== 0 || (b[1] & 32) !== 0) return null;
-  const r = inflateRaw(b, 2);
-  if (!r || r.end + 4 > b.length) return null;
-  let s1 = 1, s2 = 0;
-  for (let i = 0; i < r.out.length; i++) {
-    s1 = (s1 + r.out[i]) % 65521;
-    s2 = (s2 + s1) % 65521;
-  }
-  const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
-  return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
 }
 const MAX_TEXT$1 = 4e3;
 const MAX_NODES$1 = 5e4;
@@ -11653,7 +10709,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-sr6ywNNX.js",
+          "/assets/decoder-analysis.worker-CeTIM6N4.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -19261,6 +18317,50 @@ const PIECES = {
     }
   };
 }` },
+  // S 盒改过的 AES：S 由外面给
+  obAesBox: { code: String.raw`function obAesBox(key, S) {
+  function mul(a, b) { var r = 0; for (; b; b >>= 1) { if (b & 1) r ^= a; a = (a << 1) ^ (a & 0x80 ? 0x11b : 0); } return r; }
+  var I = [], M = {}, i, j;
+  for (i = 0; i < 256; i++) I[S[i]] = i;
+  [2, 3, 9, 11, 13, 14].forEach(function (k) { M[k] = []; for (var n = 0; n < 256; n++) M[k].push(mul(n, k)); });
+  var nk = key.length / 4, nr = nk + 6, w = key.slice(), rcon = 1;
+  for (i = nk; i < 4 * (nr + 1); i++) {
+    var t = w.slice(4 * i - 4, 4 * i);
+    if (i % nk === 0) { t = [S[t[1]] ^ rcon, S[t[2]], S[t[3]], S[t[0]]]; rcon = M[2][rcon]; }
+    else if (nk > 6 && i % nk === 4) t = [S[t[0]], S[t[1]], S[t[2]], S[t[3]]];
+    for (j = 0; j < 4; j++) w.push(w[4 * (i - nk) + j] ^ t[j]);
+  }
+  function add(s, r) { for (var n = 0; n < 16; n++) s[n] ^= w[16 * r + n]; }
+  function mix(s, a, b, c, d) {
+    var o = [];
+    for (var n = 0; n < 16; n += 4) for (var r = 0; r < 4; r++) o.push(a[s[n + r]] ^ b[s[n + (r + 1) % 4]] ^ c[s[n + (r + 2) % 4]] ^ d[s[n + (r + 3) % 4]]);
+    return o;
+  }
+  var one = []; for (i = 0; i < 256; i++) one.push(i);
+  return {
+    size: 16,
+    enc: function (b) {
+      var s = b.slice(); add(s, 0);
+      for (var r = 1; r <= nr; r++) {
+        var o = [];
+        for (var n = 0; n < 16; n++) o.push(S[s[(n + 4 * (n % 4)) % 16]]);
+        s = r < nr ? mix(o, M[2], M[3], one, one) : o;
+        add(s, r);
+      }
+      return s;
+    },
+    dec: function (b) {
+      var s = b.slice(); add(s, nr);
+      for (var r = nr - 1; r >= 0; r--) {
+        var o = [];
+        for (var n = 0; n < 16; n++) o.push(I[s[(n + 16 - 4 * (n % 4)) % 16]]);
+        s = o; add(s, r);
+        if (r) s = mix(s, M[14], M[11], M[13], M[9]);
+      }
+      return s;
+    }
+  };
+}` },
   obDes: { code: String.raw`function obDes(key) {
   var IP = [${DES_TABLES.ip}], FP = [${DES_TABLES.fp}], P = [${DES_TABLES.p}];
   var C1 = [${DES_TABLES.pc1}];
@@ -19711,9 +18811,9 @@ class Writer {
         return { c: this.shown(this.hash(n.alg, n.swap, n.shifts) + "(" + b + "(" + text(n.of) + "))", n.out, true) };
       }
       case "cipher": {
-        const fn = CIPHER_FN[n.alg], key2 = (h) => "obUnhex('" + h + "')";
+        const fn = n.sbox ? "obAesBox" : CIPHER_FN[n.alg], key2 = (h) => "obUnhex('" + h + "')";
         for (const x of [fn, "obSeal", "obFill", "obUnhex"]) this.runtime.add(x);
-        return { c: "obSeal(" + fn + "(" + key2(n.key) + "), " + lit$1(n.mode) + ", obFill(" + bytes(text(n.of), true) + ", " + (n.alg === "AES" || n.alg === "SM4" ? 16 : 8) + ", " + lit$1(n.padding) + "), " + (n.iv !== void 0 ? key2(n.iv) : "null") + ")" };
+        return { c: "obSeal(" + fn + "(" + key2(n.key) + (n.sbox ? ", " + key2(n.sbox) : "") + "), " + lit$1(n.mode) + ", obFill(" + bytes(text(n.of), true) + ", " + (n.alg === "AES" || n.alg === "SM4" ? 16 : 8) + ", " + lit$1(n.padding) + "), " + (n.iv !== void 0 ? key2(n.iv) : "null") + ")" };
       }
       case "unknown":
         throw new No("有认不出的一段");
@@ -20173,6 +19273,7 @@ function decrypterOf(h, at) {
   const value = at.value.trim();
   if (h.input === "二进制") return { no: "返回内容是二进制的" };
   if (h.compressed) return { no: "解密后还有一层压缩" };
+  if (h.sbox) return { no: "AES 的 S 盒改过" };
   if (h.text === null) return { no: "解出来的不是文本" };
   if (h.ivUnknown || h.ivLikely) return { no: "IV 没有确定" };
   if (value.length > DECRYPT_INPUT_MAX) return { no: "密文太长（超过 512 KB）" };
@@ -20381,6 +19482,7 @@ const plainOf$1 = (f) => ({ plain: f.plain, text: f.text, ...f.compressed ? { co
 function searchCipher(value, sources, opts = {}) {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 4e3;
+  const box = opts.sbox, algos = box ? ["AES"] : ALGOS;
   const mats = keyMaterial(sources);
   const passes2 = [];
   {
@@ -20423,7 +19525,7 @@ function searchCipher(value, sources, opts = {}) {
   };
   const done = (found) => {
     stats.ms = Date.now() - t0;
-    let hit = found;
+    let hit = found && box ? { ...found, sbox: box } : found;
     const iv = hit?.iv;
     if (hit && iv && !hit.ivDeclared && !hit.ivLikely) {
       const h = hit;
@@ -20444,7 +19546,7 @@ function searchCipher(value, sources, opts = {}) {
     const k = algo + hexOf$1(m.bytes);
     let c = cache.get(k);
     if (!c) {
-      c = blockCipher(algo, m.bytes);
+      c = blockCipher(algo, m.bytes, box);
       cache.set(k, c);
     }
     return c;
@@ -20457,7 +19559,7 @@ function searchCipher(value, sources, opts = {}) {
     return false;
   };
   let partial = null;
-  const enough = (bits) => bits >= 27 + Math.log2(Math.max(1, stats.tried));
+  const enough = (bits) => bits >= 27 + (box ? 3 : 0) + Math.log2(Math.max(1, stats.tried));
   const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
   const plainCands = [];
   for (const s of sources) {
@@ -20468,7 +19570,7 @@ function searchCipher(value, sources, opts = {}) {
   let n2 = 0;
   for (const { bytes: B, input } of inputs) {
     const base = { input, inputBytes: B.length };
-    if (B.length >= 24 && utf8Text(B.subarray(0, 8)) === "Salted__") {
+    if (!box && B.length >= 24 && utf8Text(B.subarray(0, 8)) === "Salted__") {
       const salt = B.subarray(8, 16), data = B.subarray(16);
       for (const p of passes2) {
         for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
@@ -20487,7 +19589,7 @@ function searchCipher(value, sources, opts = {}) {
     }
     for (const m of mats) {
       if ((++n2 & 63) === 0 && late()) break;
-      for (const algo of ALGOS) {
+      for (const algo of algos) {
         const c = cipherOf2(algo, m);
         if (!c) continue;
         const bs2 = c.blockSize;
@@ -20603,7 +19705,7 @@ function searchCipher(value, sources, opts = {}) {
       }
     }
     if (partial) continue;
-    for (const m of mats) {
+    for (const m of box ? [] : mats) {
       const c = cipherOf2("AES", m);
       if (!c || B.length < 16 + 12 + 1) continue;
       const tries = [
@@ -20629,7 +19731,7 @@ function searchCipher(value, sources, opts = {}) {
     }
     const nearMats = mats.filter((x) => x.source.near);
     outer: for (const m of nearMats) {
-      for (const algo of ALGOS) {
+      for (const algo of algos) {
         const c = cipherOf2(algo, m);
         if (!c) continue;
         const bs2 = c.blockSize;
@@ -20650,7 +19752,7 @@ function searchCipher(value, sources, opts = {}) {
         if (late()) break outer;
       }
     }
-    for (const p of passes2) {
+    for (const p of box ? [] : passes2) {
       const key2 = utf8Bytes$3(p.text);
       if (key2.length < 4 || key2.length > 256) continue;
       stats.tried++;
@@ -20698,7 +19800,7 @@ function bytesLabel(b) {
   return printable2 ? JSON.stringify(t) + "（十六进制 " + hexOf$1(b) + "）" : "十六进制 " + hexOf$1(b);
 }
 function cipherName(h) {
-  return (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
+  return (h.sbox ? "改过 S 盒的 " : "") + (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
 }
 function describeHit(h) {
   const bs2 = h.algo === "AES" || h.algo === "SM4" ? 16 : 8;
@@ -20717,8 +19819,12 @@ function describeHit(h) {
     else if (h.ivRule === "prefix") out.push("IV：带在密文开头（前 " + (h.mode === "GCM" ? h.inputBytes - h.plain.length - 16 : bs2) + " 个字节），后面才是密文" + (h.mode === "GCM" ? "，最后 16 个字节是认证标签" : ""));
     else if (h.ivUnknown) out.push("IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 " + bs2 + " 个字节");
   }
+  if (h.sbox) {
+    const std = aesSbox();
+    out.push("S 盒：脚本里写的 256 个数里有 " + h.sbox.filter((v, i) => v !== std[i]).length + " 个和标准的不同，标准库解不开");
+  }
   if (h.padding) out.push("填充：" + (h.padding === "None" ? h.mode === "CTR" || h.mode === "CFB" || h.mode === "OFB" ? "不填充（" + h.mode + " 模式不需要填充：明文多长，密文就多长）" : "不填充（明文长度正好是分组的整数倍）" : h.padding === "Zero" ? "末尾补 0" : h.padding));
-  out.push("依据：用上面的密钥在本地按标准 " + cipherName(h) + " 解这段密文，" + (h.mode === "GCM" ? "认证标签对得上" : (h.padding && h.padding !== "None" && h.padding !== "Zero" ? "填充合法、" : "") + (h.compressed ? "解出来是 " + h.compressed + " 压缩数据，解压成功、校验和（" + (h.compressed === "gzip" ? "CRC-32" : "Adler-32") + "）对得上" : "解出来整段是读得通的文本")) + "——密钥、模式、填充有一样不对都得不到这个结果" + (h.ivDeclared || h.ivWhy ? "；IV 是调用里写明的那个，开头的分组用它解出来也读得通" : ""));
+  out.push("依据：用上面的密钥在本地按" + (h.sbox ? "" : "标准 ") + cipherName(h) + " 解这段密文，" + (h.mode === "GCM" ? "认证标签对得上" : (h.padding && h.padding !== "None" && h.padding !== "Zero" ? "填充合法、" : "") + (h.compressed ? "解出来是 " + h.compressed + " 压缩数据，解压成功、校验和（" + (h.compressed === "gzip" ? "CRC-32" : "Adler-32") + "）对得上" : "解出来整段是读得通的文本")) + "——密钥、模式、填充有一样不对都得不到这个结果" + (h.ivDeclared || h.ivWhy ? "；IV 是调用里写明的那个，开头的分组用它解出来也读得通" : ""));
   return out;
 }
 const PAGE_SECRETS_FN = `function(value){
@@ -26403,17 +25509,19 @@ function isCipherSpec(x) {
   if (typeof x.alg !== "string" || !Object.prototype.hasOwnProperty.call(KEY_SIZES, x.alg)) return false;
   const alg = x.alg;
   if (!MODES.includes(x.mode) || !PADS.includes(x.padding) || !isHex(x.key, KEY_SIZES[alg])) return false;
+  if (x.sbox !== void 0 && (alg !== "AES" || !isHex(x.sbox, [256]) || !isSbox(hexBytes(x.sbox)) || x.sbox === hexOf$1(aesSbox()))) return false;
   return x.mode === "ECB" ? x.iv === void 0 : isHex(x.iv, [blockOf(alg)]);
 }
-const cipherSpec = (n) => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...n.iv !== void 0 ? { iv: n.iv } : {} });
-const cipherLabel = (n) => (n.alg === "AES" ? "AES-" + n.key.length * 4 : n.alg) + "-" + n.mode;
+const cipherSpec = (n) => ({ alg: n.alg, mode: n.mode, padding: n.padding, key: n.key, ...n.iv !== void 0 ? { iv: n.iv } : {}, ...n.sbox !== void 0 ? { sbox: n.sbox } : {} });
+const engine = (n) => blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0), n.sbox ? hexBytes(n.sbox) : void 0);
+const cipherLabel = (n) => (n.sbox ? "改过 S 盒的 " : "") + (n.alg === "AES" ? "AES-" + n.key.length * 4 : n.alg) + "-" + n.mode;
 const bytesText = (b) => {
   let o = "";
   for (const x of b) o += String.fromCharCode(x);
   return o;
 };
 function sealText(n, text) {
-  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const c = engine(n);
   const out = c && encryptMode(c, n.mode, addPad(new TextEncoder().encode(text), c.blockSize, n.padding), n.iv ? hexBytes(n.iv) : null);
   return out ? bytesText(out) : null;
 }
@@ -26424,7 +25532,7 @@ function openText(n, data) {
     if (x > 255) return null;
     b[i] = x;
   }
-  const c = blockCipher(n.alg, hexBytes(n.key) ?? new Uint8Array(0));
+  const c = engine(n);
   const out = c && decryptMode(c, n.mode, b, n.iv ? hexBytes(n.iv) : null), plain2 = out && unpad(out, c.blockSize, n.padding);
   const text = plain2 ? utf8Text(plain2) : null;
   return text !== null && sealText(n, text) === data ? text : null;
@@ -29506,7 +28614,8 @@ function runJob(j) {
         }
       }
       literals.push(...declaredSources(sites));
-      return { sites, literals };
+      const sboxes = j.kind === "encrypt" ? aesBoxes(ast) : [];
+      return { sites, literals, ...sboxes.length ? { sboxes } : {} };
     }
     case "rsa-match":
       return matchModPow(j.value, j.calls, j.maxMs, j.texts);
@@ -29526,8 +28635,18 @@ function runJob(j) {
       const ast = astOf(j.code);
       return j.ranges.map((r) => fnRangeAt(ast, r.start, r.end));
     }
-    case "cipher":
-      return searchCipher(j.value, j.sources, { maxMs: j.maxMs });
+    case "cipher": {
+      const std = searchCipher(j.value, j.sources, { maxMs: j.maxMs });
+      if (std.hit) return std;
+      const boxes = j.sboxes ?? [], until = Date.now() + Math.min(j.maxMs, 1e3);
+      for (const [i, h] of boxes.entries()) {
+        const r = searchCipher(j.value, j.sources, { maxMs: Math.max(50, (until - Date.now()) / (boxes.length - i)), sbox: hexBytes(h) });
+        std.stats.tried += r.stats.tried;
+        std.stats.timedOut ||= r.stats.timedOut;
+        if (r.hit) return { hit: r.hit, stats: { ...r.stats, tried: std.stats.tried } };
+      }
+      return std;
+    }
     case "crypto": {
       const ast = astOf(j.code);
       const cands = [];
@@ -29778,7 +28897,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-sr6ywNNX.js",
+        "/assets/decoder-analysis.worker-CeTIM6N4.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -30512,7 +29631,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-sr6ywNNX.js",
+          "/assets/decoder-analysis.worker-CeTIM6N4.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -31713,7 +30832,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-sr6ywNNX.js",
+        "/assets/decoder-analysis.worker-CeTIM6N4.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -36837,7 +35956,7 @@ function cipherSpecOf(h) {
   if (h.algo === "RC4" || !h.mode || h.mode === "GCM" || h.derived || h.compressed || h.text === null || h.ivUnknown) return null;
   if (!h.padding || h.padding === "ISO 10126" || !literal(h.key)) return null;
   const size2 = h.algo === "AES" || h.algo === "SM4" ? 16 : 8;
-  const base = { alg: h.algo, mode: h.mode, padding: h.padding, key: hexOf$1(h.key.bytes) };
+  const base = { alg: h.algo, mode: h.mode, padding: h.padding, key: hexOf$1(h.key.bytes), ...h.sbox ? { sbox: hexOf$1(h.sbox) } : {} };
   if (h.mode === "ECB") return base;
   const iv = h.ivRule === "key" ? h.key.bytes.subarray(0, size2) : h.ivRule === "zero" ? new Uint8Array(size2) : !h.ivRule && h.iv && literal(h.iv) ? h.iv.bytes : null;
   return iv && iv.length === size2 ? { ...base, iv: hexOf$1(iv) } : null;
@@ -39163,6 +38282,7 @@ function finishLines(h, bytesExpr, textExpr, hexExpr, returnBytes = false) {
   return h.text !== null ? ["return " + textExpr + ";   // 字节 → UTF-8 文本"] : ["return " + hexExpr + ";   // 明文不是文本（二进制），输出十六进制"];
 }
 function cryptoJsParts(h, raw, urlSafe, o = {}) {
+  if (h.sbox) return { unsupported: "AES 的 S 盒改过，crypto-js 解不开，没有导出" };
   const bs2 = h.algo === "AES" ? 16 : 8;
   const words = bs2 / 4;
   const bin = h.input === "二进制";
@@ -39657,6 +38777,7 @@ async function localDecrypt(value, list2, skip, alive, progress, kind = "decrypt
   const owner = kind === "encrypt" ? "field" : "resp";
   const res = { hit: null, site: null, used: [], kind, siteCount: 0, literals: 0, live: 0, keys: 0, tried: 0, notes: [], direct: null };
   const literals = [];
+  const sboxes = [];
   const left = (ms) => Math.max(200, Math.min(ms, deadline - Date.now()));
   const jobs = siteJobs(list2, kind).filter((j) => !skip.has(j.key));
   let looking = true;
@@ -39674,6 +38795,7 @@ async function localDecrypt(value, list2, skip, alive, progress, kind = "decrypt
       looking = false;
       return null;
     }
+    for (const b of got?.sboxes ?? []) if (sboxes.length < 4 && !sboxes.includes(b)) sboxes.push(b);
     if (!got || !got.sites.length && !got.literals.length) continue;
     const idx = res.used.length;
     res.used.push({ sc, restored, code: code2, sites: got.sites });
@@ -39688,7 +38810,7 @@ async function localDecrypt(value, list2, skip, alive, progress, kind = "decrypt
     res.keys = Math.max(res.keys, s.stats.keys + s.stats.passphrases);
   };
   progress("正在用脚本里的 " + literals.length + " 个字面量当密钥，在本地按标准算法试…");
-  const first = await localTry({ job: "cipher", value, sources: literals, maxMs: left(3e3) }, owner, "本地" + word + "核对：试密钥出错");
+  const first = await localTry({ job: "cipher", value, sources: literals, maxMs: left(3e3), ...sboxes.length ? { sboxes } : {} }, owner, "本地" + word + "核对：试密钥出错");
   if (!alive()) return null;
   if (first) count(first);
   let hit = first ? first.hit : null;
@@ -39762,7 +38884,7 @@ async function localDecrypt(value, list2, skip, alive, progress, kind = "decrypt
       }
       if (!got) continue;
       progress("正在用" + word + "函数闭包里读到的 " + live.length + " 个值当密钥，在本地按标准算法试…");
-      const again = await localTry({ job: "cipher", value, sources: [...live, ...literals], maxMs: left(3e3) }, owner, "本地" + word + "核对：试密钥出错");
+      const again = await localTry({ job: "cipher", value, sources: [...live, ...literals], maxMs: left(3e3), ...sboxes.length ? { sboxes } : {} }, owner, "本地" + word + "核对：试密钥出错");
       if (!alive()) return null;
       if (!again) continue;
       count(again);

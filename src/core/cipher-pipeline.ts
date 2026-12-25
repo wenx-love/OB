@@ -19,7 +19,7 @@ export function cipherSpecOf(h: CipherHit): CipherSpec | null {
   if (h.algo === 'RC4' || !h.mode || h.mode === 'GCM' || h.derived || h.compressed || h.text === null || h.ivUnknown) return null;
   if (!h.padding || h.padding === 'ISO 10126' || !literal(h.key)) return null;
   const size = h.algo === 'AES' || h.algo === 'SM4' ? 16 : 8;
-  const base = { alg: h.algo, mode: h.mode, padding: h.padding, key: hexOf(h.key.bytes) };
+  const base = { alg: h.algo, mode: h.mode, padding: h.padding, key: hexOf(h.key.bytes), ...(h.sbox ? { sbox: hexOf(h.sbox) } : {}) };
   if (h.mode === 'ECB') return base;
   const iv = h.ivRule === 'key' ? h.key.bytes.subarray(0, size) : h.ivRule === 'zero' ? new Uint8Array(size) : !h.ivRule && h.iv && literal(h.iv) ? h.iv.bytes : null;
   return iv && iv.length === size ? { ...base, iv: hexOf(iv) } : null;

@@ -12,6 +12,7 @@
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
+import { isSbox } from './algo-kit.js';
 import { traverseLight, traverseWhere } from './quick-walk.js';
 
 // ── 常量表（按定义算） ──
@@ -435,6 +436,25 @@ function outOfOrder(std: number[], list: Lit[]): number[] | null {
   const want = std.map((v) => v >>> 0), seen: number[] = [];
   for (const l of [...list].sort((a, b) => a.start - b.start)) if (!l.wide && want.includes(l.value) && !seen.includes(l.value)) seen.push(l.value);
   return seen.every((v, i) => v === want[i]) ? null : seen;
+}
+
+/**
+ * 2026-12-25：脚本里可以当 AES 的 S 盒用、又不是标准的表（十六进制，最多 4 个）：256 个数的数组，或 512 个字符的十六进制串，0～255 各出现一次。
+ * 标准的 S 盒、逆 S 盒，和从 0 排到 255 的不要。是不是真的 S 盒由解密说了算（cipher-search.ts）
+ */
+export function aesBoxes(ast: File): string[] {
+  const out: string[] = [];
+  const known = [AES_SBOX, AES_INV_SBOX, Array.from({ length: 256 }, (_, i) => i)].map((b) => b.join());
+  const add = (v: number[]): void => {
+    if (out.length >= 4 || !isSbox(v) || known.includes(v.join())) return;
+    const h = v.map((x) => x.toString(16).padStart(2, '0')).join('');
+    if (!out.includes(h)) out.push(h);
+  };
+  traverseLight(ast, {
+    ArrayExpression(p: NodePath<t.ArrayExpression>) { const e = p.node.elements; if (e.length === 256 && e.every((x) => t.isNumericLiteral(x))) add(e.map((x) => (x as t.NumericLiteral).value)); },
+    StringLiteral(p: NodePath<t.StringLiteral>) { const v = p.node.value; if (v.length === 512 && /^[0-9a-f]+$/i.test(v)) add((v.match(/../g) ?? []).map((x) => parseInt(x, 16))); },
+  });
+  return out;
 }
 
 /** 写在右栏行末的说明 */

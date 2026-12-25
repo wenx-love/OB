@@ -18,7 +18,8 @@ import { hashCallSites } from './hash-place.js';
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
 import { digestRecipe, type DigestRecipe } from './sign-export.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
-import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
+import { hexBytes } from './algo-kit.js';
+import { aesBoxes, detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, formulaInput, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type ExportValues, type PageFunctionRef } from './function-export.js';
@@ -69,7 +70,7 @@ export type LocalJob =
   /** 这些位置各自在哪个打包模块里 */
   | { job: 'module-at'; code: string; offsets: number[] }
   /** 用这些来源当密钥在本地解 value */
-  | { job: 'cipher'; value: string; sources: SecretSource[]; maxMs: number }
+  | { job: 'cipher'; value: string; sources: SecretSource[]; maxMs: number; /** 标准的解不开时再按这些改过的 S 盒试 AES */ sboxes?: string[] }
   /** 脚本里摘要算法的常量（标准的、改过的），和名字像标准摘要的函数 */
   | { job: 'crypto'; code: string }
   /** 这些位置和名字像摘要、签名的调用所在的模块里的字面量（可能是盐、密钥） */
@@ -175,7 +176,8 @@ export interface VmReturnChainSpot { steps: VmChainStep[]; spot: VmInterpreterSp
 
 /** record-scan 的结果。inner：entries 里 kind 是 named 的，依次各自调用的函数；没要的、脚本解析不了的是空的 */
 export interface RecordScan { entries: CryptoEntry[]; inner: (TraceFn | null)[]; shapes: ShapeCandidate[] }
-export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
+/** sboxes：找加密调用时，脚本里可能是改过的 AES S 盒的表（crypto-detect.ts 的 aesBoxes） */
+export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[]; sboxes?: string[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
 export interface CryptoResult {
   findings: CryptoFinding[];
@@ -354,7 +356,8 @@ function runJob(j: LocalJob): LocalResult {
       }
       // 调用里写明的 iv（带着 mode、padding）：cipher-search 先用它解 CBC 的第一个分组
       literals.push(...declaredSources(sites));
-      return { sites, literals };
+      const sboxes = j.kind === 'encrypt' ? aesBoxes(ast as any) : [];
+      return { sites, literals, ...(sboxes.length ? { sboxes } : {}) };
     }
     case 'rsa-match':
       return matchModPow(j.value, j.calls, j.maxMs, j.texts);
@@ -374,8 +377,19 @@ function runJob(j: LocalJob): LocalResult {
       const ast = astOf(j.code);
       return j.ranges.map((r) => fnRangeAt(ast as any, r.start, r.end));
     }
-    case 'cipher':
-      return searchCipher(j.value, j.sources, { maxMs: j.maxMs });
+    case 'cipher': {
+      const std = searchCipher(j.value, j.sources, { maxMs: j.maxMs });
+      if (std.hit) return std;
+      // 几张表合起来最多多用一秒：解不开时不让人多等
+      const boxes = j.sboxes ?? [], until = Date.now() + Math.min(j.maxMs, 1000);
+      for (const [i, h] of boxes.entries()) {
+        const r = searchCipher(j.value, j.sources, { maxMs: Math.max(50, (until - Date.now()) / (boxes.length - i)), sbox: hexBytes(h)! });
+        std.stats.tried += r.stats.tried;
+        std.stats.timedOut ||= r.stats.timedOut;
+        if (r.hit) return { hit: r.hit, stats: { ...r.stats, tried: std.stats.tried } };
+      }
+      return std;
+    }
     case 'crypto': {
       const ast = astOf(j.code);
       const cands: CryptoResult['cands'] = [];

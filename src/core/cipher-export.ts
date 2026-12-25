@@ -171,6 +171,7 @@ function finishLines(h: CipherHit, bytesExpr: string | null, textExpr: string | 
 
 /** AES、DES、3DES、RC4：crypto-js */
 function cryptoJsParts(h: CipherHit, raw: Bytes, urlSafe: boolean, o: PartOptions = {}): Parts {
+  if (h.sbox) return { unsupported: 'AES 的 S 盒改过，crypto-js 解不开，没有导出' };
   const bs = h.algo === 'AES' ? 16 : 8;
   const words = bs / 4;
   const bin = h.input === '二进制';

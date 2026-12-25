@@ -307,6 +307,50 @@ const PIECES: Record<string, Piece> = {
     }
   };
 }` },
+  // S 盒改过的 AES：S 由外面给
+  obAesBox: { code: String.raw`function obAesBox(key, S) {
+  function mul(a, b) { var r = 0; for (; b; b >>= 1) { if (b & 1) r ^= a; a = (a << 1) ^ (a & 0x80 ? 0x11b : 0); } return r; }
+  var I = [], M = {}, i, j;
+  for (i = 0; i < 256; i++) I[S[i]] = i;
+  [2, 3, 9, 11, 13, 14].forEach(function (k) { M[k] = []; for (var n = 0; n < 256; n++) M[k].push(mul(n, k)); });
+  var nk = key.length / 4, nr = nk + 6, w = key.slice(), rcon = 1;
+  for (i = nk; i < 4 * (nr + 1); i++) {
+    var t = w.slice(4 * i - 4, 4 * i);
+    if (i % nk === 0) { t = [S[t[1]] ^ rcon, S[t[2]], S[t[3]], S[t[0]]]; rcon = M[2][rcon]; }
+    else if (nk > 6 && i % nk === 4) t = [S[t[0]], S[t[1]], S[t[2]], S[t[3]]];
+    for (j = 0; j < 4; j++) w.push(w[4 * (i - nk) + j] ^ t[j]);
+  }
+  function add(s, r) { for (var n = 0; n < 16; n++) s[n] ^= w[16 * r + n]; }
+  function mix(s, a, b, c, d) {
+    var o = [];
+    for (var n = 0; n < 16; n += 4) for (var r = 0; r < 4; r++) o.push(a[s[n + r]] ^ b[s[n + (r + 1) % 4]] ^ c[s[n + (r + 2) % 4]] ^ d[s[n + (r + 3) % 4]]);
+    return o;
+  }
+  var one = []; for (i = 0; i < 256; i++) one.push(i);
+  return {
+    size: 16,
+    enc: function (b) {
+      var s = b.slice(); add(s, 0);
+      for (var r = 1; r <= nr; r++) {
+        var o = [];
+        for (var n = 0; n < 16; n++) o.push(S[s[(n + 4 * (n % 4)) % 16]]);
+        s = r < nr ? mix(o, M[2], M[3], one, one) : o;
+        add(s, r);
+      }
+      return s;
+    },
+    dec: function (b) {
+      var s = b.slice(); add(s, nr);
+      for (var r = nr - 1; r >= 0; r--) {
+        var o = [];
+        for (var n = 0; n < 16; n++) o.push(I[s[(n + 16 - 4 * (n % 4)) % 16]]);
+        s = o; add(s, r);
+        if (r) s = mix(s, M[14], M[11], M[13], M[9]);
+      }
+      return s;
+    }
+  };
+}` },
   obDes: { code: String.raw`function obDes(key) {
   var IP = [${DES_TABLES.ip}], FP = [${DES_TABLES.fp}], P = [${DES_TABLES.p}];
   var C1 = [${DES_TABLES.pc1}];

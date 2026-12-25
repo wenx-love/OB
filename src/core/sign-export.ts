@@ -323,9 +323,9 @@ class Writer {
         }
         const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap, n.shifts) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
       case 'cipher': {
-        const fn = CIPHER_FN[n.alg], key = (h: string): string => "obUnhex('" + h + "')";
+        const fn = n.sbox ? 'obAesBox' : CIPHER_FN[n.alg], key = (h: string): string => "obUnhex('" + h + "')";
         for (const x of [fn, 'obSeal', 'obFill', 'obUnhex'] as const) this.runtime.add(x);
-        return { c: 'obSeal(' + fn + '(' + key(n.key) + '), ' + lit(n.mode) + ', obFill(' + bytes(text(n.of), true) + ', ' + (n.alg === 'AES' || n.alg === 'SM4' ? 16 : 8) + ', ' + lit(n.padding) + '), ' + (n.iv !== undefined ? key(n.iv) : 'null') + ')' };
+        return { c: 'obSeal(' + fn + '(' + key(n.key) + (n.sbox ? ', ' + key(n.sbox) : '') + '), ' + lit(n.mode) + ', obFill(' + bytes(text(n.of), true) + ', ' + (n.alg === 'AES' || n.alg === 'SM4' ? 16 : 8) + ', ' + lit(n.padding) + '), ' + (n.iv !== undefined ? key(n.iv) : 'null') + ')' };
       }
       case 'unknown': throw new No('有认不出的一段');
     }
@@ -751,6 +751,7 @@ export function decrypterOf(h: CipherHit, at: { endpoint: Decrypter['endpoint'];
   const value = at.value.trim();
   if (h.input === '二进制') return { no: '返回内容是二进制的' };
   if (h.compressed) return { no: '解密后还有一层压缩' };
+  if (h.sbox) return { no: 'AES 的 S 盒改过' };
   if (h.text === null) return { no: '解出来的不是文本' };
   if (h.ivUnknown || h.ivLikely) return { no: 'IV 没有确定' };
   if (value.length > DECRYPT_INPUT_MAX) return { no: '密文太长（超过 512 KB）' };

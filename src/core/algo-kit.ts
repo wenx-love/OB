@@ -379,8 +379,15 @@ const AES_TABLES = lazy(() => {
   return { sbox, inverse, m2: table(2), m3: table(3), m9: table(9), m11: table(11), m13: table(13), m14: table(14) };
 });
 
-function aes(key: Bytes): BlockCipher {
-  const { sbox, inverse, m2, m3, m9, m11, m13, m14 } = AES_TABLES();
+/** 标准的 AES S 盒 */
+export const aesSbox = (): Bytes => AES_TABLES().sbox;
+/** 能当 S 盒的：0～255 各出现一次 */
+export const isSbox = (b: ArrayLike<number>): boolean => b.length === 256 && new Set(Array.from(b)).size === 256 && Array.from(b).every((v) => Number.isInteger(v) && v >= 0 && v <= 255);
+/** box：脚本里改过的 S 盒（密钥扩展、加密都用它，解密用它反过来的） */
+function aes(key: Bytes, box?: Bytes): BlockCipher {
+  const T = AES_TABLES(), { m2, m3, m9, m11, m13, m14 } = T, sbox = box ?? T.sbox;
+  let inverse = T.inverse;
+  if (box) { inverse = new Uint8Array(256); box.forEach((v, i) => { inverse[v] = i; }); }
   const nk = key.length / 4, nr = nk + 6;
   const rk = new Uint8Array(16 * (nr + 1));
   rk.set(key);
@@ -550,10 +557,10 @@ export { SM4_SBOX, SM4_FK };
 export type CipherName = 'AES' | 'DES' | '3DES' | 'SM4';
 /** 这个算法能用的密钥长度（字节） */
 export const KEY_SIZES: Record<CipherName, number[]> = { AES: [16, 24, 32], DES: [8], '3DES': [16, 24], SM4: [16] };
-/** 密钥长度不对返回 null */
-export function blockCipher(algo: CipherName, key: Bytes): BlockCipher | null {
-  if (!KEY_SIZES[algo].includes(key.length)) return null;
-  return algo === 'AES' ? aes(key) : algo === 'DES' ? des(key) : algo === '3DES' ? tripleDes(key) : sm4(key);
+/** 密钥长度不对返回 null；box：改过的 S 盒（只有 AES 有） */
+export function blockCipher(algo: CipherName, key: Bytes, box?: Bytes): BlockCipher | null {
+  if (!KEY_SIZES[algo].includes(key.length) || (box && (algo !== 'AES' || !isSbox(box)))) return null;
+  return algo === 'AES' ? aes(key, box) : algo === 'DES' ? des(key) : algo === '3DES' ? tripleDes(key) : sm4(key);
 }
 
 export type CipherMode = 'ECB' | 'CBC' | 'CFB' | 'OFB' | 'CTR';
