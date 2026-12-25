@@ -105,9 +105,9 @@ python -m collector_data --check-config "项目目录/运行代码/config.json"
 
 ## Windows 可执行版
 
-[`生成采集器-windows-x64.zip`](./生成采集器-windows-x64.zip)（约 250 MB）解压后得到 `生成采集器.exe` 整个目录，**不用装 Python**，64 位 Windows 直接双击运行（里面已带 Python 3.13、tkinter、iv8、requests、ddddocr/onnxruntime、RapidOCR）。
+[`collector-generator-windows-x64.zip`](https://github.com/wenx-love/js-reverse-devtools/releases/download/generator-v2.1/collector-generator-windows-x64.zip)（约 250 MB）解压后得到 `生成采集器.exe` 整个目录，**不用装 Python**，64 位 Windows 直接双击运行（里面已带 Python 3.13、tkinter、iv8、requests、ddddocr/onnxruntime、RapidOCR）。
 
-> 仓库里的 zip 用 Git LFS 存储；直接点进文件页后下载（或 `git lfs pull`）。
+> 可执行版作为附件发布在 [Releases](https://github.com/wenx-love/js-reverse-devtools/releases)，仓库里不放 zip。
 
 ## 源码运行
 
@@ -199,7 +199,6 @@ tests/                   回归测试（真实导出样本快照 + 各功能测�
 collector_ui/            界面包（theme.py 浅色/深色主题、图标、任务子进程管理）
 main.py                  读导出件用（round_file / load_round，兼容新旧文件名）
 启动生成器.cmd            双击启动
-生成采集器-windows-x64.zip  Windows 可执行版（Git LFS）
 screenshot.png           README 配图
 ```
 
