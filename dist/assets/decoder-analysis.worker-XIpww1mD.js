@@ -54671,6 +54671,20 @@ const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) =
 const RIPEMD160_K = [1352829926, 1548603684, 1836072691, 2053994217, 2400959708, 2840853838];
 const MURMUR3 = [3432918353, 461845907, 3864292196, 2246822507, 3266489909];
 const CHACHA = [1634760805, 857760878, 2036477234, 1797285236];
+const SHA512_INIT_64 = PRIMES.slice(0, 8).map((p) => fracRoot(p, 2n, 64)), SHA384_INIT_64 = PRIMES.slice(8, 16).map((p) => fracRoot(p, 2n, 64)), SHA512_K_64 = PRIMES.slice(0, 80).map((p) => fracRoot(p, 3n, 64));
+const KECCAK_RC = (() => {
+  let r = 1;
+  return Array.from({ length: 24 }, () => {
+    let c = 0n;
+    for (let j = 0; j < 7; j++) {
+      r = (r << 1 ^ (r >> 7) * 113) & 255;
+      if (r & 2) c |= 1n << BigInt((1 << j) - 1);
+    }
+    return c;
+  });
+})();
+const KECCAK_LO = [...new Set(KECCAK_RC.map((v) => Number(v & M32)))].filter((v) => v >= 32768);
+const XXH32 = [2654435761, 2246822519, 3266489917, 668265263, 374761393];
 const CRC32_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? (3988292384 ^ c >>> 1) >>> 0 : c >>> 1;
@@ -54717,6 +54731,9 @@ const GROUPS = [
   { algo: "SHA-224", part: "初始值", values: SHA224_INIT, min: 5 },
   { algo: "SHA-512", part: "初始值（低 32 位）", values: SHA512_INIT_LO, min: 5 },
   { algo: "SHA-512", part: "80 个轮常量（低 32 位）", values: SHA512_K_LO, min: 8 },
+  { algo: "SHA-384", part: "初始值（高 32 位）", values: SHA384_INIT_64.map((v) => Number(v >> 32n)), min: 5 },
+  // 至少 12 个：不到 0x10000 的有 9 个，字符编码表里会碰巧全有
+  { algo: "Keccak / SHA-3", part: "轮常量（低 32 位）", values: KECCAK_LO, min: 12 },
   { algo: "SM3", part: "初始值", values: SM3_IV, min: 5 },
   { algo: "SM3", part: "常量 T", values: SM3_T, min: 2 },
   { algo: "SM4", part: "系统参数 FK", values: SM4_FK, min: 3 },
@@ -54726,6 +54743,8 @@ const GROUPS = [
   { algo: "ChaCha20 / Salsa20", part: '常量 "expand 32-byte k"', values: CHACHA, min: 3 },
   { algo: "HMAC", part: "内外填充 0x36 / 0x5c", values: [909522486, 1549556828], min: 2 },
   { algo: "CRC32", part: "多项式", values: [3988292384], min: 1 },
+  { algo: "CRC32", part: "多项式（没有反转的写法）", values: [79764919], min: 1 },
+  { algo: "xxHash32", part: "素数", values: XXH32, min: 3 },
   { algo: "FNV-1 / FNV-1a（32 位）", part: "初始值与素数", values: [2166136261, 16777619], min: 1 },
   { algo: "TEA / XTEA（也可能是黄金分割散列）", part: "常量 delta", values: [2654435769], min: 1 }
 ];
@@ -54736,6 +54755,40 @@ const TABLES = [
   { algo: "AES", part: "逆 S 盒", values: AES_INV_SBOX },
   { algo: "CRC32", part: "查表", values: CRC32_TABLE }
 ];
+const WORD_TABLES = [
+  { algo: "MD5", part: "64 个轮常量", values: MD5_T },
+  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K },
+  { algo: "SHA-512", part: "80 个轮常量（高低 32 位交替）", values: SHA512_K_64.flatMap((v) => [Number(v >> 32n), Number(v & M32)]) }
+];
+const BIG_GROUPS = [
+  { algo: "SHA-512", part: "初始值（64 位）", values: SHA512_INIT_64, min: 5 },
+  { algo: "SHA-384", part: "初始值（64 位）", values: SHA384_INIT_64, min: 5 },
+  { algo: "SHA-512", part: "80 个轮常量（64 位）", values: SHA512_K_64, min: 8 },
+  { algo: "Keccak / SHA-3", part: "轮常量（64 位）", values: [...new Set(KECCAK_RC)], min: 8 },
+  { algo: "xxHash64", part: "素数", values: [0x9e3779b185ebca87n, 0xc2b2ae3d27d4eb4fn, 0x165667b19e3779f9n, 0x85ebca77c2b2ae63n, 0x27d4eb2f165667c5n], min: 3 },
+  { algo: "FNV-1 / FNV-1a（64 位）", part: "初始值与素数", values: [0xcbf29ce484222325n, 0x100000001b3n], min: 1 }
+];
+let aesT = null;
+function aesTTable(vals) {
+  if (vals.length < 256 || vals[0] === null || vals[1] === null || vals[0] >>> 0 < 65536) return null;
+  if (!aesT) {
+    aesT = /* @__PURE__ */ new Map();
+    const mul = (a, b) => {
+      let r = 0;
+      for (; b; b >>= 1) {
+        if (b & 1) r ^= a;
+        a = a << 1 ^ (a & 128 ? 283 : 0);
+      }
+      return r;
+    };
+    for (const dec of [false, true]) for (const one of [dec ? [14, 9, 13, 11] : [2, 1, 1, 3], [1, 1, 1, 1]]) for (const c of [one, [...one].reverse()]) for (let k = 0; k < 4; k++) {
+      const values = (dec ? AES_INV_SBOX : AES_SBOX).map((s) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | mul(s, c[j + k & 3])) >>> 0, 0));
+      aesT.set(values[0] + "," + values[1], { dec, values });
+    }
+  }
+  const got = aesT.get((vals[0] >>> 0) + "," + (vals[1] >>> 0));
+  return got && got.values.every((v, i) => vals[i] !== null && vals[i] >>> 0 === v) ? got.dec : null;
+}
 const hex = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
 const bits = (x) => {
   let c = 0;
@@ -54845,9 +54898,74 @@ function byPosition(g, hits2, spare, missing, taken) {
   }
   return out;
 }
+function numOf(n, names2, depth = 0) {
+  if (!n || depth > 40) return null;
+  if (n.type === "NumericLiteral") return n.value;
+  if (n.type === "ParenthesizedExpression") return numOf(n.expression, names2, depth + 1);
+  if (n.type === "Identifier") {
+    const v = names2?.at.get(n.name);
+    if (typeof v !== "number") return null;
+    names2.used = true;
+    return v;
+  }
+  if (n.type === "UnaryExpression") {
+    if (n.operator !== "-" && n.operator !== "~" && n.operator !== "+") return null;
+    const v = numOf(n.argument, names2, depth + 1);
+    return v === null ? null : n.operator === "-" ? -v : n.operator === "~" ? ~v : v;
+  }
+  if (n.type !== "BinaryExpression") return null;
+  const b = numOf(n.right, names2, depth + 1);
+  if (b === null) return null;
+  const a = numOf(n.left, names2, depth + 1);
+  if (a === null) return null;
+  switch (n.operator) {
+    case "+":
+      return a + b;
+    case "-":
+      return a - b;
+    case "*":
+      return a * b;
+    case "/":
+      return a / b;
+    case "%":
+      return a % b;
+    case "**":
+      return a ** b;
+    case "^":
+      return a ^ b;
+    case "|":
+      return a | b;
+    case "&":
+      return a & b;
+    case "<<":
+      return a << b;
+    case ">>":
+      return a >> b;
+    case ">>>":
+      return a >>> b;
+    default:
+      return null;
+  }
+}
+const isCallOf = (n, name) => libExports$2.isCallExpression(n) && (libExports$2.isIdentifier(n.callee, { name }) || libExports$2.isMemberExpression(n.callee) && (n.callee.computed ? libExports$2.isStringLiteral(n.callee.property, { value: name }) : libExports$2.isIdentifier(n.callee.property, { name })));
+const isSin = (n) => isCallOf(n, "sin") || isCallOf(n, "abs") && isSin(n.arguments[0]);
+const is2to32 = (n) => numOf(n) === 4294967296 || isCallOf(n, "pow") && numOf(n.arguments[0]) === 2 && numOf(n.arguments[1]) === 32;
+function textTables(s) {
+  if (s.length < 128) return [];
+  if (/^[0-9a-f]+$/i.test(s)) return [...s.length >= 512 ? [(s.slice(0, 512).match(/../g) ?? []).map((x) => parseInt(x, 16))] : [], ...s.length % 8 === 0 && s.length >= 512 ? [(s.match(/.{8}/g) ?? []).map((x) => parseInt(x, 16))] : []];
+  if (!/^[\s0-9a-fx,;|[\]-]+$/i.test(s)) return [];
+  const parts = s.split(/[\s,;|[\]]+/).filter(Boolean);
+  if (parts.length < 64) return [];
+  return [...parts.every((x) => /^-?\d+$/.test(x)) ? [parts.map(Number)] : [], ...parts.every((x) => /^(?:0x)?[0-9a-f]{1,8}$/i.test(x)) ? [parts.map((x) => parseInt(x, 16))] : []];
+}
 function detectCryptoConstants(ast) {
   const lits = [];
   const arrays = [];
+  const bigs = [];
+  const sines = [];
+  const folded = /* @__PURE__ */ new Set(), joinedAt = /* @__PURE__ */ new Set();
+  const names2 = { at: /* @__PURE__ */ new Map(), used: false };
+  const known = KNOWN();
   const strings = [];
   const homes = /* @__PURE__ */ new Map();
   const fnOf = (p) => {
@@ -54859,46 +54977,110 @@ function detectCryptoConstants(ast) {
   };
   const numbers = (n) => {
     if (n.type !== "ArrayExpression" || n.elements.length < 64 || n.start == null) return null;
-    const vals = n.elements.map((e) => libExports$2.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null);
+    const vals = n.elements.map((e) => {
+      const v = numOf(e);
+      return v !== null && Number.isInteger(v) ? v : null;
+    });
     return vals.filter((v) => v !== null).length < 64 ? null : vals;
   };
   const beside = [];
   const smallVars = /* @__PURE__ */ new Map();
   const shiftTables = [];
+  const addLit = (value, node2, p) => {
+    if (node2.start == null) return;
+    const { key: key2, fn } = fnOf(p);
+    lits.push({ value: value >>> 0, start: node2.start, node: node2, fnKey: key2, fn });
+    const i = MD5_T.indexOf(value >>> 0), up = p.parentPath;
+    if (i >= 0 && up?.isCallExpression() && up.node.arguments.includes(node2)) beside.push({ i, args: up.node.arguments.filter((a) => a !== node2) });
+  };
+  const addText = (s, start, p) => {
+    if (start != null) for (const values of textTables(s)) arrays.push({ values, start, fn: fnOf(p).fn, usedIn: [], text: true });
+  };
+  const addBig = (s, p) => {
+    let value;
+    try {
+      value = BigInt(s);
+    } catch {
+      return;
+    }
+    if (value >= 0x100000000n || KECCAK_RC.includes(value)) {
+      const { key: key2, fn } = fnOf(p);
+      if (p.node.start != null) bigs.push({ value, start: p.node.start, fnKey: key2, fn });
+    }
+  };
   traverseLight(ast, {
     VariableDeclarator(p) {
       const { id: id2, init } = p.node;
-      if (!libExports$2.isIdentifier(id2) || !libExports$2.isNumericLiteral(init) || !isShift(init.value)) return;
-      smallVars.set(id2.name, (smallVars.get(id2.name) ?? init.value) === init.value ? init.value : null);
+      if (!init || !libExports$2.isIdentifier(id2)) return;
+      const v = numOf(init);
+      if (v === null || !Number.isInteger(v)) return;
+      if (Math.abs(v) >= 65536) names2.at.set(id2.name, (names2.at.get(id2.name) ?? v) === v ? v : null);
+      if (isShift(v)) smallVars.set(id2.name, (smallVars.get(id2.name) ?? v) === v ? v : null);
+    },
+    BinaryExpression(p) {
+      const n = p.node;
+      if (folded.has(n)) return;
+      if (n.operator === "+" && !joinedAt.has(n)) {
+        const parts2 = [];
+        let x = n;
+        while (libExports$2.isBinaryExpression(x, { operator: "+" }) && libExports$2.isStringLiteral(x.right)) {
+          joinedAt.add(x);
+          parts2.push(x.right.value);
+          x = x.left;
+        }
+        if (parts2.length && libExports$2.isStringLiteral(x)) {
+          parts2.push(x.value);
+          addText(parts2.reverse().join(""), n.start, p);
+        }
+      }
+      if (n.operator === "*" && n.start != null && (isSin(n.left) && is2to32(n.right) || isSin(n.right) && is2to32(n.left))) sines.push(n.start);
+      let top = p;
+      while (top.parentPath && (top.parentPath.isParenthesizedExpression() || top.parentPath.isUnaryExpression({ operator: "-" }) || top.parentPath.isUnaryExpression({ operator: "~" }))) top = top.parentPath;
+      names2.used = false;
+      const v = numOf(top.node, names2);
+      if (v === null) return;
+      const inside2 = [];
+      const collect = (x) => {
+        inside2.push(x);
+        for (const c of [x.left, x.right, x.argument, x.expression]) if (c) collect(c);
+      };
+      collect(top.node);
+      const std = known.has(v >>> 0), whole = Number.isInteger(v) && v >= -2147483648 && v <= 4294967295, parts = inside2.some((x) => libExports$2.isNumericLiteral(x) && known.has(x.value >>> 0));
+      if (!whole || Math.abs(v) < 65536 && !std) {
+        if (!names2.used && !parts) for (const x of inside2) folded.add(x);
+        return;
+      }
+      if (!std && (names2.used || parts)) return;
+      for (const x of inside2) folded.add(x);
+      addLit(v, top.node, top);
+    },
+    BigIntLiteral(p) {
+      addBig(p.node.value, p);
     },
     ArrayExpression(p) {
       const s = shiftTable(p.node);
       if (s) shiftTables.push(s);
     },
     NumericLiteral(p) {
+      if (folded.has(p.node)) return;
       const v = p.node.value;
       if (v < 65536 && !SMALL.has(v) && !p.parentPath.isUnaryExpression({ operator: "-" })) return;
       const iv = intValue(p);
       if (!iv) {
         const w = wideValue(p);
         if (w && w.node.start != null) {
-          const { key: key22, fn: fn2 } = fnOf(p);
-          lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key22, fn: fn2, wide: true, text: w.text });
+          const { key: key2, fn } = fnOf(p);
+          lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key2, fn, wide: true, text: w.text });
         }
         return;
       }
-      if (iv.node.start == null) return;
-      const { key: key2, fn } = fnOf(p);
-      lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key2, fn });
-      const i = MD5_T.indexOf(iv.value >>> 0);
-      if (i >= 0) {
-        const up = p.parentPath.isUnaryExpression() ? p.parentPath.parentPath : p.parentPath;
-        if (up?.isCallExpression() && up.node.arguments.includes(iv.node)) beside.push({ i, args: up.node.arguments.filter((a) => a !== iv.node) });
-      }
+      addLit(iv.value, iv.node, iv.node === p.node ? p : p.parentPath);
     },
     StringLiteral(p) {
       const v = p.node.value;
       if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+      if (v.length >= 128) addText(v, p.node.start, p);
+      else if (v.length >= 3 && v.length <= 20 && p.parentPath.isCallExpression() && libExports$2.isIdentifier(p.parentPath.node.callee, { name: "BigInt" })) addBig(v, p);
     }
   });
   traverseWhere(ast, (n) => numbers(n) !== null, {
@@ -54964,6 +55146,9 @@ function detectCryptoConstants(ast) {
       }
       out.push(f);
     }
+    if (out.slice(before).some((f) => f.algo === "SHA-384")) {
+      for (let i = out.length - 1; i >= before; i--) if (out[i].algo === "SHA-224") out.splice(i, 1);
+    }
     const sha1Here = list.some((l) => l.value === 3285377520) || out.slice(before).some((f) => f.algo === "SHA-1");
     const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
     if (init) {
@@ -54977,12 +55162,69 @@ function detectCryptoConstants(ast) {
       out.push(init);
     }
   }
-  const md5s = out.filter((f) => f.algo === "MD5");
+  const rest = lits.filter((l) => !l.wide && !used.has(l)), loose = new Set(rest.map((l) => l.value));
+  for (const g of [...GROUPS, SHA1_INIT_GROUP, MD5_INIT_GROUP]) {
+    if (g.values.length < 4 || out.some((f2) => f2.algo === g.algo && f2.part === g.part) || !g.values.every((v) => loose.has(v >>> 0))) continue;
+    if (g === MD5_INIT_GROUP && out.some((f2) => f2.algo === "SHA-1")) continue;
+    const f = groupIn(g, rest);
+    if (f) out.push({ ...f, status: "standard", modified: [], fn: null, note: "识别：" + g.algo + " 的" + g.part + "（" + f.matched + "/" + f.total + " 与标准相同，分散在几个函数里）" });
+  }
+  const bigBy = /* @__PURE__ */ new Map();
+  for (const b of bigs) {
+    const a = bigBy.get(b.fnKey) ?? [];
+    a.push(b);
+    bigBy.set(b.fnKey, a);
+  }
+  for (const list of bigBy.values()) for (const g of BIG_GROUPS) {
+    const hits2 = list.filter((b) => g.values.includes(b.value)), matched = new Set(hits2.map((b) => b.value)).size;
+    if (matched >= g.min) out.push({ algo: g.algo, part: g.part, status: matched === g.values.length ? "standard" : "partial", matched, total: g.values.length, modified: [], fn: hits2[0].fn, anchor: Math.min(...hits2.map((b) => b.start)) });
+  }
+  if (sines.length && !out.some((f) => f.algo === "MD5" && f.part === "64 个轮常量")) {
+    out.push({ algo: "MD5", part: "64 个轮常量", status: "standard", matched: 64, total: 64, modified: [], fn: null, anchor: sines[0], note: "识别：像 MD5 的轮常量，用 sin 现算（|sin(i)| × 2^32，和标准的定义是同一个式子）" });
+  }
+  const md5s = out.filter((f) => f.algo === "MD5" && !f.note);
   if (md5s.length) {
     const s = shiftsBeside(beside, smallVars) ?? shiftTables.find((x) => x.some((v, i) => v !== MD5_SHIFTS[i]));
     if (s) for (const f of md5s) f.shifts = s;
   }
+  const seenT = /* @__PURE__ */ new Map();
   for (const a of arrays) {
+    const dec = aesTTable(a.values);
+    if (dec !== null) {
+      const key2 = a.fn?.start ?? -1, had = seenT.get(key2);
+      if (had) {
+        had.dec.push(dec);
+        for (const u of a.usedIn) if (!had.f.usedIn?.includes(u)) (had.f.usedIn ??= []).push(u);
+      } else {
+        const f = { algo: "AES", part: "T 表", status: "standard", matched: 256, total: 256, modified: [], fn: a.fn, anchor: a.start, ...a.usedIn.length ? { usedIn: a.usedIn } : {} };
+        seenT.set(key2, { dec: [dec], f });
+        out.push(f);
+      }
+      continue;
+    }
+    for (const tb of a.text ? [...TABLES, ...WORD_TABLES] : [...TABLES, ...WORD_TABLES.slice(0, 2)]) {
+      if (a.values.length < tb.values.length || a.values[0] === null) continue;
+      const mask = (a.values[0] ^ tb.values[0]) >>> 0;
+      if (mask && tb.values.every((v, i) => a.values[i] !== null && (a.values[i] ^ v) >>> 0 === mask)) {
+        out.push({
+          algo: tb.algo,
+          part: tb.part,
+          status: "standard",
+          matched: tb.values.length,
+          total: tb.values.length,
+          modified: [],
+          fn: a.fn,
+          anchor: a.start,
+          ...a.usedIn.length ? { usedIn: a.usedIn } : {},
+          note: "识别：" + tb.algo + " 的" + tb.part + "，每一项都先异或了 " + hex(mask) + "（去掉以后 " + tb.values.length + "/" + tb.values.length + " 与标准相同）"
+        });
+      }
+    }
+    if (a.text) for (const tb of WORD_TABLES) {
+      if (a.values.length < tb.values.length) continue;
+      const modified = tb.values.flatMap((v, i) => a.values[i] >>> 0 === v ? [] : [{ expected: v, found: a.values[i] >>> 0, start: a.start }]);
+      if (modified.length <= tb.values.length / 2) out.push({ algo: tb.algo, part: tb.part, status: modified.length ? "modified" : "standard", matched: tb.values.length - modified.length, total: tb.values.length, modified, fn: a.fn, anchor: a.start });
+    }
     for (const tb of TABLES) {
       if (a.values.length < tb.values.length) continue;
       let same2 = 0;
@@ -54996,6 +55238,11 @@ function detectCryptoConstants(ast) {
       if (same2 < tb.values.length / 2) continue;
       out.push({ algo: tb.algo, part: tb.part + "（" + tb.values.length + " 项）", status: modified.length ? "modified" : "standard", matched: same2, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start, ...a.usedIn.length ? { usedIn: a.usedIn } : {} });
     }
+  }
+  for (const { dec, f } of seenT.values()) {
+    const d = dec.filter(Boolean).length, e = dec.length - d;
+    f.part = "T 表（" + [e ? "加密 " + e + " 张" : "", d ? "解密 " + d + " 张" : ""].filter(Boolean).join("、") + "）";
+    f.matched = f.total = dec.length * 256;
   }
   for (const s of strings) {
     const alpha = s.value.length === 65 ? s.value.slice(0, 64) : s.value;
@@ -55035,7 +55282,7 @@ const MD5_SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
 const isShift = (v) => Number.isInteger(v) && v >= 1 && v <= 31;
 function shiftTable(n) {
   const nums = (a) => {
-    const v2 = a.elements.map((e) => libExports$2.isNumericLiteral(e) ? e.value : 0);
+    const v2 = a.elements.map((e) => numOf(e) ?? 0);
     return v2.every(isShift) ? v2 : null;
   };
   const len = n.elements.length;
@@ -55056,7 +55303,7 @@ function shiftsBeside(at2, vars) {
   const out = [];
   for (const { i, args } of at2) {
     const v = args.flatMap((a) => {
-      const x = libExports$2.isNumericLiteral(a) ? a.value : libExports$2.isIdentifier(a) ? vars.get(a.name) : null;
+      const x = libExports$2.isIdentifier(a) ? vars.get(a.name) : numOf(a);
       return typeof x === "number" && isShift(x) ? [x] : [];
     });
     const k = (i >> 4) * 4 + (i & 3);
@@ -55081,7 +55328,7 @@ function aesBoxes(ast) {
   traverseLight(ast, {
     ArrayExpression(p) {
       const e = p.node.elements;
-      if (e.length === 256 && e.every((x) => libExports$2.isNumericLiteral(x))) add(e.map((x) => x.value));
+      if (e.length === 256) add(e.map((x) => numOf(x) ?? -1));
     },
     StringLiteral(p) {
       const v = p.node.value;
@@ -63579,7 +63826,7 @@ const HMAC_NAME = new RegExp("^(?:" + PRE + "_?)?hmac(?:_?" + DIGEST + ")?$|^(?:
 const CIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?en(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const DECIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?de(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const SIGN_NAME = /^(?:(?:get|gen|make|create|calc|build|compute|do|add|set|to)_?)?sign(?:ature)?(?:_?(?:str|string|data|param|params|request|req|url|query|header|headers|v\d|md5|sha\d*|hmac))?$/i;
-const CORE_ALGOS = /* @__PURE__ */ new Set(["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-512", "SM3", "RIPEMD-160", "HMAC"]);
+const CORE_ALGOS = /* @__PURE__ */ new Set(["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "SM3", "RIPEMD-160", "Keccak / SHA-3", "HMAC"]);
 const PER_SCRIPT = 60;
 const keyName$2 = (k) => libExports$2.isIdentifier(k) ? k.name : libExports$2.isStringLiteral(k) ? k.value : "";
 function bodyStartOf(f) {

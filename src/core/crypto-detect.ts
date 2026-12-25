@@ -55,6 +55,12 @@ const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) =
 const RIPEMD160_K = [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0x8f1bbcdc, 0xa953fd4e];
 const MURMUR3 = [0xcc9e2d51, 0x1b873593, 0xe6546b64, 0x85ebca6b, 0xc2b2ae35];
 const CHACHA = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+const SHA512_INIT_64 = PRIMES.slice(0, 8).map((p) => fracRoot(p, 2n, 64)), SHA384_INIT_64 = PRIMES.slice(8, 16).map((p) => fracRoot(p, 2n, 64)), SHA512_K_64 = PRIMES.slice(0, 80).map((p) => fracRoot(p, 3n, 64));
+/** Keccak 的 24 个轮常量（64 位）：线性反馈移位寄存器一位一位生成 */
+const KECCAK_RC = (() => { let r = 1; return Array.from({ length: 24 }, () => { let c = 0n; for (let j = 0; j < 7; j++) { r = ((r << 1) ^ ((r >> 7) * 0x71)) & 0xff; if (r & 2) c |= 1n << BigInt((1 << j) - 1); } return c; }); })();
+/** 低 32 位里认得出来的（1、0x80 这些太常见，不算） */
+const KECCAK_LO = [...new Set(KECCAK_RC.map((v) => Number(v & M32)))].filter((v) => v >= 0x8000);
+const XXH32 = [0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f, 0x165667b1];
 const CRC32_TABLE = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1; return c >>> 0; });
 const AES_SBOX = (() => {
   // GF(2^8) 乘法逆元 + 仿射变换
@@ -79,6 +85,9 @@ const GROUPS: Group[] = [
   { algo: 'SHA-224', part: '初始值', values: SHA224_INIT, min: 5 },
   { algo: 'SHA-512', part: '初始值（低 32 位）', values: SHA512_INIT_LO, min: 5 },
   { algo: 'SHA-512', part: '80 个轮常量（低 32 位）', values: SHA512_K_LO, min: 8 },
+  { algo: 'SHA-384', part: '初始值（高 32 位）', values: SHA384_INIT_64.map((v) => Number(v >> 32n)), min: 5 },
+  // 至少 12 个：不到 0x10000 的有 9 个，字符编码表里会碰巧全有
+  { algo: 'Keccak / SHA-3', part: '轮常量（低 32 位）', values: KECCAK_LO, min: 12 },
   { algo: 'SM3', part: '初始值', values: SM3_IV, min: 5 },
   { algo: 'SM3', part: '常量 T', values: SM3_T, min: 2 },
   { algo: 'SM4', part: '系统参数 FK', values: SM4_FK, min: 3 },
@@ -88,6 +97,8 @@ const GROUPS: Group[] = [
   { algo: 'ChaCha20 / Salsa20', part: '常量 "expand 32-byte k"', values: CHACHA, min: 3 },
   { algo: 'HMAC', part: '内外填充 0x36 / 0x5c', values: [0x36363636, 0x5c5c5c5c], min: 2 },
   { algo: 'CRC32', part: '多项式', values: [0xedb88320], min: 1 },
+  { algo: 'CRC32', part: '多项式（没有反转的写法）', values: [0x04c11db7], min: 1 },
+  { algo: 'xxHash32', part: '素数', values: XXH32, min: 3 },
   { algo: 'FNV-1 / FNV-1a（32 位）', part: '初始值与素数', values: [0x811c9dc5, 0x01000193], min: 1 },
   { algo: 'TEA / XTEA（也可能是黄金分割散列）', part: '常量 delta', values: [0x9e3779b9], min: 1 },
 ];
@@ -100,6 +111,37 @@ const TABLES: { algo: string; part: string; values: number[] }[] = [
   { algo: 'AES', part: '逆 S 盒', values: AES_INV_SBOX },
   { algo: 'CRC32', part: '查表', values: CRC32_TABLE },
 ];
+
+/** 写成一个字符串的表（d76aa478e8c7b756…）还比这几张：32 位的数，按下标逐项比 */
+const WORD_TABLES: { algo: string; part: string; values: number[] }[] = [
+  { algo: 'MD5', part: '64 个轮常量', values: MD5_T },
+  { algo: 'SHA-256', part: '64 个轮常量', values: SHA256_K },
+  { algo: 'SHA-512', part: '80 个轮常量（高低 32 位交替）', values: SHA512_K_64.flatMap((v) => [Number(v >> 32n), Number(v & M32)]) },
+];
+/** 写成 BigInt 的（64 位） */
+const BIG_GROUPS: { algo: string; part: string; values: bigint[]; min: number }[] = [
+  { algo: 'SHA-512', part: '初始值（64 位）', values: SHA512_INIT_64, min: 5 },
+  { algo: 'SHA-384', part: '初始值（64 位）', values: SHA384_INIT_64, min: 5 },
+  { algo: 'SHA-512', part: '80 个轮常量（64 位）', values: SHA512_K_64, min: 8 },
+  { algo: 'Keccak / SHA-3', part: '轮常量（64 位）', values: [...new Set(KECCAK_RC)], min: 8 },
+  { algo: 'xxHash64', part: '素数', values: [0x9e3779b185ebca87n, 0xc2b2ae3d27d4eb4fn, 0x165667b19e3779f9n, 0x85ebca77c2b2ae63n, 0x27d4eb2f165667c5n], min: 3 },
+  { algo: 'FNV-1 / FNV-1a（64 位）', part: '初始值与素数', values: [0xcbf29ce484222325n, 0x100000001b3n], min: 1 },
+];
+/** AES 的 T 表：S 盒的值乘 2、1、1、3（解密的乘 14、9、13、11），拼成 32 位，四种转法、两种字节序。键：第 0、1 项 */
+let aesT: Map<string, { dec: boolean; values: number[] }> | null = null;
+function aesTTable(vals: (number | null)[]): boolean | null {
+  if (vals.length < 256 || vals[0] === null || vals[1] === null || vals[0] >>> 0 < 0x10000) return null;
+  if (!aesT) {
+    aesT = new Map();
+    const mul = (a: number, b: number): number => { let r = 0; for (; b; b >>= 1) { if (b & 1) r ^= a; a = (a << 1) ^ (a & 0x80 ? 0x11b : 0); } return r; };
+    for (const dec of [false, true]) for (const one of [dec ? [14, 9, 13, 11] : [2, 1, 1, 3], [1, 1, 1, 1]]) for (const c of [one, [...one].reverse()]) for (let k = 0; k < 4; k++) {
+      const values = (dec ? AES_INV_SBOX : AES_SBOX).map((s) => [0, 1, 2, 3].reduce((w, j) => ((w << 8) | mul(s, c[(j + k) & 3])) >>> 0, 0));
+      aesT.set(values[0] + ',' + values[1], { dec, values });
+    }
+  }
+  const got = aesT.get((vals[0] >>> 0) + ',' + (vals[1] >>> 0));
+  return got && got.values.every((v, i) => vals[i] !== null && vals[i]! >>> 0 === v) ? got.dec : null;
+}
 
 export interface CryptoFinding {
   algo: string;
@@ -257,10 +299,57 @@ function byPosition(g: Group, hits: Lit[], spare: Lit[], missing: number[], take
   return out;
 }
 
+/**
+ * 2026-12-25：只由数字算成的式子（0xd76aa400 + 0x78、-0x5 * 0x2 + 0x1a3、x ^ MASK）的值，按 JS 的算法算；有别的东西的 null。
+ * 先看右边：长的字符串拼接、变量相加马上就看得出不是。names：只赋过一个大数的变量（掩码），用到了就把 used 设成 true
+ */
+function numOf(n: t.Node | null | undefined, names?: { at: Map<string, number | null>; used: boolean }, depth = 0): number | null {
+  if (!n || depth > 40) return null;
+  if (n.type === 'NumericLiteral') return n.value;
+  if (n.type === 'ParenthesizedExpression') return numOf(n.expression, names, depth + 1);
+  if (n.type === 'Identifier') { const v = names?.at.get(n.name); if (typeof v !== 'number') return null; names!.used = true; return v; }
+  if (n.type === 'UnaryExpression') {
+    if (n.operator !== '-' && n.operator !== '~' && n.operator !== '+') return null;
+    const v = numOf(n.argument, names, depth + 1);
+    return v === null ? null : n.operator === '-' ? -v : n.operator === '~' ? ~v : v;
+  }
+  if (n.type !== 'BinaryExpression') return null;
+  const b = numOf(n.right, names, depth + 1);
+  if (b === null) return null;
+  const a = numOf(n.left, names, depth + 1);
+  if (a === null) return null;
+  switch (n.operator) {
+    case '+': return a + b; case '-': return a - b; case '*': return a * b; case '/': return a / b; case '%': return a % b; case '**': return a ** b;
+    case '^': return a ^ b; case '|': return a | b; case '&': return a & b; case '<<': return a << b; case '>>': return a >> b; case '>>>': return a >>> b;
+    default: return null;
+  }
+}
+const isCallOf = (n: t.Node | null | undefined, name: string): n is t.CallExpression => t.isCallExpression(n)
+  && (t.isIdentifier(n.callee, { name }) || (t.isMemberExpression(n.callee) && (n.callee.computed ? t.isStringLiteral(n.callee.property, { value: name }) : t.isIdentifier(n.callee.property, { name }))));
+const isSin = (n: t.Node | null | undefined): boolean => isCallOf(n, 'sin') || (isCallOf(n, 'abs') && isSin((n as t.CallExpression).arguments[0]));
+const is2to32 = (n: t.Node): boolean => numOf(n) === 0x100000000 || (isCallOf(n, 'pow') && numOf(n.arguments[0]) === 2 && numOf(n.arguments[1]) === 32);
+/** 一个字符串里写着的一张表：整段十六进制（每 2 个或每 8 个字符一项），或者用逗号之类分开的数 */
+function textTables(s: string): number[][] {
+  if (s.length < 128) return [];
+  if (/^[0-9a-f]+$/i.test(s)) return [...(s.length >= 512 ? [(s.slice(0, 512).match(/../g) ?? []).map((x) => parseInt(x, 16))] : []), ...(s.length % 8 === 0 && s.length >= 512 ? [(s.match(/.{8}/g) ?? []).map((x) => parseInt(x, 16))] : [])];
+  // 先看字符、再切开逐项看：一条正则写完的话，一个数有两种读法，对不上时会来回试到停不下来
+  if (!/^[\s0-9a-fx,;|[\]-]+$/i.test(s)) return [];
+  const parts = s.split(/[\s,;|[\]]+/).filter(Boolean);
+  if (parts.length < 64) return [];
+  return [...(parts.every((x) => /^-?\d+$/.test(x)) ? [parts.map(Number)] : []), ...(parts.every((x) => /^(?:0x)?[0-9a-f]{1,8}$/i.test(x)) ? [parts.map((x) => parseInt(x, 16))] : [])];
+}
+
 /** 代码里的加密算法常量（见文件开头） */
 export function detectCryptoConstants(ast: File): CryptoFinding[] {
   const lits: Lit[] = [];
-  const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn']; usedIn: number[] }[] = [];
+  const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn']; usedIn: number[]; text?: true }[] = [];
+  const bigs: { value: bigint; start: number; fnKey: number; fn: CryptoFinding['fn'] }[] = [];
+  /** Math.sin 现算 MD5 轮常量的位置 */
+  const sines: number[] = [];
+  /** 已经并进外层式子里算过的数；从外层看过一遍的字符串拼接 */
+  const folded = new Set<t.Node>(), joinedAt = new Set<t.Node>();
+  const names = { at: new Map<string, number | null>(), used: false };
+  const known = KNOWN();
   const strings: { value: string; start: number; fn: CryptoFinding['fn'] }[] = [];
   const homes = new Map<t.Node, { key: number; fn: CryptoFinding['fn'] }>();
   const fnOf = (p: NodePath): { key: number; fn: CryptoFinding['fn'] } => {
@@ -272,24 +361,70 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   };
   const numbers = (n: any): (number | null)[] | null => {
     if (n.type !== 'ArrayExpression' || n.elements.length < 64 || n.start == null) return null;
-    const vals = (n as t.ArrayExpression).elements.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
+    const vals = (n as t.ArrayExpression).elements.map((e) => { const v = numOf(e); return v !== null && Number.isInteger(v) ? v : null; });
     return vals.filter((v) => v !== null).length < 64 ? null : vals;
   };
   // MD5 的左移位数：轮常量所在的那次调用里另一个 1～31 的数（FF(a, b, c, d, x[0], 7, 0xd76aa478)），或者写成一张表
   const beside: { i: number; args: t.Node[] }[] = [];
   const smallVars = new Map<string, number | null>();
   const shiftTables: number[][] = [];
+  /** 认出来的一个数（node：它整个的写法，含负号、算式） */
+  const addLit = (value: number, node: t.Node, p: NodePath): void => {
+    if (node.start == null) return;
+    const { key, fn } = fnOf(p);
+    lits.push({ value: value >>> 0, start: node.start, node, fnKey: key, fn });
+    const i = MD5_T.indexOf(value >>> 0), up = p.parentPath;
+    if (i >= 0 && up?.isCallExpression() && (up.node.arguments as t.Node[]).includes(node)) beside.push({ i, args: (up.node.arguments as t.Node[]).filter((a) => a !== node) });
+  };
+  const addText = (s: string, start: number | null | undefined, p: NodePath): void => { if (start != null) for (const values of textTables(s)) arrays.push({ values, start, fn: fnOf(p).fn, usedIn: [], text: true }); };
+  const addBig = (s: string, p: NodePath): void => { let value: bigint; try { value = BigInt(s); } catch { return; } if (value >= 0x100000000n || KECCAK_RC.includes(value)) { const { key, fn } = fnOf(p); if (p.node.start != null) bigs.push({ value, start: p.node.start, fnKey: key, fn }); } };
   traverseLight(ast, {
     VariableDeclarator(p: NodePath<t.VariableDeclarator>) {
       const { id, init } = p.node;
-      if (!t.isIdentifier(id) || !t.isNumericLiteral(init) || !isShift(init.value)) return;
-      smallVars.set(id.name, (smallVars.get(id.name) ?? init.value) === init.value ? init.value : null);
+      if (!init || !t.isIdentifier(id)) return;
+      const v = numOf(init);
+      if (v === null || !Number.isInteger(v)) return;
+      if (Math.abs(v) >= 0x10000) names.at.set(id.name, (names.at.get(id.name) ?? v) === v ? v : null);
+      if (isShift(v)) smallVars.set(id.name, (smallVars.get(id.name) ?? v) === v ? v : null);
     },
+    BinaryExpression(p: NodePath<t.BinaryExpression>) {
+      const n = p.node;
+      if (folded.has(n)) return;
+      if (n.operator === '+' && !joinedAt.has(n)) {
+        // "d76aa478" + "e8c7b756" + …：拼起来看
+        const parts: string[] = [];
+        let x: t.Node = n;
+        while (t.isBinaryExpression(x, { operator: '+' }) && t.isStringLiteral(x.right)) { joinedAt.add(x); parts.push(x.right.value); x = x.left; }
+        if (parts.length && t.isStringLiteral(x)) { parts.push(x.value); addText(parts.reverse().join(''), n.start, p); }
+      }
+      if (n.operator === '*' && n.start != null && ((isSin(n.left) && is2to32(n.right)) || (isSin(n.right) && is2to32(n.left)))) sines.push(n.start);
+      // 拆开写的常量：0xd76aa400 + 0x78、0x8d3f… ^ MASK
+      let top: NodePath = p;
+      while (top.parentPath && (top.parentPath.isParenthesizedExpression() || top.parentPath.isUnaryExpression({ operator: '-' }) || top.parentPath.isUnaryExpression({ operator: '~' }))) top = top.parentPath;
+      names.used = false;
+      const v = numOf(top.node, names);
+      if (v === null) return;
+      const inside: t.Node[] = [];
+      const collect = (x: any): void => { inside.push(x); for (const c of [x.left, x.right, x.argument, x.expression]) if (c) collect(c); };
+      collect(top.node);
+      const std = known.has(v >>> 0), whole = Number.isInteger(v) && v >= -0x80000000 && v <= 0xffffffff, parts = inside.some((x) => t.isNumericLiteral(x) && known.has(x.value >>> 0));
+      if (!whole || (Math.abs(v) < 0x10000 && !std)) {
+        // 全是数字、算出来是个小数（循环左移的 5 写成 -0x44f + -0x1a9 + …）：里面的一段段不是常量，不要再各看一遍
+        if (!names.used && !parts) for (const x of inside) folded.add(x);
+        return;
+      }
+      // 算出来是标准值的算；不是的（可能是改过的常量），里面没有变量、也没有哪个数自己就是标准值时才算
+      if (!std && (names.used || parts)) return;
+      for (const x of inside) folded.add(x);
+      addLit(v, top.node, top);
+    },
+    BigIntLiteral(p: NodePath<t.BigIntLiteral>) { addBig(p.node.value, p); },
     ArrayExpression(p: NodePath<t.ArrayExpression>) {
       const s = shiftTable(p.node);
       if (s) shiftTables.push(s);
     },
     NumericLiteral(p: NodePath<t.NumericLiteral>) {
+      if (folded.has(p.node)) return;
       // 小的数既不是哪一组的标准值，也不当改过的常量
       const v = p.node.value;
       if (v < 0x10000 && !SMALL.has(v) && !p.parentPath.isUnaryExpression({ operator: '-' })) return;
@@ -299,18 +434,13 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
         if (w && w.node.start != null) { const { key, fn } = fnOf(p); lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key, fn, wide: true, text: w.text }); }
         return;
       }
-      if (iv.node.start == null) return;
-      const { key, fn } = fnOf(p);
-      lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
-      const i = MD5_T.indexOf(iv.value >>> 0);
-      if (i >= 0) {
-        const up = p.parentPath.isUnaryExpression() ? p.parentPath.parentPath : p.parentPath;
-        if (up?.isCallExpression() && (up.node.arguments as t.Node[]).includes(iv.node)) beside.push({ i, args: (up.node.arguments as t.Node[]).filter((a) => a !== iv.node) });
-      }
+      addLit(iv.value, iv.node, iv.node === p.node ? p : p.parentPath);
     },
     StringLiteral(p: NodePath<t.StringLiteral>) {
       const v = p.node.value;
       if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+      if (v.length >= 128) addText(v, p.node.start, p);
+      else if (v.length >= 3 && v.length <= 20 && p.parentPath.isCallExpression() && t.isIdentifier(p.parentPath.node.callee, { name: 'BigInt' })) addBig(v, p);
     },
   });
   // 数组要看哪些函数用到存它的变量：要作用域
@@ -367,14 +497,56 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       if (f.status === 'standard' && g.part === '初始值' && (g.algo === 'SHA-256' || g.algo === 'SM3')) { const o = outOfOrder(g.values, list); if (o) f.order = o; }
       out.push(f);
     }
+    // SHA-384 初始值的低 32 位就是 SHA-224 的初始值：高 32 位也在的是 SHA-384
+    if (out.slice(before).some((f) => f.algo === 'SHA-384')) for (let i = out.length - 1; i >= before; i--) if (out[i].algo === 'SHA-224') out.splice(i, 1);
     const sha1Here = list.some((l) => l.value === 0xc3d2e1f0) || out.slice(before).some((f) => f.algo === 'SHA-1');
     const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
     if (init) { if (init.status === 'standard') { const o = outOfOrder(sha1Here ? SHA1_INIT : MD5_INIT, list); if (o) { init.startsWith = o[0]; init.order = o; } } out.push(init); }
   }
-  const md5s = out.filter((f) => f.algo === 'MD5');
+  // 分散在几个函数里：整个脚本里一个不少才算（四个以上的数都碰巧出现的可能可以不计）
+  const rest = lits.filter((l) => !l.wide && !used.has(l)), loose = new Set(rest.map((l) => l.value));
+  for (const g of [...GROUPS, SHA1_INIT_GROUP, MD5_INIT_GROUP]) {
+    if (g.values.length < 4 || out.some((f) => f.algo === g.algo && f.part === g.part) || !g.values.every((v) => loose.has(v >>> 0))) continue;
+    if (g === MD5_INIT_GROUP && out.some((f) => f.algo === 'SHA-1')) continue;
+    const f = groupIn(g, rest);
+    if (f) out.push({ ...f, status: 'standard', modified: [], fn: null, note: '识别：' + g.algo + ' 的' + g.part + '（' + f.matched + '/' + f.total + ' 与标准相同，分散在几个函数里）' });
+  }
+  const bigBy = new Map<number, typeof bigs>();
+  for (const b of bigs) { const a = bigBy.get(b.fnKey) ?? []; a.push(b); bigBy.set(b.fnKey, a); }
+  for (const list of bigBy.values()) for (const g of BIG_GROUPS) {
+    const hits = list.filter((b) => g.values.includes(b.value)), matched = new Set(hits.map((b) => b.value)).size;
+    if (matched >= g.min) out.push({ algo: g.algo, part: g.part, status: matched === g.values.length ? 'standard' : 'partial', matched, total: g.values.length, modified: [], fn: hits[0].fn, anchor: Math.min(...hits.map((b) => b.start)) });
+  }
+  if (sines.length && !out.some((f) => f.algo === 'MD5' && f.part === '64 个轮常量')) {
+    out.push({ algo: 'MD5', part: '64 个轮常量', status: 'standard', matched: 64, total: 64, modified: [], fn: null, anchor: sines[0], note: '识别：像 MD5 的轮常量，用 sin 现算（|sin(i)| × 2^32，和标准的定义是同一个式子）' });
+  }
+  const md5s = out.filter((f) => f.algo === 'MD5' && !f.note);
   if (md5s.length) { const s = shiftsBeside(beside, smallVars) ?? shiftTables.find((x) => x.some((v, i) => v !== MD5_SHIFTS[i])); if (s) for (const f of md5s) f.shifts = s; }
   // 常量表：数组字面量按下标比（至少一半对上才算）
+  const seenT = new Map<number, { dec: boolean[]; f: CryptoFinding }>();
   for (const a of arrays) {
+    const dec = aesTTable(a.values);
+    if (dec !== null) {
+      // 同一个函数里的几张 T 表写成一条
+      const key = a.fn?.start ?? -1, had = seenT.get(key);
+      if (had) { had.dec.push(dec); for (const u of a.usedIn) if (!had.f.usedIn?.includes(u)) (had.f.usedIn ??= []).push(u); }
+      else { const f: CryptoFinding = { algo: 'AES', part: 'T 表', status: 'standard', matched: 256, total: 256, modified: [], fn: a.fn, anchor: a.start, ...(a.usedIn.length ? { usedIn: a.usedIn } : {}) }; seenT.set(key, { dec: [dec], f }); out.push(f); }
+      continue;
+    }
+    // 整张表的每一项都先异或了同一个数：去掉以后和标准的逐项相同才算
+    for (const tb of a.text ? [...TABLES, ...WORD_TABLES] : [...TABLES, ...WORD_TABLES.slice(0, 2)]) {
+      if (a.values.length < tb.values.length || a.values[0] === null) continue;
+      const mask = (a.values[0] ^ tb.values[0]) >>> 0;
+      if (mask && tb.values.every((v, i) => a.values[i] !== null && (a.values[i]! ^ v) >>> 0 === mask)) {
+        out.push({ algo: tb.algo, part: tb.part, status: 'standard', matched: tb.values.length, total: tb.values.length, modified: [], fn: a.fn, anchor: a.start, ...(a.usedIn.length ? { usedIn: a.usedIn } : {}),
+          note: '识别：' + tb.algo + ' 的' + tb.part + '，每一项都先异或了 ' + hex(mask) + '（去掉以后 ' + tb.values.length + '/' + tb.values.length + ' 与标准相同）' });
+      }
+    }
+    if (a.text) for (const tb of WORD_TABLES) {
+      if (a.values.length < tb.values.length) continue;
+      const modified = tb.values.flatMap((v, i) => (a.values[i]! >>> 0 === v ? [] : [{ expected: v, found: a.values[i]! >>> 0, start: a.start }]));
+      if (modified.length <= tb.values.length / 2) out.push({ algo: tb.algo, part: tb.part, status: modified.length ? 'modified' : 'standard', matched: tb.values.length - modified.length, total: tb.values.length, modified, fn: a.fn, anchor: a.start });
+    }
     for (const tb of TABLES) {
       if (a.values.length < tb.values.length) continue;
       let same = 0;
@@ -384,6 +556,7 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       out.push({ algo: tb.algo, part: tb.part + '（' + tb.values.length + ' 项）', status: modified.length ? 'modified' : 'standard', matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start, ...(a.usedIn.length ? { usedIn: a.usedIn } : {}) });
     }
   }
+  for (const { dec, f } of seenT.values()) { const d = dec.filter(Boolean).length, e = dec.length - d; f.part = 'T 表（' + [e ? '加密 ' + e + ' 张' : '', d ? '解密 ' + d + ' 张' : ''].filter(Boolean).join('、') + '）'; f.matched = f.total = dec.length * 256; }
   // Base64 字母表：64 个不同的字符
   for (const s of strings) {
     const alpha = s.value.length === 65 ? s.value.slice(0, 64) : s.value;
@@ -410,7 +583,7 @@ const MD5_SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
 const isShift = (v: number): boolean => Number.isInteger(v) && v >= 1 && v <= 31;
 /** 64 个（每 16 个里 4 个一组重复）、16 个、4 组各 4 个的左移位数表，都写成 16 个；不像的 null。16 个的至少 4 个和标准的在同一个位置（别的表也会碰巧全是小的数） */
 function shiftTable(n: t.ArrayExpression): number[] | null {
-  const nums = (a: t.ArrayExpression): number[] | null => { const v = a.elements.map((e) => (t.isNumericLiteral(e) ? e.value : 0)); return v.every(isShift) ? v : null; };
+  const nums = (a: t.ArrayExpression): number[] | null => { const v = a.elements.map((e) => numOf(e) ?? 0); return v.every(isShift) ? v : null; };
   const len = n.elements.length;
   if (len !== 4 && len !== 16 && len !== 64) return null;
   let v: number[] | null;
@@ -423,7 +596,7 @@ function shiftTable(n: t.ArrayExpression): number[] | null {
 function shiftsBeside(at: { i: number; args: t.Node[] }[], vars: Map<string, number | null>): number[] | null {
   const out: number[] = [];
   for (const { i, args } of at) {
-    const v = args.flatMap((a) => { const x = t.isNumericLiteral(a) ? a.value : t.isIdentifier(a) ? vars.get(a.name) : null; return typeof x === 'number' && isShift(x) ? [x] : []; });
+    const v = args.flatMap((a) => { const x = t.isIdentifier(a) ? vars.get(a.name) : numOf(a); return typeof x === 'number' && isShift(x) ? [x] : []; });
     const k = (i >> 4) * 4 + (i & 3);
     if (v.length !== 1 || (out[k] !== undefined && out[k] !== v[0])) return null;
     out[k] = v[0];
@@ -451,7 +624,7 @@ export function aesBoxes(ast: File): string[] {
     if (!out.includes(h)) out.push(h);
   };
   traverseLight(ast, {
-    ArrayExpression(p: NodePath<t.ArrayExpression>) { const e = p.node.elements; if (e.length === 256 && e.every((x) => t.isNumericLiteral(x))) add(e.map((x) => (x as t.NumericLiteral).value)); },
+    ArrayExpression(p: NodePath<t.ArrayExpression>) { const e = p.node.elements; if (e.length === 256) add(e.map((x) => numOf(x) ?? -1)); },
     StringLiteral(p: NodePath<t.StringLiteral>) { const v = p.node.value; if (v.length === 512 && /^[0-9a-f]+$/i.test(v)) add((v.match(/../g) ?? []).map((x) => parseInt(x, 16))); },
   });
   return out;

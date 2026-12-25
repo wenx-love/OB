@@ -429,7 +429,7 @@ function wasmSignLines(r: NetworkRequestInfo, f: WireField, w: WasmLead, tried: 
   return out;
 }
 /** 摘要算法的十六进制输出有几个字符 */
-const DIGEST_HEX_LEN: Record<string, number> = { MD5: 32, 'SHA-1': 40, 'RIPEMD-160': 40, 'SHA-224': 56, 'SHA-256': 64, SM3: 64, 'SHA-512': 128 };
+const DIGEST_HEX_LEN: Record<string, number[]> = { MD5: [32], 'SHA-1': [40], 'RIPEMD-160': [40], 'SHA-224': [56], 'SHA-256': [64], SM3: [64], 'SHA-384': [96], 'SHA-512': [128], 'Keccak / SHA-3': [64, 128] };
 /**
  * 2026-12-18 用户（猿人学 match/1：「插件不但要标出 request() 里 obj.m = ... 的拼接位置，还要沿 window.match1 追到 oo0O0 eval 出来的自定义 MD5 hex_md5/core_md5，
  * 把它标成真正的哈希/加密位置」）。这个值里有摘要的十六进制输出（MD5 的 32 个字符……），脚本里有含这种摘要常量的函数：
@@ -438,7 +438,7 @@ const DIGEST_HEX_LEN: Record<string, number> = { MD5: 32, 'SHA-1': 40, 'RIPEMD-1
  */
 export async function hashPlaceLines(r: NetworkRequestInfo, f: WireField, found: FoundWriter[], prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], alive: () => boolean): Promise<HTMLElement[] | null> {
   const runs = new Set((f.value.match(/[0-9a-f]{32,}|[0-9A-F]{32,}/g) ?? []).map((x) => x.length));
-  if (![...runs].some((n) => Object.values(DIGEST_HEX_LEN).includes(n))) return [];
+  if (![...runs].some((n) => Object.values(DIGEST_HEX_LEN).flat().includes(n))) return [];
   // 和加密方式核对时看的同一批：写入位置所在的脚本，原文里有摘要常量的脚本（只差几个字面量的 eval 出来的只看最新的一份）
   // 不在列表里的（最新的在前）排在列表前面：每次请求重新 eval 一份的，列表里可能已经有旧的一份，只差几个字面量的只写最新的那一份
   const pool = [...prepared.map((p) => p.sc), ...(session.rtStatus === 'connected' ? unlistedScripts(true) : []), ...scripts];
@@ -454,7 +454,7 @@ export async function hashPlaceLines(r: NetworkRequestInfo, f: WireField, found:
   for (const sc of libs) {
     const cr = await cryptoOf(sc, false, sc.source);
     if (!alive()) return null;
-    const fds = (cr?.findings ?? []).filter((x) => x.fn && x.status !== 'partial' && runs.has(DIGEST_HEX_LEN[x.algo] ?? -1));
+    const fds = (cr?.findings ?? []).filter((x) => x.fn && x.status !== 'partial' && (DIGEST_HEX_LEN[x.algo] ?? []).some((n) => runs.has(n)));
     // 同一个函数既有标准的一组又有改过的一组（match/1 的 core_md5）：按改过的算
     const byFn = new Map<number, CryptoFinding>();
     for (const x of fds) { const had = byFn.get(x.fn!.start); if (!had || (had.status !== 'modified' && x.status === 'modified')) byFn.set(x.fn!.start, x); }
@@ -470,7 +470,7 @@ export async function hashPlaceLines(r: NetworkRequestInfo, f: WireField, found:
   for (const h of hits) h.sites = inView(h.sites, (s) => [h.sc, s.start]);
   const located = inView(hits.filter((h) => h.sites.length), (h) => [h.sc, h.fd.anchor]);
   // 记录加密调用记到了这次请求之前、返回值就是值里这一段摘要的调用（每次重新 eval 的那一份里的也记得到，见 call-recorder.ts 的 evalSites）：连调用栈一起写
-  const lens = Object.values(DIGEST_HEX_LEN);
+  const lens = Object.values(DIGEST_HEX_LEN).flat();
   const rec = cryptoCalls.filter((c) => c.time <= r.time + 300 && typeof c.ret?.s === 'string' && lens.includes(c.ret.s.length) && runs.has(c.ret.s.length) && f.value.includes(c.ret.s))
     .sort((a, b) => Number(a.kind === 'core') - Number(b.kind === 'core') || b.time - a.time)[0];
   const recLines = (): HTMLElement[] => {

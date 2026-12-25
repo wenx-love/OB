@@ -1,4 +1,4 @@
-import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-bqbnXOuF.js";
+import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-6uyUv1Zr.js";
 import { G as msTimestampNear, A as callersOf, v as readerExpression, H as dispatchExpression, I as rangeCondition, b as wasmFrameUrl, F as FN_SOURCE_MAX, J as reachedImports, K as heldPulled, L as wasmStringTokens, k as noHash, M as expiryText, N as valueLifecycle, O as sharedBlock, P as neverChanged, Q as rmScriptSrcs, R as htmlTags, S as secretHeaders, T as pickSamples, U as notWhole, V as defaultPath, X as setCookieAttrs, Y as isDeletion, p as parseSetCookie, Z as SAMPLE_MAX, o as observedRequest, _ as msTimestampParam, $ as utf8Text$1, j as sampleOf, l as longText, s as sameLong, a0 as dataHasText, a1 as wasmCallGraph, B as exportedFunctions, a2 as functionExpr, a3 as evalExpr, a4 as exprText, a5 as functionJs } from "./chunks/wasm-code-f1WF05Mt.js";
 import { h as STAGE2_WINDOW_MS, f as STAGE2_CAP_COUNT, b as STAGE2_CAP_BYTES, g as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES, R as ROUND_FILE, s as scriptFileName, d as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE } from "./chunks/round-target-Dqn6C3j2.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
@@ -10718,7 +10718,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BeVFYWCs.js",
+          "/assets/decoder-analysis.worker-XIpww1mD.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -20099,7 +20099,7 @@ const HMAC_NAME = new RegExp("^(?:" + PRE + "_?)?hmac(?:_?" + DIGEST + ")?$|^(?:
 const CIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?en(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const DECIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?de(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const SIGN_NAME = /^(?:(?:get|gen|make|create|calc|build|compute|do|add|set|to)_?)?sign(?:ature)?(?:_?(?:str|string|data|param|params|request|req|url|query|header|headers|v\d|md5|sha\d*|hmac))?$/i;
-const CORE_ALGOS = /* @__PURE__ */ new Set(["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-512", "SM3", "RIPEMD-160", "HMAC"]);
+const CORE_ALGOS = /* @__PURE__ */ new Set(["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "SM3", "RIPEMD-160", "Keccak / SHA-3", "HMAC"]);
 const PER_SCRIPT = 60;
 const keyName$2 = (k) => libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : "";
 function bodyStartOf(f) {
@@ -28971,7 +28971,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BeVFYWCs.js",
+        "/assets/decoder-analysis.worker-XIpww1mD.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -29705,7 +29705,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BeVFYWCs.js",
+          "/assets/decoder-analysis.worker-XIpww1mD.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -30906,7 +30906,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BeVFYWCs.js",
+        "/assets/decoder-analysis.worker-XIpww1mD.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -32263,7 +32263,7 @@ async function cryptoOf(sc, restored, code2) {
   }
   return got;
 }
-const DIGEST_MARK = /d76aa478|3614090360|680876936|e8c7b756|3905402710|389564586|5a827999|1518500249|6ed9eba1|1859775393|428a2f98|1116352408|71374491|1899447441|7380166f|1937774191|4914b2b9|1226093241|79cc4519|2043430169/i;
+const DIGEST_MARK = /cbbb9d5d|3418070365|80008081|2147516545|\bsin\W.{0,40}?(?:4294967296|0x100000000)|(?:4294967296|0x100000000)\s*\*.{0,40}?\bsin\b|d76aa478|3614090360|680876936|e8c7b756|3905402710|389564586|5a827999|1518500249|6ed9eba1|1859775393|428a2f98|1116352408|71374491|1899447441|7380166f|1937774191|4914b2b9|1226093241|79cc4519|2043430169/i;
 const DIGEST_PAIRS = [
   [/d76aa478|3614090360|680876936/i, /e8c7b756|3905402710|389564586/i],
   [/5a827999|1518500249/i, /6ed9eba1|1859775393/i],
@@ -42774,10 +42774,10 @@ function wasmSignLines(r, f, w, tried) {
   }));
   return out;
 }
-const DIGEST_HEX_LEN = { MD5: 32, "SHA-1": 40, "RIPEMD-160": 40, "SHA-224": 56, "SHA-256": 64, SM3: 64, "SHA-512": 128 };
+const DIGEST_HEX_LEN = { MD5: [32], "SHA-1": [40], "RIPEMD-160": [40], "SHA-224": [56], "SHA-256": [64], SM3: [64], "SHA-384": [96], "SHA-512": [128], "Keccak / SHA-3": [64, 128] };
 async function hashPlaceLines(r, f, found, prepared, alive) {
   const runs = new Set((f.value.match(/[0-9a-f]{32,}|[0-9A-F]{32,}/g) ?? []).map((x) => x.length));
-  if (![...runs].some((n) => Object.values(DIGEST_HEX_LEN).includes(n))) return [];
+  if (![...runs].some((n) => Object.values(DIGEST_HEX_LEN).flat().includes(n))) return [];
   const pool = [...prepared.map((p) => p.sc), ...session.rtStatus === "connected" ? unlistedScripts(true) : [], ...scripts];
   const idOf = (sc) => Number(sc.scriptId ?? liveScriptId(sc) ?? 0) || 0;
   const newest = /* @__PURE__ */ new Map();
@@ -42794,7 +42794,7 @@ async function hashPlaceLines(r, f, found, prepared, alive) {
   for (const sc of libs) {
     const cr = await cryptoOf(sc, false, sc.source);
     if (!alive()) return null;
-    const fds = (cr?.findings ?? []).filter((x) => x.fn && x.status !== "partial" && runs.has(DIGEST_HEX_LEN[x.algo] ?? -1));
+    const fds = (cr?.findings ?? []).filter((x) => x.fn && x.status !== "partial" && (DIGEST_HEX_LEN[x.algo] ?? []).some((n) => runs.has(n)));
     const byFn = /* @__PURE__ */ new Map();
     for (const x of fds) {
       const had = byFn.get(x.fn.start);
@@ -42812,7 +42812,7 @@ async function hashPlaceLines(r, f, found, prepared, alive) {
   };
   for (const h of hits2) h.sites = inView(h.sites, (s) => [h.sc, s.start]);
   const located = inView(hits2.filter((h) => h.sites.length), (h) => [h.sc, h.fd.anchor]);
-  const lens = Object.values(DIGEST_HEX_LEN);
+  const lens = Object.values(DIGEST_HEX_LEN).flat();
   const rec = cryptoCalls.filter((c) => c.time <= r.time + 300 && typeof c.ret?.s === "string" && lens.includes(c.ret.s.length) && runs.has(c.ret.s.length) && f.value.includes(c.ret.s)).sort((a, b) => Number(a.kind === "core") - Number(b.kind === "core") || b.time - a.time)[0];
   const recLines = () => {
     if (!rec) return [];

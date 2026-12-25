@@ -55,7 +55,7 @@ const CIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea
 /** decrypt、decryptData、aesDecrypt、AES_decrypt、decryptByAES、doDecrypt……；按块、按轮的不要 */
 const DECIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?de(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const SIGN_NAME = /^(?:(?:get|gen|make|create|calc|build|compute|do|add|set|to)_?)?sign(?:ature)?(?:_?(?:str|string|data|param|params|request|req|url|query|header|headers|v\d|md5|sha\d*|hmac))?$/i;
-const CORE_ALGOS = new Set(['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-512', 'SM3', 'RIPEMD-160', 'HMAC']);
+const CORE_ALGOS = new Set(['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512', 'SM3', 'RIPEMD-160', 'Keccak / SHA-3', 'HMAC']);
 const PER_SCRIPT = 60;
 
 const keyName = (k: t.Node): string => (t.isIdentifier(k) ? k.name : t.isStringLiteral(k) ? k.value : '');
