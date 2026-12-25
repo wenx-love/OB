@@ -307,7 +307,12 @@ class Writer {
       case 'hex': this.runtime.add('obHex'); return { c: 'obHex(' + bytes(text(n.of), n.utf8) + ', ' + n.upper + ')' };
       case 'xor': this.runtime.add('obXor'); return { c: 'obXor(' + text(n.of) + ', ' + lit(n.key) + ', ' + n.shift + ')' };
       case 'urlencode': return { c: 'encodeURIComponent(' + text(n.of) + ')' };
-      case 'digest': { const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
+      case 'digest': {
+        if (n.hmac !== undefined) {
+          if (n.enc || n.swap?.length) throw new No('HMAC 用了没见过的写法');
+          return { c: this.shown(this.mac(this.hash(n.alg), n.alg, lit(n.hmac), text(n.of)), n.out, true) };
+        }
+        const b = n.enc === 'utf16le' ? 'obUtf16' : 'obUtf8'; this.runtime.add(b); return { c: this.shown(this.hash(n.alg, n.swap) + '(' + b + '(' + text(n.of) + '))', n.out, true) }; }
       case 'unknown': throw new No('有认不出的一段');
     }
   }
@@ -316,6 +321,12 @@ class Writer {
     const { fn } = DIGEST_FN[alg];
     this.runtime.add(fn);
     return swaps?.length ? '(function (b) { return ' + fn + '(b, { ' + swaps.map((s) => (s.from >>> 0) + ': ' + (s.to >>> 0)).join(', ') + ' }); })' : fn;
+  }
+  /** HMAC：fn 是摘要函数的写法，key、msg 是字符串的写法 */
+  private mac(fn: string, alg: DigestName, key: string, msg: string): string {
+    this.runtime.add('obUtf8');
+    this.runtime.add('obHmac');
+    return 'obHmac(' + fn + ', ' + DIGEST_FN[alg].block + ', obUtf8(' + key + '), obUtf8(' + msg + '))';
   }
   private shown(bytes: string, out: DigestRecipe['out'], pad: boolean, slice?: { from: number; to: number }): string {
     if (out === 'base64' || out === 'base64url') { this.runtime.add('obB64'); return 'obB64(' + bytes + ', ' + (out === 'base64url') + ', ' + pad + ')'; }
@@ -382,8 +393,7 @@ class Writer {
     }
     const fn = this.hash(r.alg, r.swaps);
     if (!r.key) return this.shown(fn + '(obUtf8(' + msg + '))', r.out, r.pad, r.slice);
-    this.runtime.add('obHmac');
-    return this.shown('obHmac(' + fn + ', ' + DIGEST_FN[r.alg].block + ', obUtf8(' + this.atom(r.key) + '), obUtf8(' + msg + '))', r.out, r.pad, r.slice);
+    return this.shown(this.mac(fn, r.alg, this.atom(r.key), msg), r.out, r.pad, r.slice);
   }
 }
 

@@ -304,8 +304,10 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
         swap.push({ from: x.from, to: x.to, ...(x.text !== undefined ? { text: x.text } : {}) });
       }
     }
+    // 2026-12-25：HMAC 的密钥；不和 UTF-16、改过的常量一起用，没有分组长度的（CRC32）不能做 HMAC
+    if (n.hmac !== undefined && (!str(n.hmac, true) || n.enc !== undefined || swap || !DIGESTS[n.alg as DigestName].block)) return null;
     const of = c(n.of);
-    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, ...(n.enc ? { enc: 'utf16le' as const } : {}), ...(swap ? { swap } : {}), of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, ...(n.enc ? { enc: 'utf16le' as const } : {}), ...(swap ? { swap } : {}), ...(n.hmac !== undefined ? { hmac: n.hmac as string } : {}), of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
   },
   unknown: (n) => (str(n.what) ? { op: 'unknown', what: n.what } : null),
 };

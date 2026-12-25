@@ -11590,7 +11590,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BxhJcyBa.js",
+          "/assets/decoder-analysis.worker-2Tu6OOTm.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -18450,6 +18450,68 @@ function digestCalls(ast, code2, offsets, hashCall) {
   });
   return out;
 }
+function digestStdOf(m) {
+  const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
+  if (!out || m.inner || m.slice || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  if (m.hmacKey && (m.hmacKey.kind !== "salt" || !m.hmacKey.text)) return null;
+  return { alg: m.kind.name, out, ...m.hmacKey ? { hmac: m.hmacKey.text } : {} };
+}
+const digestNode = (std, nodes, ev) => ({ op: "digest", alg: std.alg, out: std.out, ...std.hmac !== void 0 ? { hmac: std.hmac } : {}, of: ofParts(nodes), ev });
+const ofParts = (nodes) => nodes.length === 1 ? nodes[0] : { op: "concat", sep: "", parts: nodes };
+const WHERE_TEXT = { query: "地址参数", body: "请求体字段", form: "表单字段" };
+function pipelineFromCall(call, std, has) {
+  if (call.argc !== 1) return null;
+  const nodes = [];
+  for (const p of call.parts) {
+    if (p.kind === "lit") {
+      if (p.text) nodes.push({ op: "const", value: p.text, ev: "代码里的字面量" });
+      continue;
+    }
+    if (p.kind !== "ref" || !p.field || !has(p.field)) return null;
+    const from = p.source === "param" ? "函数的参数 " + p.name : p.source === "time" ? p.name + " = " + (p.init ?? "") + "（页面取时）" : p.init ? p.name + " = " + p.init : "变量 " + p.name;
+    nodes.push({ op: "field", name: p.field, ev: from + "，作为 " + p.field + " 发出" });
+  }
+  if (!nodes.length) return null;
+  return digestNode(std, nodes, "代码里调用 " + call.callee);
+}
+function pipelineFromMatch(parts, std) {
+  const nodes = [];
+  const unsure2 = [];
+  for (const p of parts) {
+    if ("sep" in p) {
+      if (p.sep) nodes.push({ op: "const", value: p.sep, ev: "分隔符" });
+      continue;
+    }
+    if (p.kind === "salt") {
+      nodes.push({ op: "const", value: p.text, ev: p.label });
+      continue;
+    }
+    if (p.kind === "field" && p.name && p.where && WHERE_TEXT[p.where]) {
+      nodes.push({ op: "field", name: p.name, ev: p.label });
+      continue;
+    }
+    if (p.kind === "canon" && p.fields?.length && p.order) {
+      for (const n of p.fields) nodes.push({ op: "field", name: n, ev: p.label });
+      unsure2.push("是固定的这几个参数（" + p.fields.join("、") + "）照这个先后拼，还是全部参数" + (p.order === "sorted" ? "按名字排序" : "照原来的先后") + "再拼：这次请求里只有这几个参数，只看值分不出来");
+      continue;
+    }
+    return null;
+  }
+  if (!nodes.length) return null;
+  return { ...digestNode(std, nodes, "用请求里的值重算找到的拼法"), ...unsure2.length ? { unsure: unsure2 } : {} };
+}
+function pipelineFormula(root) {
+  if (root.op !== "digest" || root.enc || root.swap?.length) return null;
+  const parts = root.of.op === "concat" && root.of.sep === "" ? root.of.parts : [root.of];
+  const text = [];
+  for (const p of parts) {
+    if (p.op === "const") text.push(JSON.stringify(p.value));
+    else if (p.op === "field") text.push(p.name);
+    else return null;
+  }
+  const call = root.hmac !== void 0 ? "HMAC-" + root.alg + "(密钥 = " + JSON.stringify(root.hmac) + "，消息 = " + text.join(" + ") + ")" : root.alg + "(" + text.join(" + ") + ")";
+  return call + "，写成" + (root.out === "base64" ? " Base64" : "十六进制（" + (root.out === "HEX" ? "大写" : "小写") + "）");
+}
 const HOLES_MAX = 5;
 const SHAPES_MAX = 80;
 const isConcat$1 = (n) => libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee) && !n.callee.computed && libExports.isIdentifier(n.callee.property, { name: "concat" });
@@ -19522,6 +19584,10 @@ class Writer {
       case "urlencode":
         return { c: "encodeURIComponent(" + text(n.of) + ")" };
       case "digest": {
+        if (n.hmac !== void 0) {
+          if (n.enc || n.swap?.length) throw new No("HMAC 用了没见过的写法");
+          return { c: this.shown(this.mac(this.hash(n.alg), n.alg, lit$1(n.hmac), text(n.of)), n.out, true) };
+        }
         const b = n.enc === "utf16le" ? "obUtf16" : "obUtf8";
         this.runtime.add(b);
         return { c: this.shown(this.hash(n.alg, n.swap) + "(" + b + "(" + text(n.of) + "))", n.out, true) };
@@ -19535,6 +19601,12 @@ class Writer {
     const { fn } = DIGEST_FN[alg];
     this.runtime.add(fn);
     return swaps?.length ? "(function (b) { return " + fn + "(b, { " + swaps.map((s) => (s.from >>> 0) + ": " + (s.to >>> 0)).join(", ") + " }); })" : fn;
+  }
+  /** HMAC：fn 是摘要函数的写法，key、msg 是字符串的写法 */
+  mac(fn, alg, key2, msg) {
+    this.runtime.add("obUtf8");
+    this.runtime.add("obHmac");
+    return "obHmac(" + fn + ", " + DIGEST_FN[alg].block + ", obUtf8(" + key2 + "), obUtf8(" + msg + "))";
   }
   shown(bytes, out, pad2, slice) {
     if (out === "base64" || out === "base64url") {
@@ -19615,8 +19687,7 @@ class Writer {
     }
     const fn = this.hash(r.alg, r.swaps);
     if (!r.key) return this.shown(fn + "(obUtf8(" + msg + "))", r.out, r.pad, r.slice);
-    this.runtime.add("obHmac");
-    return this.shown("obHmac(" + fn + ", " + DIGEST_FN[r.alg].block + ", obUtf8(" + this.atom(r.key) + "), obUtf8(" + msg + "))", r.out, r.pad, r.slice);
+    return this.shown(this.mac(fn, r.alg, this.atom(r.key), msg), r.out, r.pad, r.slice);
   }
 }
 const HEADER_COMMON = /^(user-agent|accept|accept-.*|content-type|content-length|referer|origin|host|connection|cache-control|pragma|sec-.*|cookie|dnt|priority|x-requested-with|upgrade-insecure-requests)$/;
@@ -26217,8 +26288,10 @@ function evalNode(n, s, run2, trace) {
       if (!d) throw new IrError("不认识的摘要算法 " + n.alg);
       const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
       if (!fn) throw new IrError(n.alg + " 的常量不能换");
+      if (n.hmac !== void 0 && (!d.block || n.enc || n.swap?.length)) throw new IrError("HMAC 不能这样用：" + n.alg);
       const text = asText(evalNode(n.of, s, run2, trace));
-      const bytes = fn(n.enc === "utf16le" ? utf16leBytes(text) : new TextEncoder().encode(text));
+      const msg = n.enc === "utf16le" ? utf16leBytes(text) : new TextEncoder().encode(text);
+      const bytes = n.hmac !== void 0 ? hmac(n.alg, new TextEncoder().encode(n.hmac), msg) : fn(msg);
       v = n.out === "base64" ? base64Of$2(bytes) : n.out === "HEX" ? hexOf$1(bytes).toUpperCase() : hexOf$1(bytes);
       break;
     }
@@ -26361,7 +26434,7 @@ function stepText(n, no, ascii2) {
     case "hex":
       return "第 " + no.get(n.of) + " 步" + (n.utf8 && ascii2?.(n) ? "" : n.utf8 ? "按 UTF-8 转成字节，" : "每个字符当一个字节，") + "写成十六进制（" + (n.upper ? "大写" : "小写") + (n.utf8 && ascii2?.(n) ? "；" + SAME_BYTES : "") + "）";
     case "digest":
-      return "第 " + no.get(n.of) + " 步按 " + (n.enc === "utf16le" ? "UTF-16（小端，每个字符两个字节）转成字节算" : "UTF-8 转成字节算") + (n.swap?.length ? "改过的 " + n.alg + "（" + swapText$1(n.swap) + "，别的常量与标准相同）" : " " + n.alg) + "，写成" + (n.out === "base64" ? " Base64" : "十六进制（" + (n.out === "HEX" ? "大写" : "小写") + "）");
+      return "第 " + no.get(n.of) + " 步按 " + (n.enc === "utf16le" ? "UTF-16（小端，每个字符两个字节）转成字节算" : "UTF-8 转成字节算") + (n.swap?.length ? "改过的 " + n.alg + "（" + swapText$1(n.swap) + "，别的常量与标准相同）" : n.hmac !== void 0 ? " HMAC-" + n.alg + "（密钥 " + q2(n.hmac) + "）" : " " + n.alg) + "，写成" + (n.out === "base64" ? " Base64" : "十六进制（" + (n.out === "HEX" ? "大写" : "小写") + "）");
     case "unknown":
       return "认不出：" + n.what;
   }
@@ -26605,8 +26678,9 @@ const OPS_READ = {
         swap.push({ from: x.from, to: x.to, ...x.text !== void 0 ? { text: x.text } : {} });
       }
     }
+    if (n.hmac !== void 0 && (!str$2(n.hmac, true) || n.enc !== void 0 || swap || !DIGESTS[n.alg].block)) return null;
     const of = c(n.of);
-    return of ? { op: "digest", alg: n.alg, out: n.out, ...n.enc ? { enc: "utf16le" } : {}, ...swap ? { swap } : {}, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
+    return of ? { op: "digest", alg: n.alg, out: n.out, ...n.enc ? { enc: "utf16le" } : {}, ...swap ? { swap } : {}, ...n.hmac !== void 0 ? { hmac: n.hmac } : {}, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
   },
   unknown: (n) => str$2(n.what) ? { op: "unknown", what: n.what } : null
 };
@@ -26987,7 +27061,7 @@ function describe(n) {
     case "hex":
       return describe(n.of) + "的十六进制";
     case "digest":
-      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : "") + n.alg;
+      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : n.hmac !== void 0 ? "HMAC-" : "") + n.alg;
     case "time":
       return "发请求时的时间（" + (n.unit === "s" ? "秒" : n.whole ? "毫秒，到整秒" : "毫秒") + "）";
     default:
@@ -27805,6 +27879,7 @@ function needsScript(note) {
 }
 function litsOf(n, out = /* @__PURE__ */ new Set()) {
   if (n.op === "xor") out.add("k:" + n.key);
+  if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
   if ("of" in n) litsOf(n.of, out);
@@ -27826,6 +27901,7 @@ function ruleLiterals(n) {
   const out = [];
   const walk2 = (x) => {
     if (x.op === "xor") out.push(x.key);
+    if (x.op === "digest" && x.hmac !== void 0) out.push(x.hmac);
     if (x.op === "time" && x.minus && !(x.unsure ?? []).some(needsScript)) out.push(String(x.minus));
     if (x.op === "const") out.push(x.value);
     if (x.op === "concat" && x.sep) out.push(x.sep);
@@ -29194,8 +29270,8 @@ function runJob(j) {
             return recipe ? { recipe } : {};
           })(),
           ...(() => {
-            const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
-            return !m.hmacKey && !m.inner && !m.slice && !m.kind.changes && out && Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name) ? { std: { alg: m.kind.name, out } } : {};
+            const std = digestStdOf(m);
+            return std ? { std } : {};
           })()
         } : null,
         kinds: r.kinds,
@@ -29401,7 +29477,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BxhJcyBa.js",
+        "/assets/decoder-analysis.worker-2Tu6OOTm.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -30135,7 +30211,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BxhJcyBa.js",
+          "/assets/decoder-analysis.worker-2Tu6OOTm.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -31336,7 +31412,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BxhJcyBa.js",
+        "/assets/decoder-analysis.worker-2Tu6OOTm.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -36291,60 +36367,6 @@ function envelopePipeline(env, samples, o) {
   });
   const skew = clocks.every((c) => c === void 0) ? [] : clocks.map((c, i) => c === void 0 ? NaN : c - samples[i].time);
   return { root, clocks, skew, expect };
-}
-const ofParts = (nodes) => nodes.length === 1 ? nodes[0] : { op: "concat", sep: "", parts: nodes };
-const WHERE_TEXT = { query: "地址参数", body: "请求体字段", form: "表单字段" };
-function pipelineFromCall(call, std, has) {
-  if (call.argc !== 1) return null;
-  const nodes = [];
-  for (const p of call.parts) {
-    if (p.kind === "lit") {
-      if (p.text) nodes.push({ op: "const", value: p.text, ev: "代码里的字面量" });
-      continue;
-    }
-    if (p.kind !== "ref" || !p.field || !has(p.field)) return null;
-    const from = p.source === "param" ? "函数的参数 " + p.name : p.source === "time" ? p.name + " = " + (p.init ?? "") + "（页面取时）" : p.init ? p.name + " = " + p.init : "变量 " + p.name;
-    nodes.push({ op: "field", name: p.field, ev: from + "，作为 " + p.field + " 发出" });
-  }
-  if (!nodes.length) return null;
-  return { op: "digest", alg: std.alg, out: std.out, of: ofParts(nodes), ev: "代码里调用 " + call.callee };
-}
-function pipelineFromMatch(parts, std) {
-  const nodes = [];
-  const unsure2 = [];
-  for (const p of parts) {
-    if ("sep" in p) {
-      if (p.sep) nodes.push({ op: "const", value: p.sep, ev: "分隔符" });
-      continue;
-    }
-    if (p.kind === "salt") {
-      nodes.push({ op: "const", value: p.text, ev: p.label });
-      continue;
-    }
-    if (p.kind === "field" && p.name && p.where && WHERE_TEXT[p.where]) {
-      nodes.push({ op: "field", name: p.name, ev: p.label });
-      continue;
-    }
-    if (p.kind === "canon" && p.fields?.length && p.order) {
-      for (const n of p.fields) nodes.push({ op: "field", name: n, ev: p.label });
-      unsure2.push("是固定的这几个参数（" + p.fields.join("、") + "）照这个先后拼，还是全部参数" + (p.order === "sorted" ? "按名字排序" : "照原来的先后") + "再拼：这次请求里只有这几个参数，只看值分不出来");
-      continue;
-    }
-    return null;
-  }
-  if (!nodes.length) return null;
-  return { op: "digest", alg: std.alg, out: std.out, of: ofParts(nodes), ev: "用请求里的值重算找到的拼法", ...unsure2.length ? { unsure: unsure2 } : {} };
-}
-function pipelineFormula(root) {
-  if (root.op !== "digest" || root.enc || root.swap?.length) return null;
-  const parts = root.of.op === "concat" && root.of.sep === "" ? root.of.parts : [root.of];
-  const text = [];
-  for (const p of parts) {
-    if (p.op === "const") text.push(JSON.stringify(p.value));
-    else if (p.op === "field") text.push(p.name);
-    else return null;
-  }
-  return root.alg + "(" + text.join(" + ") + ")，写成" + (root.out === "base64" ? " Base64" : "十六进制（" + (root.out === "HEX" ? "大写" : "小写") + "）");
 }
 const signLater = /* @__PURE__ */ new Map();
 const LATER_MAX = 12;

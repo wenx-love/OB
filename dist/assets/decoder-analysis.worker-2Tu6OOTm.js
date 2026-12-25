@@ -58365,6 +58365,14 @@ function swappedDigest(alg, swaps) {
   const v = { iv: sw(SM3_IV), t: sw(SM3_T) };
   return (m) => sm3(m, v);
 }
+function hmac(algo, key2, msg) {
+  const d = DIGESTS[algo];
+  if (!d.block) throw new Error("HMAC 不能用 " + algo);
+  const k = new Uint8Array(d.block);
+  k.set(key2.length > d.block ? d.fn(key2) : key2);
+  const ipad = k.map((x) => x ^ 54), opad = k.map((x) => x ^ 92);
+  return d.fn(concatBytes(opad, d.fn(concatBytes(ipad, msg))));
+}
 const AES_TABLES = lazy(() => {
   const mul = (a, b) => {
     let r = 0;
@@ -58889,6 +58897,12 @@ function zlibInflate(b) {
   }
   const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
   return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
+}
+function digestStdOf(m) {
+  const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
+  if (!out || m.inner || m.slice || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  if (m.hmacKey && (m.hmacKey.kind !== "salt" || !m.hmacKey.text)) return null;
+  return { alg: m.kind.name, out, ...m.hmacKey ? { hmac: m.hmacKey.text } : {} };
 }
 const HOLES_MAX = 5;
 const SHAPES_MAX = 80;
@@ -68706,8 +68720,10 @@ function evalNode(n, s, run, trace) {
       if (!d) throw new IrError("不认识的摘要算法 " + n.alg);
       const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
       if (!fn) throw new IrError(n.alg + " 的常量不能换");
+      if (n.hmac !== void 0 && (!d.block || n.enc || n.swap?.length)) throw new IrError("HMAC 不能这样用：" + n.alg);
       const text2 = asText(evalNode(n.of, s, run, trace));
-      const bytes = fn(n.enc === "utf16le" ? utf16leBytes(text2) : new TextEncoder().encode(text2));
+      const msg = n.enc === "utf16le" ? utf16leBytes(text2) : new TextEncoder().encode(text2);
+      const bytes = n.hmac !== void 0 ? hmac(n.alg, new TextEncoder().encode(n.hmac), msg) : fn(msg);
       v = n.out === "base64" ? base64Of$1(bytes) : n.out === "HEX" ? hexOf(bytes).toUpperCase() : hexOf(bytes);
       break;
     }
@@ -68989,7 +69005,7 @@ function describe(n) {
     case "hex":
       return describe(n.of) + "的十六进制";
     case "digest":
-      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : "") + n.alg;
+      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : n.hmac !== void 0 ? "HMAC-" : "") + n.alg;
     case "time":
       return "发请求时的时间（" + (n.unit === "s" ? "秒" : n.whole ? "毫秒，到整秒" : "毫秒") + "）";
     default:
@@ -69804,6 +69820,7 @@ const otherWayNote = (what, lit2 = false) => "这一页还有别的写法也逐�
 const OTHER_LIT = "（那种写法用到了脚本里别的字面量）";
 function litsOf(n, out = /* @__PURE__ */ new Set()) {
   if (n.op === "xor") out.add("k:" + n.key);
+  if (n.op === "digest" && n.hmac !== void 0) out.add("k:" + n.hmac);
   if (n.op === "time" && n.minus) out.add("m:" + n.minus);
   if (n.op === "const" && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add("s:" + n.value);
   if ("of" in n) litsOf(n.of, out);
@@ -71013,8 +71030,8 @@ function runJob(j) {
             return recipe ? { recipe } : {};
           })(),
           ...(() => {
-            const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
-            return !m.hmacKey && !m.inner && !m.slice && !m.kind.changes && out && Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name) ? { std: { alg: m.kind.name, out } } : {};
+            const std = digestStdOf(m);
+            return std ? { std } : {};
           })()
         } : null,
         kinds: r.kinds,

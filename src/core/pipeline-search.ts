@@ -137,7 +137,7 @@ function describe(n: IrNode): string {
     case 'base64': return describe(n.of) + '的 Base64';
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
-    case 'digest': return describe(n.of) + '的 ' + (n.swap?.length ? '改过的 ' : '') + n.alg;
+    case 'digest': return describe(n.of) + '的 ' + (n.swap?.length ? '改过的 ' : n.hmac !== undefined ? 'HMAC-' : '') + n.alg;
     case 'time': return '发请求时的时间（' + (n.unit === 's' ? '秒' : n.whole ? '毫秒，到整秒' : '毫秒') + '）';
     default: return n.op;
   }
@@ -1034,6 +1034,7 @@ export function needsScript(note: string): boolean {
 /** 管线用到的、要靠脚本字面量才搜得出的：异或的密钥、减去的数、多个字符的分隔符（单个字符的分隔符、别的常量不靠字面量也搜得出） */
 function litsOf(n: IrNode, out = new Set<string>()): Set<string> {
   if (n.op === 'xor') out.add('k:' + n.key);
+  if (n.op === 'digest' && n.hmac !== undefined) out.add('k:' + n.hmac);
   if (n.op === 'time' && n.minus) out.add('m:' + n.minus);
   if (n.op === 'const' && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add('s:' + n.value);
   if ('of' in n) litsOf(n.of, out);
@@ -1057,6 +1058,7 @@ export function ruleLiterals(n: IrNode): string[] {
   const out: string[] = [];
   const walk = (x: IrNode): void => {
     if (x.op === 'xor') out.push(x.key);
+    if (x.op === 'digest' && x.hmac !== undefined) out.push(x.hmac);
     if (x.op === 'time' && x.minus && !(x.unsure ?? []).some(needsScript)) out.push(String(x.minus));
     if (x.op === 'const') out.push(x.value);
     if (x.op === 'concat' && x.sep) out.push(x.sep);

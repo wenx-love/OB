@@ -10,7 +10,7 @@
 import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
 import { digestCalls, type DigestCall } from './digest-inputs.js';
-import { DIGESTS, type DigestName } from './algo-kit.js';
+import { digestStdOf, type DigestStd } from './digest-pipeline.js';
 import { stringShapes, type StringShape } from './string-shapes.js';
 import { decryptSites, withText, nearRanges, secretLiterals, numberLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
@@ -200,9 +200,9 @@ export interface DigestResult {
     inner?: boolean;
     /** 参与的值（拼进去的各段、套在外面的盐、HMAC 的密钥） */
     atoms: Atom[];
-    /** 2026-12-10 写成管线用：拼法的各段（照顺序，sep 是夹在中间的分隔符）；std：标准摘要、不是 HMAC、没有套两层、没截取时的算法和输出写法 */
+    /** 2026-12-10 写成管线用：拼法的各段（照顺序，sep 是夹在中间的分隔符）；std：能写成管线的摘要那一步时的算法、输出写法、HMAC 的密钥（digestStdOf） */
     parts?: (Atom | { sep: string })[];
-    std?: { alg: DigestName; out: 'hex' | 'HEX' | 'base64' };
+    std?: DigestStd;
     /** 2026-12-24：导出签名函数用（sign-export.ts）：HMAC、套两层、截取、改过的常量都在里面；常量表认不出是哪种的没有 */
     recipe?: DigestRecipe;
   };
@@ -410,10 +410,7 @@ function runJob(j: LocalJob): LocalResult {
           atoms: [...m.parts.filter((p): p is Atom => !('sep' in p)), ...(m.inner?.tail ? [m.inner.tail] : []), ...(m.hmacKey ? [m.hmacKey] : [])],
           parts: m.parts,
           ...(() => { const recipe = digestRecipe(m, j.value); return recipe ? { recipe } : {}; })(),
-          ...(() => {
-            const out = m.output === '十六进制（小写）' ? 'hex' as const : m.output === '十六进制（大写）' ? 'HEX' as const : m.output === 'Base64' ? 'base64' as const : null;
-            return !m.hmacKey && !m.inner && !m.slice && !m.kind.changes && out && Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name) ? { std: { alg: m.kind.name as DigestName, out } } : {};
-          })(),
+          ...(() => { const std = digestStdOf(m); return std ? { std } : {}; })(),
         } : null,
         kinds: r.kinds, tried: r.tried, ms: r.ms, timedOut: r.timedOut,
       };

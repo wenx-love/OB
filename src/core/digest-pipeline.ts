@@ -7,15 +7,28 @@
  *   - 代码（core/digest-inputs.ts）：摘要调用的实参各段——字面量写成常量，变量写成它作为哪个字段发出去；有一段写不成就不用代码的；
  *   - 重算找到的拼法：盐写成常量，单个字段写成字段，「只把值连起来」的参数串拆成它的各个字段（照它的先后）。
  *     参数串是这次请求里的全部参数，「固定的这几个参数」和「全部参数排好再拼」看不出来：记在 unsure 里，有它就不算定了。
- * 都只写标准摘要、不是 HMAC、没有套两层、没截取的；别的照原来的写法显示
+ * 都只写标准摘要、没有套两层、没截取的；别的照原来的写法显示。
+ * 2026-12-25：HMAC 也写，密钥是脚本里的字面量的才写（digestStdOf）。密钥是请求里的字段、由字段拼出来的，换一个请求就不一样，不能写成常量
  */
 import type { IrNode } from './algorithm-ir.js';
-import type { DigestName } from './algo-kit.js';
-import type { Atom } from './field-verdict.js';
+import { DIGESTS, type DigestName } from './algo-kit.js';
+import type { Atom, DigestMatch } from './field-verdict.js';
 import type { DigestCall } from './digest-inputs.js';
 
-export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64' }
+/** hmac：HMAC 的密钥（脚本里的字面量） */
+export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; hmac?: string }
 export type MatchPart = Atom | { sep: string };
+
+/** 重算对上的，能不能写成管线的摘要那一步：能的给出算法、输出写法、HMAC 的密钥；不能的（套两层、截取、改过常量、密钥不是字面量）null */
+export function digestStdOf(m: DigestMatch): DigestStd | null {
+  const out = m.output === '十六进制（小写）' ? 'hex' as const : m.output === '十六进制（大写）' ? 'HEX' as const : m.output === 'Base64' ? 'base64' as const : null;
+  if (!out || m.inner || m.slice || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  if (m.hmacKey && (m.hmacKey.kind !== 'salt' || !m.hmacKey.text)) return null;
+  return { alg: m.kind.name as DigestName, out, ...(m.hmacKey ? { hmac: m.hmacKey.text } : {}) };
+}
+/** 摘要那一步 */
+const digestNode = (std: DigestStd, nodes: IrNode[], ev: string): Extract<IrNode, { op: 'digest' }> =>
+  ({ op: 'digest', alg: std.alg, out: std.out, ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of: ofParts(nodes), ev });
 
 const ofParts = (nodes: IrNode[]): IrNode => (nodes.length === 1 ? nodes[0] : { op: 'concat', sep: '', parts: nodes });
 
@@ -36,7 +49,7 @@ export function pipelineFromCall(call: DigestCall, std: DigestStd, has: (name: s
     nodes.push({ op: 'field', name: p.field, ev: from + '，作为 ' + p.field + ' 发出' });
   }
   if (!nodes.length) return null;
-  return { op: 'digest', alg: std.alg, out: std.out, of: ofParts(nodes), ev: '代码里调用 ' + call.callee };
+  return digestNode(std, nodes, '代码里调用 ' + call.callee);
 }
 
 /** 重算找到的拼法写成管线；有写不成的一段（请求头、Cookie、路径、整段查询串、k=v 的串……）时 null */
@@ -55,11 +68,11 @@ export function pipelineFromMatch(parts: MatchPart[], std: DigestStd): IrNode | 
     return null;
   }
   if (!nodes.length) return null;
-  return { op: 'digest', alg: std.alg, out: std.out, of: ofParts(nodes), ev: '用请求里的值重算找到的拼法', ...(unsure.length ? { unsure } : {}) };
+  return { ...digestNode(std, nodes, '用请求里的值重算找到的拼法'), ...(unsure.length ? { unsure } : {}) };
 }
 
 /**
- * 管线写成一个公式：MD5("tuling" + _ts + page)，写成十六进制（小写）。常量写成带引号的字面量，字段写名字。
+ * 管线写成一个公式：MD5("tuling" + _ts + page)，写成十六进制（小写）；HMAC-SHA-256(密钥 = "…"，消息 = kw + page)。常量写成带引号的字面量，字段写名字。
  * 不是「摘要（常量、字段连起来）」这种形状时 null
  */
 export function pipelineFormula(root: IrNode): string | null {
@@ -72,5 +85,6 @@ export function pipelineFormula(root: IrNode): string | null {
     else if (p.op === 'field') text.push(p.name);
     else return null;
   }
-  return root.alg + '(' + text.join(' + ') + ')，写成' + (root.out === 'base64' ? ' Base64' : '十六进制（' + (root.out === 'HEX' ? '大写' : '小写') + '）');
+  const call = root.hmac !== undefined ? 'HMAC-' + root.alg + '(密钥 = ' + JSON.stringify(root.hmac) + '，消息 = ' + text.join(' + ') + ')' : root.alg + '(' + text.join(' + ') + ')';
+  return call + '，写成' + (root.out === 'base64' ? ' Base64' : '十六进制（' + (root.out === 'HEX' ? '大写' : '小写') + '）');
 }
