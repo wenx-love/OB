@@ -306,6 +306,7 @@ class Writer {
       case 'base64': this.runtime.add('obB64'); return { c: 'obB64(' + bytes(text(n.of), n.utf8) + ', ' + n.url + ', ' + n.pad + ')' };
       case 'hex': this.runtime.add('obHex'); return { c: 'obHex(' + bytes(text(n.of), n.utf8) + ', ' + n.upper + ')' };
       case 'xor': this.runtime.add('obXor'); return { c: 'obXor(' + text(n.of) + ', ' + lit(n.key) + ', ' + n.shift + ')' };
+      case 'slice': return { c: text(n.of) + '.slice(' + n.from + ', ' + n.to + ')' };
       case 'urlencode': return { c: 'encodeURIComponent(' + text(n.of) + ')' };
       case 'digest': {
         if (n.hmac !== undefined) {

@@ -17,7 +17,7 @@
  */
 import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
-import { variantsFromFindings } from './field-verdict.js';
+import { cutDigests, variantsFromFindings } from './field-verdict.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { samePipeline, timeSkewLimit } from './site-rules.js';
@@ -137,6 +137,7 @@ function describe(n: IrNode): string {
     case 'base64': return describe(n.of) + '的 Base64';
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
+    case 'slice': return describe(n.of) + '的第 ' + (n.from + 1) + '～' + n.to + ' 个字符';
     case 'digest': return describe(n.of) + '的 ' + (n.swap?.length ? '改过的 ' : n.hmac !== undefined ? 'HMAC-' : '') + n.alg;
     case 'time': return '发请求时的时间（' + (n.unit === 's' ? '秒' : n.whole ? '毫秒，到整秒' : '毫秒') + '）';
     default: return n.op;
@@ -846,6 +847,22 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
   return out;
 }
 
+/** 2026-12-25：别的都解释不了的十六进制，看是不是更长的摘要里截取的一段（来源同 digestOf；各次都从同一个位置取） */
+function cutDigestOf(T: Vals, c: Ctx): Cand[] {
+  const len = T[0].length, upper = /[A-F]/.test(T.join(''));
+  if (len % 2 || !T.every((v) => v.length === len && (upper ? /^[0-9A-F]+$/ : /^[0-9a-f]+$/).test(v))) return [];
+  const out: Cand[] = [];
+  for (const t of [...c.base, ...c.timed]) for (const alg of cutDigests(len / 2)) {
+    if (over(c)) return out;
+    const calc = (v: string): string => { const h = hexOf(DIGESTS[alg].fn(new TextEncoder().encode(v))); return upper ? h.toUpperCase() : h; };
+    const from = calc(t.vals[0]).indexOf(T[0]);
+    if (from < 0 || !t.vals.every((v, i) => calc(v).slice(from, from + len) === T[i])) continue;
+    const d: IrNode = { op: 'digest', alg, out: upper ? 'HEX' : 'hex', of: attach(t.node, t.notes), ev: describe(t.node) + '算 ' + alg + '，各次都含有这个值' };
+    out.push({ node: { op: 'slice', from, to: from + len, of: d, ev: '各次都是这个摘要的十六进制里的同一段' }, cost: t.cost + 3 + (t.notes.length - (t.over ?? 0)) * 5, ...(t.clocks ? { clocks: t.clocks } : {}), unknown: false });
+  }
+  return out;
+}
+
 /** 解释一组值（各样本一个）：拼接、往里剥一层、摘要；按代价排好，认不出的排在后面 */
 function explain(T: Vals, depth: number, c: Ctx): Cand[] {
   const mk = depth + '\u0002' + key(T);
@@ -865,6 +882,7 @@ function explain(T: Vals, depth: number, c: Ctx): Cand[] {
     if (!over(c)) all.push(...peelBase64(T, depth, c));
     if (!over(c)) all.push(...peelHex(T, depth, c));
     if (!over(c)) all.push(...peelXor(T, depth, c));
+    if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
   }
   const seen = new Set<string>();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => { const k = shape(x.node); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);

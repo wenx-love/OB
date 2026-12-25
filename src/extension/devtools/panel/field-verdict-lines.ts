@@ -331,7 +331,7 @@ export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, 
   // 二进制的值（整段请求体）：头尾的字节也是值的一部分，不去
   const v = isBinaryString(f.value) ? f.value : f.value.trim();
   const hexish = /^[0-9a-f]+$/i.test(v);
-  const search = await localTry<CallSearch>({ job: 'match-calls', value: v, calls, findings, maxMs: 2500, slice: hexish && v.length % 2 === 0 && !digestsOfSize(v.length / 2).length }, 'field', '加密方式核对：对记录到的加密调用出错');
+  const search = await localTry<CallSearch>({ job: 'match-calls', value: v, calls, findings, maxMs: 2500, slice: hexish && v.length % 2 === 0 && (digestsOfSize(v.length / 2).length ? 'after' as const : true) }, 'field', '加密方式核对：对记录到的加密调用出错');
   if (!alive()) return null;
   // 2026-12-08 birdreport：消息里有请求体加密前的明文时，标成「请求体加密前的明文」（原来标的是碰巧读到它的那次调用的变量）
   const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(wireFieldsOf(r), { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];

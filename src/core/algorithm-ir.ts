@@ -67,6 +67,8 @@ export type IrNode =
   | { op: 'xor'; key: string; shift: number; of: IrNode; ev?: string; unsure?: string[] }
   /** 2026-12-14 第 5 步：转成字节（utf8：按 UTF-8；否则每个字符当一个字节）再写成十六进制（upper：大写） */
   | { op: 'hex'; utf8: boolean; upper: boolean; of: IrNode; ev?: string; unsure?: string[] }
+  /** 2026-12-25：取第 from + 1 到第 to 个字符（摘要的十六进制截短的写法：md5(x).substr(8, 16)） */
+  | { op: 'slice'; from: number; to: number; of: IrNode; ev?: string; unsure?: string[] }
   /** 放进地址里时的 URL 编码（encodeURIComponent） */
   | { op: 'urlencode'; of: IrNode; ev?: string; unsure?: string[] }
   /**
@@ -178,6 +180,12 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
       break;
     }
     case 'urlencode': v = encodeURIComponent(asText(evalNode(n.of, s, run, trace))); break;
+    case 'slice': {
+      const x = asText(evalNode(n.of, s, run, trace));
+      if (n.from < 0 || n.to <= n.from || x.length < n.to) throw new IrError('不够长，取不到第 ' + (n.from + 1) + '～' + n.to + ' 个字符');
+      v = x.slice(n.from, n.to);
+      break;
+    }
     case 'hex': {
       const x = asText(evalNode(n.of, s, run, trace));
       let bytes: number[];
@@ -291,6 +299,7 @@ export function stepText(n: IrNode, no: Map<IrNode, number>, ascii?: (n: IrNode)
     case 'concat': return '用 ' + q(n.sep) + ' 把第 ' + n.parts.map((p) => no.get(p)).join('、') + ' 步连起来';
     case 'xor': return '第 ' + no.get(n.of) + ' 步逐字符和密钥 ' + q(n.key) + (n.shift ? '（从第 ' + (n.shift + 1) + ' 个字符起）' : '') + '循环异或';
     case 'urlencode': return '第 ' + no.get(n.of) + ' 步 URL 编码（放进地址里）';
+    case 'slice': return '取第 ' + no.get(n.of) + ' 步的第 ' + (n.from + 1) + '～' + n.to + ' 个字符';
     case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 && ascii?.(n) ? '' : n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + (n.utf8 && ascii?.(n) ? '；' + SAME_BYTES : '') + '）';
     case 'digest': return '第 ' + no.get(n.of) + ' 步按 ' + (n.enc === 'utf16le' ? 'UTF-16（小端，每个字符两个字节）转成字节算' : 'UTF-8 转成字节算')
       + (n.swap?.length ? '改过的 ' + n.alg + '（' + swapText(n.swap) + '，别的常量与标准相同）' : n.hmac !== undefined ? ' HMAC-' + n.alg + '（密钥 ' + q(n.hmac) + '）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');

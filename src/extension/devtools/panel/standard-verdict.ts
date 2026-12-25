@@ -4,7 +4,7 @@
 import { type WireField } from '../../../core/semantic-names.js';
 import { type FieldWriter } from '../../../core/field-writers.js';
 import { type CryptoFinding } from '../../../core/crypto-detect.js';
-import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../../core/field-verdict.js';
+import { valueShape, canBeDigest, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../../core/field-verdict.js';
 import { detectCharArith, type CharArithConst } from '../../../core/char-arith.js';
 import { detectCustomJsonEnvelope } from '../../../core/custom-envelope.js';
 import { groupAlgorithmDetails } from '../algorithm-card.js';
@@ -62,8 +62,7 @@ async function nearLiterals(p: Prepared, value: string, salts: Atom[], shapes: s
  * 导出这一轮要知道输入是怎么由请求拼成的，导出时在这里只重算摘要、记下拼法，不写任何显示
  */
 export async function noteDigest(r: NetworkRequestInfo, f: WireField, prepared: Prepared[], alive: () => boolean): Promise<void> {
-  const shape = valueShape(f.value), n = shape.bytes?.length ?? 0;
-  if (!shape.enc || (n !== 8 && !digestsOfSize(n).length)) return;
+  if (!canBeDigest(valueShape(f.value))) return;
   const salts: Atom[] = [], shapes: string[][] = [], saltAt = new Map<string, SaltSpot>();
   for (const p of prepared.slice(0, 8)) { await nearLiterals(p, f.value, salts, shapes, saltAt); if (!alive()) return; }
   const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(wireFieldsOf(r), { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];

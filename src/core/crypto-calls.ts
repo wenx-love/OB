@@ -263,9 +263,10 @@ function looseBytes(v: string): Bytes | null {
 
 /**
  * 记录到的调用里，哪一次算出了 value。calls 按「最可能」排好（发这次请求之前、离得最近的在前），找到重算对上的就停。
- * slice：value 可能只是摘要十六进制里的一段（请求头的名字、截短的签名）——各种摘要都算，在十六进制里找
+ * slice：value 可能只是摘要十六进制里的一段（请求头的名字、截短的签名）——各种摘要都算，在十六进制里找。
+ * 'after'（2026-12-25）：值正好也是一种摘要的长度（SHA-256 取前 32 个字符和 MD5 一样长），整段的都对不上再找一段
  */
-export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?: DigestKind[]; maxMs?: number; slice?: boolean } = {}): CallSearch {
+export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?: DigestKind[]; maxMs?: number; slice?: boolean | 'after' } = {}): CallSearch {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 2500;
   const res: CallSearch = { matches: [], calls: 0, tried: 0, kinds: [], timedOut: false };
@@ -322,6 +323,10 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
     const at = h.indexOf(lower);
     return at >= 0 ? { output: /[A-F]/.test(v) ? '十六进制（大写）' : '十六进制（小写）', slice: { from: at, to: at + lower.length, of: h.length } } : null;
   };
+  const asFull = full.map((k) => [k, true] as [DigestKind, boolean]), asCut = sliced.map((k) => [k, false] as [DigestKind, boolean]);
+  const passes = (opts.slice === 'after' ? [asFull, asCut] : [[...asFull, ...asCut]]).filter((x) => x.length);
+  for (const [turn, kinds] of passes.entries()) {
+  if (turn && res.matches.length) break;
   const seenArgs = new Set<string>();
   for (const c of calls) {
     if (Date.now() - t0 > maxMs) { res.timedOut = true; break; }
@@ -331,10 +336,9 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
     const sig = args.map((x) => (x.a.s !== undefined ? 's' + x.a.s : 'h' + x.a.h)).join('\u0001');
     if (seenArgs.has(sig)) continue;
     seenArgs.add(sig);
-    res.calls++;
+    if (!turn) res.calls++;
     const forms = args.map((x) => ({ i: x.i, list: bytesOf(x.a) }));
     let hit: CallMatch | null = null;
-    const kinds: [DigestKind, boolean][] = [...full.map((k) => [k, true] as [DigestKind, boolean]), ...sliced.map((k) => [k, false] as [DigestKind, boolean])];
     outer:
     for (const [k, isFull] of kinds) {
       // 单个参数的摘要
@@ -353,6 +357,7 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
       if (Date.now() - t0 > maxMs) { res.timedOut = true; break; }
     }
     if (hit) { res.matches.push(hit); break; }
+  }
   }
   return res;
 }

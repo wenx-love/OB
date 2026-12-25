@@ -289,6 +289,8 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
     const of = c(n.of);
     return keepUnsure(of ? { op: 'hex', utf8: n.utf8, upper: n.upper, of } : null, n);
   },
+  // 2026-12-25：截取的一段
+  slice: (n, c) => { const of = int(n.from, 0) && int(n.to, 1) && (n.to as number) > (n.from as number) && (n.to as number) <= MAX_STR ? c(n.of) : null; return keepUnsure(of ? { op: 'slice', from: n.from as number, to: n.to as number, of } : null, n); },
   urlencode: (n, c) => { const of = c(n.of); return keepUnsure(of ? { op: 'urlencode', of } : null, n); },
   // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
   digest: (n, c) => {
@@ -403,7 +405,7 @@ const fullSample = (s: TimeSample | undefined): IrSample | null => (s && typeof 
 /** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 / 十六进制 → xor → concat 里的 time。拿不到时 null */
 const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 摘要那一步写出来固定几个字符（十六进制、Base64）：和时间直接连着时按长度切开（不然摘要末尾的数字会算进时间） */
-const digestWidth = (n: IrNode): number | null => (n.op === 'digest' ? (n.out === 'base64' ? Math.ceil(DIGESTS[n.alg].size / 3) * 4 : DIGESTS[n.alg].size * 2) : null);
+const digestWidth = (n: IrNode): number | null => (n.op === 'slice' ? n.to - n.from : n.op === 'digest' ? (n.out === 'base64' ? Math.ceil(DIGESTS[n.alg].size / 3) * 4 : DIGESTS[n.alg].size * 2) : null);
 /** 这一步（和它里面的几层）有没有时间那一步 */
 const hasTime = (n: IrNode): boolean => n.op === 'time' || ('of' in n && hasTime(n.of)) || (n.op === 'concat' && n.parts.some(hasTime));
 

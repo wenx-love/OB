@@ -58900,9 +58900,9 @@ function zlibInflate(b) {
 }
 function digestStdOf(m) {
   const out = m.output === "十六进制（小写）" ? "hex" : m.output === "十六进制（大写）" ? "HEX" : m.output === "Base64" ? "base64" : null;
-  if (!out || m.inner || m.slice || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  if (!out || m.inner || m.slice && out === "base64" || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
   if (m.hmacKey && (m.hmacKey.kind !== "salt" || !m.hmacKey.text)) return null;
-  return { alg: m.kind.name, out, ...m.hmacKey ? { hmac: m.hmacKey.text } : {} };
+  return { alg: m.kind.name, out, ...m.hmacKey ? { hmac: m.hmacKey.text } : {}, ...m.slice ? { slice: { ...m.slice } } : {} };
 }
 const HOLES_MAX = 5;
 const SHAPES_MAX = 80;
@@ -62327,6 +62327,9 @@ const BY_SIZE = { 4: ["CRC32"], 16: ["MD5"], 20: ["SHA-1"], 28: ["SHA-224"], 32:
 function digestsOfSize(bytes) {
   return BY_SIZE[bytes] ?? [];
 }
+const MIN_CUT_BYTES = 8;
+const CUT_FROM = ["MD5", "SHA-1", "SHA-256", "SM3", "SHA-224", "SHA-384", "SHA-512"];
+const cutDigests = (bytes) => bytes < MIN_CUT_BYTES ? [] : CUT_FROM.filter((n) => DIGESTS[n].size > bytes);
 const kindOf$1 = (n) => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
 function hmacWith$1(k, key2, msg) {
   let kk = key2.length > k.block ? k.fn(key2) : key2;
@@ -62409,10 +62412,24 @@ function orderedSubsets(items, maxLen) {
   return out;
 }
 function recomputeDigest(value, atoms, extra = [], opts = {}) {
+  const shape2 = valueShape(value);
+  if (!shape2.bytes || !shape2.enc) return { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
+  const n = shape2.bytes.length, hexed = shape2.enc === "hex" || shape2.enc === "HEX";
+  const whole = [...digestsOfSize(n).map(kindOf$1), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
+  if (hexed && n === 8) whole.push({ k: kindOf$1("MD5"), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
+  const first = digestPass(value, shape2, atoms, whole, opts);
+  if (first.match || !hexed) return first;
+  const had = new Set(whole.map((x) => x.k.name));
+  const cut = [...cutDigests(n).map(kindOf$1), ...cutDigests(n).length ? extra.filter((k) => k.size > n) : []].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
+  if (!cut.length) return first;
+  const maxMs = opts.maxMs ?? 1500;
+  const second = digestPass(value, shape2, atoms, cut, { ...opts, maxMs: whole.length ? Math.min(maxMs, 800) : maxMs });
+  return { match: second.match, kinds: [...first.kinds, ...second.kinds], tried: first.tried + second.tried, ms: first.ms + second.ms, timedOut: first.timedOut || second.timedOut };
+}
+function digestPass(value, shape2, atoms, kinds, opts) {
   let t0 = Date.now();
   const began = t0;
   const maxMs = opts.maxMs ?? 1500;
-  const shape2 = valueShape(value);
   const res = { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
   const done = (m2) => {
     res.match = m2;
@@ -62421,8 +62438,6 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   };
   if (!shape2.bytes || !shape2.enc) return done(null);
   const want = shape2.bytes, n = want.length;
-  const kinds = [...digestsOfSize(n).map(kindOf$1), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
-  if ((shape2.enc === "hex" || shape2.enc === "HEX") && n === 8) kinds.push({ k: kindOf$1("MD5"), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
   res.kinds = kinds.map((x) => x.k.name + (x.sliced ? "（取一段）" : ""));
   if (!kinds.length) return done(null);
   const output = shape2.enc === "hex" ? "十六进制（小写）" : shape2.enc === "HEX" ? "十六进制（大写）" : shape2.enc === "base64url" ? "Base64（URL 写法）" : "Base64";
@@ -62457,8 +62472,9 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
     return o;
   };
   let ticks = 0;
+  const every = kinds.length > 3 ? 15 : 255;
   const late = () => {
-    if ((++ticks & 255) === 0 && Date.now() - t0 > maxMs) res.timedOut = true;
+    if ((++ticks & every) === 0 && Date.now() - t0 > maxMs) res.timedOut = true;
     return res.timedOut;
   };
   const tryMsg = (parts, msg, hmacKey) => {
@@ -62470,7 +62486,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
         continue;
       }
       const at2 = hexOf(d).indexOf(wantHex);
-      if (at2 >= 0 && at2 % 2 === 0) return { kind: k, parts, output, slice: { from: at2, to: at2 + wantHex.length }, ...hmacKey ? { hmacKey } : {} };
+      if (at2 >= 0) return { kind: k, parts, output, slice: { from: at2, to: at2 + wantHex.length }, ...hmacKey ? { hmacKey } : {} };
     }
     return null;
   };
@@ -63519,48 +63535,52 @@ function matchCalls(value, calls, opts = {}) {
     const at2 = h.indexOf(lower);
     return at2 >= 0 ? { output: /[A-F]/.test(v) ? "十六进制（大写）" : "十六进制（小写）", slice: { from: at2, to: at2 + lower.length, of: h.length } } : null;
   };
-  const seenArgs = /* @__PURE__ */ new Set();
-  for (const c of calls) {
-    if (Date.now() - t0 > maxMs) {
-      res.timedOut = true;
-      break;
-    }
-    const args = c.args.map((a, i) => ({ a, i })).filter((x) => (x.a.s ?? x.a.h ?? "").length <= MAX_ARG && (typeof x.a.s === "string" || typeof x.a.h === "string")).slice(0, 10);
-    if (!args.length) continue;
-    const sig = args.map((x) => x.a.s !== void 0 ? "s" + x.a.s : "h" + x.a.h).join("");
-    if (seenArgs.has(sig)) continue;
-    seenArgs.add(sig);
-    res.calls++;
-    const forms = args.map((x) => ({ i: x.i, list: bytesOf(x.a) }));
-    let hit = null;
-    const kinds = [...full.map((k) => [k, true]), ...sliced.map((k) => [k, false])];
-    outer:
-      for (const [k, isFull] of kinds) {
-        for (const m of forms) for (const mb of m.list) {
-          const got = check(k, k.fn(mb.b), isFull);
-          if (got) {
-            hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, msg: m.i, msgAs: mb.as, ...got };
-            break outer;
-          }
-        }
-        for (const m of forms) for (const ky of forms) {
-          if (m.i === ky.i) continue;
-          for (const mb of m.list) for (const kb of ky.list) {
-            const got = check(k, hmacWith(k, kb.b, mb.b), isFull);
+  const asFull = full.map((k) => [k, true]), asCut = sliced.map((k) => [k, false]);
+  const passes = (opts.slice === "after" ? [asFull, asCut] : [[...asFull, ...asCut]]).filter((x) => x.length);
+  for (const [turn, kinds] of passes.entries()) {
+    if (turn && res.matches.length) break;
+    const seenArgs = /* @__PURE__ */ new Set();
+    for (const c of calls) {
+      if (Date.now() - t0 > maxMs) {
+        res.timedOut = true;
+        break;
+      }
+      const args = c.args.map((a, i) => ({ a, i })).filter((x) => (x.a.s ?? x.a.h ?? "").length <= MAX_ARG && (typeof x.a.s === "string" || typeof x.a.h === "string")).slice(0, 10);
+      if (!args.length) continue;
+      const sig = args.map((x) => x.a.s !== void 0 ? "s" + x.a.s : "h" + x.a.h).join("");
+      if (seenArgs.has(sig)) continue;
+      seenArgs.add(sig);
+      if (!turn) res.calls++;
+      const forms = args.map((x) => ({ i: x.i, list: bytesOf(x.a) }));
+      let hit = null;
+      outer:
+        for (const [k, isFull] of kinds) {
+          for (const m of forms) for (const mb of m.list) {
+            const got = check(k, k.fn(mb.b), isFull);
             if (got) {
-              hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, hmac: true, msg: m.i, key: ky.i, msgAs: mb.as, keyAs: kb.as, ...got };
+              hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, msg: m.i, msgAs: mb.as, ...got };
               break outer;
             }
           }
+          for (const m of forms) for (const ky of forms) {
+            if (m.i === ky.i) continue;
+            for (const mb of m.list) for (const kb of ky.list) {
+              const got = check(k, hmacWith(k, kb.b, mb.b), isFull);
+              if (got) {
+                hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, hmac: true, msg: m.i, key: ky.i, msgAs: mb.as, keyAs: kb.as, ...got };
+                break outer;
+              }
+            }
+          }
+          if (Date.now() - t0 > maxMs) {
+            res.timedOut = true;
+            break;
+          }
         }
-        if (Date.now() - t0 > maxMs) {
-          res.timedOut = true;
-          break;
-        }
+      if (hit) {
+        res.matches.push(hit);
+        break;
       }
-    if (hit) {
-      res.matches.push(hit);
-      break;
     }
   }
   return res;
@@ -68762,6 +68782,12 @@ function evalNode(n, s, run, trace) {
     case "urlencode":
       v = encodeURIComponent(asText(evalNode(n.of, s, run, trace)));
       break;
+    case "slice": {
+      const x = asText(evalNode(n.of, s, run, trace));
+      if (n.from < 0 || n.to <= n.from || x.length < n.to) throw new IrError("不够长，取不到第 " + (n.from + 1) + "～" + n.to + " 个字符");
+      v = x.slice(n.from, n.to);
+      break;
+    }
     case "hex": {
       const x = asText(evalNode(n.of, s, run, trace));
       let bytes;
@@ -69004,6 +69030,8 @@ function describe(n) {
       return describe(n.of) + "的 URL 编码";
     case "hex":
       return describe(n.of) + "的十六进制";
+    case "slice":
+      return describe(n.of) + "的第 " + (n.from + 1) + "～" + n.to + " 个字符";
     case "digest":
       return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : n.hmac !== void 0 ? "HMAC-" : "") + n.alg;
     case "time":
@@ -69656,6 +69684,23 @@ function digestOf(T, depth, c) {
   }
   return out;
 }
+function cutDigestOf(T, c) {
+  const len = T[0].length, upper = /[A-F]/.test(T.join(""));
+  if (len % 2 || !T.every((v) => v.length === len && (upper ? /^[0-9A-F]+$/ : /^[0-9a-f]+$/).test(v))) return [];
+  const out = [];
+  for (const t2 of [...c.base, ...c.timed]) for (const alg of cutDigests(len / 2)) {
+    if (over(c)) return out;
+    const calc = (v) => {
+      const h = hexOf(DIGESTS[alg].fn(new TextEncoder().encode(v)));
+      return upper ? h.toUpperCase() : h;
+    };
+    const from = calc(t2.vals[0]).indexOf(T[0]);
+    if (from < 0 || !t2.vals.every((v, i) => calc(v).slice(from, from + len) === T[i])) continue;
+    const d = { op: "digest", alg, out: upper ? "HEX" : "hex", of: attach(t2.node, t2.notes), ev: describe(t2.node) + "算 " + alg + "，各次都含有这个值" };
+    out.push({ node: { op: "slice", from, to: from + len, of: d, ev: "各次都是这个摘要的十六进制里的同一段" }, cost: t2.cost + 3 + (t2.notes.length - (t2.over ?? 0)) * 5, ...t2.clocks ? { clocks: t2.clocks } : {}, unknown: false });
+  }
+  return out;
+}
 function explain(T, depth, c) {
   const mk = depth + "" + key(T);
   const had = c.memo.get(mk);
@@ -69673,6 +69718,7 @@ function explain(T, depth, c) {
     if (!over(c)) all.push(...peelBase64(T, depth, c));
     if (!over(c)) all.push(...peelHex(T, depth, c));
     if (!over(c)) all.push(...peelXor(T, depth, c));
+    if (!over(c) && all.every((x) => x.unknown)) all.push(...cutDigestOf(T, c));
   }
   const seen = /* @__PURE__ */ new Set();
   const out = all.sort((a, b) => Number(a.unknown) - Number(b.unknown) || a.cost - b.cost).filter((x) => {

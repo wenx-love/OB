@@ -97,7 +97,7 @@ export type LocalJob =
   /** 开始记录要的全部（2026-12-17）：认出的加密函数、名字像的那些各自调用的函数、按写法挑出的函数，只解析一遍 */
   | { job: 'record-scan'; code: string; entries: boolean; shapes: boolean }
   /** 记录到的加密调用里，哪一次算出了 value（返回值就是它，或拿参数在本地重算出了它）；findings：改过常量的摘要一并试 */
-  | { job: 'match-calls'; value: string; calls: RecordedCall[]; findings: CryptoFinding[][]; maxMs: number; slice: boolean }
+  | { job: 'match-calls'; value: string; calls: RecordedCall[]; findings: CryptoFinding[][]; maxMs: number; slice: boolean | 'after' }
   /** 这些位置各自对应的函数和它调用的函数（从写字段的函数往里追） */
   | { job: 'trace-fns'; code: string; at: { offset: number; end?: number; mode: 'write' | 'body' | 'loc' }[] }
   /** 名字是运行时算出来的请求头写入 */

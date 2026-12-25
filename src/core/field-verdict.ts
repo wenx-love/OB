@@ -131,6 +131,18 @@ export function valueShape(value: string, near?: number): ValueShape {
 /** 输出是这么多字节的标准摘要（只用来决定去重算哪几种，不是结论） */
 const BY_SIZE: Record<number, DigestName[]> = { 4: ['CRC32'], 16: ['MD5'], 20: ['SHA-1'], 28: ['SHA-224'], 32: ['SHA-256', 'SM3'], 48: ['SHA-384'], 64: ['SHA-512'] };
 export function digestsOfSize(bytes: number): DigestName[] { return BY_SIZE[bytes] ?? []; }
+/**
+ * 2026-12-25：十六进制的值也可能是摘要里截取的一段（md5(x).substr(0, 20)、sha256(x).slice(0, 32)）。
+ * 至少 8 个字节（16 个字符、64 位）才算：几十万次重算里碰巧相同的可能可以不计
+ */
+const MIN_CUT_BYTES = 8;
+const CUT_FROM: DigestName[] = ['MD5', 'SHA-1', 'SHA-256', 'SM3', 'SHA-224', 'SHA-384', 'SHA-512'];
+export const cutDigests = (bytes: number): DigestName[] => (bytes < MIN_CUT_BYTES ? [] : CUT_FROM.filter((n) => DIGESTS[n].size > bytes));
+/** 这个值的长度值不值得拿摘要去重算：正好是一种摘要的长度，或者是十六进制、可能是截取的一段 */
+export function canBeDigest(shape: ValueShape): boolean {
+  const n = shape.bytes?.length ?? 0;
+  return !!shape.enc && (!!digestsOfSize(n).length || ((shape.enc === 'hex' || shape.enc === 'HEX') && !!cutDigests(n).length));
+}
 
 /** 要重算的一种摘要：标准的，或把几个常量换掉的 */
 export interface DigestKind {
@@ -366,17 +378,32 @@ function orderedSubsets<T>(items: T[], maxLen: number): T[][] {
  * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试
  */
 export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], opts: { maxMs?: number; shapes?: readonly string[][] } = {}): DigestSearch {
+  const shape = valueShape(value);
+  if (!shape.bytes || !shape.enc) return { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
+  const n = shape.bytes.length, hexed = shape.enc === 'hex' || shape.enc === 'HEX';
+  // 输出正好这么长的；十六进制且只有 8 个字节（16 个字符）时，最常见的是 MD5 的十六进制里取的一段
+  const whole: TryKind[] = [...digestsOfSize(n).map(kindOf), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
+  if (hexed && n === 8) whole.push({ k: kindOf('MD5'), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
+  const first = digestPass(value, shape, atoms, whole, opts);
+  if (first.match || !hexed) return first;
+  // 2026-12-25：整段的都对不上，再试更长的摘要里截取的一段。另给时间，不占整段的：普通的 MD5 签名找得和以前一样快
+  const had = new Set(whole.map((x) => x.k.name));
+  const cut: TryKind[] = [...cutDigests(n).map(kindOf), ...(cutDigests(n).length ? extra.filter((k) => k.size > n) : [])].filter((k) => !had.has(k.name)).map((k) => ({ k, sliced: true }));
+  if (!cut.length) return first;
+  const maxMs = opts.maxMs ?? 1500;
+  const second = digestPass(value, shape, atoms, cut, { ...opts, maxMs: whole.length ? Math.min(maxMs, 800) : maxMs });
+  return { match: second.match, kinds: [...first.kinds, ...second.kinds], tried: first.tried + second.tried, ms: first.ms + second.ms, timedOut: first.timedOut || second.timedOut };
+}
+interface TryKind { k: DigestKind; sliced: boolean }
+/** 用这几种摘要把各种拼法试一遍 */
+function digestPass(value: string, shape: ValueShape, atoms: Atom[], kinds: TryKind[], opts: { maxMs?: number; shapes?: readonly string[][] }): DigestSearch {
   let t0 = Date.now();
   const began = t0;
   const maxMs = opts.maxMs ?? 1500;
-  const shape = valueShape(value);
   const res: DigestSearch = { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
   const done = (m: DigestMatch | null): DigestSearch => { res.match = m; res.ms = Date.now() - began; return res; };
   if (!shape.bytes || !shape.enc) return done(null);
   const want = shape.bytes, n = want.length;
-  // 输出正好这么长的；十六进制且只有 8 个字节（16 个字符）时，也可能是 MD5 的十六进制里取的一段
-  const kinds: { k: DigestKind; sliced: boolean }[] = [...digestsOfSize(n).map(kindOf), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
-  if ((shape.enc === 'hex' || shape.enc === 'HEX') && n === 8) kinds.push({ k: kindOf('MD5'), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
   res.kinds = kinds.map((x) => x.k.name + (x.sliced ? '（取一段）' : ''));
   if (!kinds.length) return done(null);
   const output = shape.enc === 'hex' ? '十六进制（小写）' : shape.enc === 'HEX' ? '十六进制（大写）' : shape.enc === 'base64url' ? 'Base64（URL 写法）' : 'Base64';
@@ -394,7 +421,9 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
     return o;
   };
   let ticks = 0;
-  const late = (): boolean => { if ((++ticks & 255) === 0 && Date.now() - t0 > maxMs) res.timedOut = true; return res.timedOut; };
+  // 一次要算好几种摘要的（截取的那一遍，里面有慢的 SHA-512）勤看钟，不然会超出给它的时间一大截
+  const every = kinds.length > 3 ? 15 : 255;
+  const late = (): boolean => { if ((++ticks & every) === 0 && Date.now() - t0 > maxMs) res.timedOut = true; return res.timedOut; };
   /** 这段输入用每一种摘要算一次（可以带 HMAC 的密钥、套两层） */
   const tryMsg = (parts: (Atom | { sep: string })[], msg: Bytes, hmacKey?: Atom): DigestMatch | null => {
     for (const { k, sliced } of kinds) {
@@ -402,7 +431,7 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
       const d = hmacKey ? hmacWith(k, B(hmacKey), msg) : k.fn(msg);
       if (!sliced) { if (same(d)) return { kind: k, parts, output, ...(hmacKey ? { hmacKey } : {}) }; continue; }
       const at = hexOf(d).indexOf(wantHex);
-      if (at >= 0 && at % 2 === 0) return { kind: k, parts, output, slice: { from: at, to: at + wantHex.length }, ...(hmacKey ? { hmacKey } : {}) };
+      if (at >= 0) return { kind: k, parts, output, slice: { from: at, to: at + wantHex.length }, ...(hmacKey ? { hmacKey } : {}) };
     }
     return null;
   };

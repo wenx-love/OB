@@ -7,7 +7,7 @@
  *   - 代码（core/digest-inputs.ts）：摘要调用的实参各段——字面量写成常量，变量写成它作为哪个字段发出去；有一段写不成就不用代码的；
  *   - 重算找到的拼法：盐写成常量，单个字段写成字段，「只把值连起来」的参数串拆成它的各个字段（照它的先后）。
  *     参数串是这次请求里的全部参数，「固定的这几个参数」和「全部参数排好再拼」看不出来：记在 unsure 里，有它就不算定了。
- * 都只写标准摘要、没有套两层、没截取的；别的照原来的写法显示。
+ * 都只写标准摘要、没有套两层的；别的照原来的写法显示。截取了十六进制里一段的，摘要后面加一步 slice（2026-12-25）。
  * 2026-12-25：HMAC 也写，密钥是脚本里的字面量的才写（digestStdOf）。密钥是请求里的字段、由字段拼出来的，换一个请求就不一样，不能写成常量
  */
 import type { IrNode } from './algorithm-ir.js';
@@ -15,20 +15,22 @@ import { DIGESTS, type DigestName } from './algo-kit.js';
 import type { Atom, DigestMatch } from './field-verdict.js';
 import type { DigestCall } from './digest-inputs.js';
 
-/** hmac：HMAC 的密钥（脚本里的字面量） */
-export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; hmac?: string }
+/** hmac：HMAC 的密钥（脚本里的字面量）；slice：只取十六进制里的一段 */
+export interface DigestStd { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; hmac?: string; slice?: { from: number; to: number } }
 export type MatchPart = Atom | { sep: string };
 
-/** 重算对上的，能不能写成管线的摘要那一步：能的给出算法、输出写法、HMAC 的密钥；不能的（套两层、截取、改过常量、密钥不是字面量）null */
+/** 重算对上的，能不能写成管线的摘要那一步：能的给出算法、输出写法、HMAC 的密钥；不能的（套两层、改过常量、密钥不是字面量）null */
 export function digestStdOf(m: DigestMatch): DigestStd | null {
   const out = m.output === '十六进制（小写）' ? 'hex' as const : m.output === '十六进制（大写）' ? 'HEX' as const : m.output === 'Base64' ? 'base64' as const : null;
-  if (!out || m.inner || m.slice || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
+  if (!out || m.inner || (m.slice && out === 'base64') || m.kind.changes || !Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name)) return null;
   if (m.hmacKey && (m.hmacKey.kind !== 'salt' || !m.hmacKey.text)) return null;
-  return { alg: m.kind.name as DigestName, out, ...(m.hmacKey ? { hmac: m.hmacKey.text } : {}) };
+  return { alg: m.kind.name as DigestName, out, ...(m.hmacKey ? { hmac: m.hmacKey.text } : {}), ...(m.slice ? { slice: { ...m.slice } } : {}) };
 }
-/** 摘要那一步 */
-const digestNode = (std: DigestStd, nodes: IrNode[], ev: string): Extract<IrNode, { op: 'digest' }> =>
-  ({ op: 'digest', alg: std.alg, out: std.out, ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of: ofParts(nodes), ev });
+/** 摘要那一步；截取的后面再加一步 */
+function digestNode(std: DigestStd, nodes: IrNode[], ev: string, unsure: string[] = []): IrNode {
+  const d: IrNode = { op: 'digest', alg: std.alg, out: std.out, ...(std.hmac !== undefined ? { hmac: std.hmac } : {}), of: ofParts(nodes), ev, ...(unsure.length ? { unsure } : {}) };
+  return std.slice ? { op: 'slice', from: std.slice.from, to: std.slice.to, of: d, ev: '值是这个摘要的十六进制里的一段' } : d;
+}
 
 const ofParts = (nodes: IrNode[]): IrNode => (nodes.length === 1 ? nodes[0] : { op: 'concat', sep: '', parts: nodes });
 
@@ -68,14 +70,15 @@ export function pipelineFromMatch(parts: MatchPart[], std: DigestStd): IrNode | 
     return null;
   }
   if (!nodes.length) return null;
-  return { ...digestNode(std, nodes, '用请求里的值重算找到的拼法'), ...(unsure.length ? { unsure } : {}) };
+  return digestNode(std, nodes, '用请求里的值重算找到的拼法', unsure);
 }
 
 /**
  * 管线写成一个公式：MD5("tuling" + _ts + page)，写成十六进制（小写）；HMAC-SHA-256(密钥 = "…"，消息 = kw + page)。常量写成带引号的字面量，字段写名字。
  * 不是「摘要（常量、字段连起来）」这种形状时 null
  */
-export function pipelineFormula(root: IrNode): string | null {
+export function pipelineFormula(whole: IrNode): string | null {
+  const root = whole.op === 'slice' ? whole.of : whole;
   // 2026-12-14（match/1）：按 UTF-16 转字节的、常量改过的写不成 MD5(…) 这种公式（会被当成标准的），不写，照步骤列
   if (root.op !== 'digest' || root.enc || root.swap?.length) return null;
   const parts = root.of.op === 'concat' && root.of.sep === '' ? root.of.parts : [root.of];
@@ -86,5 +89,5 @@ export function pipelineFormula(root: IrNode): string | null {
     else return null;
   }
   const call = root.hmac !== undefined ? 'HMAC-' + root.alg + '(密钥 = ' + JSON.stringify(root.hmac) + '，消息 = ' + text.join(' + ') + ')' : root.alg + '(' + text.join(' + ') + ')';
-  return call + '，写成' + (root.out === 'base64' ? ' Base64' : '十六进制（' + (root.out === 'HEX' ? '大写' : '小写') + '）');
+  return call + (whole.op === 'slice' ? ' 的十六进制的第 ' + (whole.from + 1) + '～' + whole.to + ' 个字符' : '') + '，写成' + (root.out === 'base64' ? ' Base64' : '十六进制（' + (root.out === 'HEX' ? '大写' : '小写') + '）');
 }
