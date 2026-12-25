@@ -525,6 +525,7 @@ function evalBlocks(scopePath: NodePath, name: string, newName?: string): boolea
   return info.unknown || info.names.has(name) || (!!newName && info.names.has(newName));
 }
 
+const SAME_NAME = '原名就是这个名字';
 /**
  * toOriginal：派生源码偏移 → 原文偏移（与还原视图的 mapStart 一致）。
  * 只改名：声明不在脚本顶层（顶层变量是全局对象的属性，别的脚本可能按名字用它）、作用域里没有直接 eval / with、
@@ -563,13 +564,17 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
       else if (evalBlocks(b.scope.path, item.original, item.name)) reason = '作用域里有 eval 或 with，可能按名字引用它';
       else {
         let n = item.name;
-        for (let i = 2; used.has(n); i++) n = item.name + i;
-        used.add(n);
-        b.scope.rename(item.original, n);
-        renamedTo = n;
+        // 2026-12-25：原名就是这个名字（没混淆的 rsaEncrypt、key）：留着，不改成 rsaEncrypt2
+        for (let i = 2; n !== item.original && used.has(n); i++) n = item.name + i;
+        if (n === item.original) reason = SAME_NAME;
+        else {
+          used.add(n);
+          b.scope.rename(item.original, n);
+          renamedTo = n;
+        }
       }
     }
-    const head = item.status === 'named'
+    const head = reason === SAME_NAME ? (item.status === 'named' ? '' : (item.basis ?? '推测（按代码结构）') + '：') : item.status === 'named'
       ? (renamedTo ? '原名 ' + item.original + '：' : '阅读名 ' + item.name + '（未改名：' + reason + '）：')
       : item.status === 'structural'
         ? (renamedTo ? '原名 ' + item.original + '，' + (item.basis ?? '推测（按代码结构）') + '：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')

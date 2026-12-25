@@ -36,6 +36,7 @@ body { overflow: hidden; }
 .export-status .bad { color: #c62828; }
 .export-status .warn { color: #8a5a00; }
 .export-status .info { color: #555555; }
+.export-status .btn { margin-left: 8px; }
 .export-code { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 12px; line-height: 1.5; white-space: pre; background: #fafafa; }
 /* 2026-12-02 路线第 1 项：请求页 */
 #req-filter { width: 200px; max-width: 40%; height: 22px; padding: 0 6px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; margin-left: auto; }

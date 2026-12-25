@@ -1,7 +1,7 @@
 /**
  * 请求详情的「返回内容」
  */
-import { mapRange } from '../../../core/pos-map.js';
+import { functionInView, mapRange } from '../../../core/pos-map.js';
 import { requestLabel } from '../../../core/semantic-names.js';
 import { classifyPayload, readablePlain, sha256Hex } from '../../../core/response-decode.js';
 import { bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts } from '../../../core/binary-payload.js';
@@ -19,6 +19,7 @@ import { pauseSnaps } from './semantic-store.js';
 import { provEvidence, provHead, provLine, reqSection, whyUnsure } from './detail-lines.js';
 import { dropLocalJobs, localJob, localTry } from './local-worker.js';
 import { restoredPosOf } from './selection.js';
+import { pairsOf } from './view-spots.js';
 import { type CandHit, type LocalDecrypt, candHitHint, decryptArgs, plainTextOf, respDone } from './decrypt-sites.js';
 import { refreshRestoredView } from './restored-view.js';
 import { callRec, cryptoCalls } from './recording-store.js';
@@ -27,6 +28,7 @@ import { frameScriptOffset } from './field-origin.js';
 import { requests } from './requests.js';
 import { exportFunctionAt, showExport, tryDecryptCands } from './function-export.js';
 import { codePlaceRows } from './code-links.js';
+import { noteDecrypt } from './analysis-store.js';
 import { withParamOrigins } from './value-origin.js';
 import { decryptCandsIn, decryptPlaceLines, findDecryptCall, keyPlaceLines, keyUseRows, localHitLines, respWorld, staticDecryptPlace } from './decrypt-lines.js';
 import { callRecBar, callRecBarEl, recordHintLine } from './call-recording.js';
@@ -227,6 +229,8 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     if (!call) lines.push(recordHintLine());
     if (key) lines.push(...[...layers.values()].flat());
     lines.push(...keyRows);
+    // 密钥要从返回内容的另一处解出来的不记：换一次返回就解不开。别的密钥是不是固定的，导出时再看
+    if (!keyLayers.length) noteDecrypt(r, part, value, h);
     if (h.text !== null) {
       lines.push(provHead('info', '明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {}));
       lines.push(bodyBlock(h.text, { plain: true }));
@@ -375,9 +379,10 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     const v = direct.out;
     const plain = typeof v === 'string' ? v : JSON.stringify(v);
     const rd = readablePlain(plain, value);
-    const o = u.restored ? mapRange(restoredPosOf.get(u.sc)!, 'gen-to-input', fn.start, fn.end, u.sc.source) : { start: fn.start, end: fn.end };
+    const pm = u.restored ? pairsOf(u.sc, u.code) : null;
+    const o = !u.restored ? { start: fn.start, end: fn.end } : pm ? mapRange(pm, 'gen-to-input', fn.start, fn.end, u.sc.source) : null;
     if (rd.readable && o) {
-      hit = { sc: u.sc, c: { label: fn.label, at: fn.start, start: fn.start, end: fn.end, why: '里面调用了 ' + site.callee, rank: 1, params: fn.params }, o, ...(u.restored ? { rStart: fn.start } : {}), out: JSON.stringify(v), plain, json: typeof v === 'string' ? rd.json : v, where: '按定义位置找到页面里的这个函数', ref: fn.label, source: 'page', args: decryptArgs(value, bin ? 'ArrayBuffer' : null) };
+      hit = { sc: u.sc, c: { label: fn.label, at: fn.start, start: fn.start, end: fn.end, why: '里面调用了 ' + site.callee, rank: 1, params: fn.params }, o, ...(u.restored ? { view: { code: u.code, start: fn.start } } : {}), out: JSON.stringify(v), plain, json: typeof v === 'string' ? rd.json : v, where: '按定义位置找到页面里的这个函数', ref: fn.label, source: 'page', args: decryptArgs(value, bin ? 'ArrayBuffer' : null) };
     } else tries.push(fn.label + '：解出来的不像明文');
   }
   if (!hit) {
@@ -423,7 +428,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
         try { await refreshRestoredView(h.sc); } catch (err: any) { setStatus('生成还原视图失败：' + String(err?.message ?? err)); return; }
       }
       const pm = restoredPosOf.get(h.sc);
-      const rs = h.rStart ?? (pm && typeof h.sc.recovered === 'string' ? mapRange(pm, 'input-to-gen', h.o.start, h.o.start + 1, h.sc.recovered)?.start : undefined);
+      const rs = h.view && h.view.code === h.sc.recovered ? h.view.start : (pm && typeof h.sc.recovered === 'string' ? functionInView(pm, h.o.start, h.sc.source, h.sc.recovered) : undefined);
       if (rs === undefined || typeof h.sc.recovered !== 'string') { setStatus('在还原后代码里找不到这个函数'); return; }
       void exportFunctionAt(h.sc, rs + 1, { args: h.args, expected: h.out, source: h.source === 'page' ? 'page' : paired ? 'pause' : 'sandbox', ...(paired ? { note: paired } : {}) });
     })();

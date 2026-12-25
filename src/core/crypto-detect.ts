@@ -115,6 +115,8 @@ export interface CryptoFinding {
   usedIn?: number[];
   /** 写说明的位置：第一个对上的常量 */
   anchor: number;
+  /** 数值都在、但在代码里的先后与标准不同时：第一个写的是哪个值（2026-12-25 mashangpa 第 10 题：MD5 的四个初始值倒着赋，标准库算不出同样的结果） */
+  startsWith?: number;
   /** 说明另写（不用 findingNote 的通用写法） */
   note?: string;
 }
@@ -339,7 +341,7 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
     for (const g of GROUPS) { const f = groupIn(g, list); if (f) out.push(f); }
     const sha1Here = list.some((l) => l.value === 0xc3d2e1f0) || out.slice(before).some((f) => f.algo === 'SHA-1');
     const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
-    if (init) out.push(init);
+    if (init) { if (init.status === 'standard') { const at = firstOutOfOrder(sha1Here ? SHA1_INIT : MD5_INIT, list); if (at !== null) init.startsWith = at; } out.push(init); }
   }
   // 常量表：数组字面量按下标比（至少一半对上才算）
   for (const a of arrays) {
@@ -373,9 +375,17 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   return out.sort((a, b) => a.anchor - b.anchor);
 }
 
+/** 这几个值按代码里第一次出现的先后排，和标准的先后不同时给出第一个写的值；相同给 null */
+function firstOutOfOrder(std: number[], list: Lit[]): number | null {
+  const want = std.map((v) => v >>> 0), seen: number[] = [];
+  for (const l of [...list].sort((a, b) => a.start - b.start)) if (!l.wide && want.includes(l.value) && !seen.includes(l.value)) seen.push(l.value);
+  return seen.every((v, i) => v === want[i]) ? null : seen[0];
+}
+
 /** 写在右栏行末的说明 */
 export function findingNote(f: CryptoFinding): string {
   if (f.note) return f.note;
+  if (f.startsWith !== undefined) return '识别：' + f.algo + ' 的' + f.part + '，' + f.total + ' 个数值与标准相同，但先后不同（标准从 ' + hex(MD5_INIT[0]) + ' 写起，这里从 ' + hex(f.startsWith) + ' 写起）：多半是改过的 ' + f.algo + '，标准库算不出同样的结果，要照这里的先后赋值';
   if (f.status === 'standard') return '识别：' + f.algo + ' 的' + f.part + '（' + f.matched + '/' + f.total + ' 与标准相同）';
   if (f.status === 'partial') return '识别：像 ' + f.algo + ' 的' + f.part + '（只找到 ' + f.matched + '/' + f.total + ' 个，其余可能是运行时算的或被拆开写的）';
   const diff = f.modified.slice(0, 3).map((m) => (m.text ?? hex(m.found)) + '（标准 ' + hex(m.expected) + '）').join('、');

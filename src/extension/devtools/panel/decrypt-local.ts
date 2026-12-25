@@ -23,7 +23,7 @@ import { hexText, labelInText, shortUrl } from './text.js';
 import { session } from './session.js';
 import { type ParamRow, paramBox, provEvidence, provHead, provLine, whyUnsure } from './detail-lines.js';
 import { type LocalOwner, SITES_AHEAD_MAX, type SiteJob, localLanes, localTry, sitesBy, sitesOf, sitesRunning } from './local-worker.js';
-import { restoredPosOf } from './selection.js';
+import { pairsOf } from './view-spots.js';
 import { type LocalDecrypt, type LocalSite, liveScriptId, siteJobs } from './decrypt-sites.js';
 import { ONE_SCRIPT_MAX, cryptoCalls, recAdds } from './recording-store.js';
 
@@ -91,7 +91,8 @@ export async function localDecrypt(value: string, list: Script[], skip: Set<stri
       let raw: (FnAt | null)[] = flat;
       if (u.restored) {
         // 在还原后的代码里找到的：对回原文，取范围最接近的那个函数（页面里的函数对象是按原文的源码找的）
-        const back = flat.map((fn) => mapRange(restoredPosOf.get(u.sc)!, 'gen-to-input', fn.start, fn.end, u.sc.source));
+        const pm = pairsOf(u.sc, u.code);
+        const back = flat.map((fn) => (pm ? mapRange(pm, 'gen-to-input', fn.start, fn.end, u.sc.source) : null));
         const asks = back.filter((o): o is NonNullable<typeof o> => !!o).map((o) => ({ start: o.start, end: o.end }));
         const got = asks.length ? await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: u.sc.source, ranges: asks }, owner, '本地' + word + '核对：分析 ' + shortUrl(u.sc.url) + ' 出错') : [];
         if (!alive()) return null;

@@ -3,7 +3,7 @@
  */
 import { revealLine, refreshGutterMarks, paneRow } from '../code-reading.js';
 import { lineStartOffsets } from '../../../core/generator.js';
-import { HIGHLIGHT_MAX_LINES } from '../highlight.js';
+import { CODE_CHUNK_ROWS, HIGHLIGHT_MAX_LINES } from '../highlight.js';
 import type { Script } from './types.js';
 import { codeOriginal, codeRecovered } from './dom.js';
 import { session } from './session.js';
@@ -79,6 +79,21 @@ function scrollToPauseRow(pre: HTMLPreElement, soft = false): void {
   scrollRowToCenter(pre, row);
   pauseScrolled.set(pre, { seq: session.pauseSeq, top: pre.scrollTop });
 }
+/**
+ * 屏幕上看得见的几块马上打开（大文件的块先以 cv-off、ph 放进去，见 CHUNK_WATCH_MIN_ROWS、ChunkFiller）。
+ * 2026-12-25 用户（mashangpa 第 9 题）：右栏更新时「闪一下代码区域」。IntersectionObserver 要等这一帧画完才通知，这一帧里看得见的地方全是空的
+ */
+export function openVisible(pre: HTMLPreElement): void {
+  if (pre.clientHeight === 0 || !pre.querySelector('.code-chunk.cv-off')) return;
+  const chunks = Array.from(pre.getElementsByClassName('code-chunk')), box = pre.getBoundingClientRect();
+  // 块从上到下排着：二分找第一块下边露出来的
+  let lo = 0, hi = chunks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (chunks[mid].getBoundingClientRect().bottom > box.top) hi = mid; else lo = mid + 1; }
+  for (let i = lo; i < chunks.length && chunks[i].getBoundingClientRect().top < box.bottom; i++) {
+    if (chunks[i].classList.contains('ph')) paneRow(pre, i * CODE_CHUNK_ROWS);
+    chunks[i].classList.remove('cv-off');
+  }
+}
 /** 把某一行滚到这一栏中间（滚动期间暂停两栏同步） */
 export function scrollRowToCenter(pre: HTMLPreElement, row: HTMLElement): void {
   const panels = document.getElementById('code-panels');
@@ -88,6 +103,7 @@ export function scrollRowToCenter(pre: HTMLPreElement, row: HTMLElement): void {
   const before = pre.scrollTop;
   pre.scrollTop += (rr.top - pr.top) - (pre.clientHeight - rr.height) / 2;
   pre.scrollLeft = 0;
+  openVisible(pre);
   pauseLog(paneName(pre) + ' scroll: h=' + pre.clientHeight + ' rowTop=' + Math.round(rr.top - pr.top) + ' rowH=' + Math.round(rr.height) + ' ' + Math.round(before) + '→' + Math.round(pre.scrollTop));
   // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
   if (panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));

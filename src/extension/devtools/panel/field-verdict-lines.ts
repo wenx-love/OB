@@ -27,8 +27,9 @@ import { localTry } from './local-worker.js';
 import { codeKey } from './decrypt-sites.js';
 import { callRec, cryptoCalls, mayNest, nativeCalls, ranIn, recPoints, returnUnseen, unseenLabels } from './recording-store.js';
 import { bodyPlainAtoms, cryptoBy, frameScriptOffset, wireFieldsOf } from './field-origin.js';
-import { WHERE_LABEL, carriedOverText, keptFromBefore, recomputeHint, sameThroughLoad } from './requests.js';
-import { type RecordedVerdict, libraryLayers, traceStatusLine } from './native-calls.js';
+import { WHERE_LABEL, carriedOverText, keptFromBefore, recomputeHint, requests, sameFieldIn, sameThroughLoad } from './requests.js';
+import { noteRsa } from './analysis-store.js';
+import { type RecordedVerdict, frameNo, libraryLayers, stackFrames, traceStatusLine } from './native-calls.js';
 import { callFrameRow, codeSpot, jumpToFunction } from './code-links.js';
 import { explainCallParam, explainCallValue, withParamOrigins } from './value-origin.js';
 import { rsaLines } from './field-origin-lines.js';
@@ -85,7 +86,7 @@ async function sm2KeysInScripts(alive: () => boolean): Promise<Sm2KeyAt[] | null
 function sm2KeyInCall(c: CallRecordRow): { key: string; name: string } | null {
   for (const a of [...c.args].sort((x, y) => x.frame - y.frame)) {
     const k = a.s !== undefined ? sm2PointHex(a.s) : a.h !== undefined ? sm2PointHex(a.h) : null;
-    if (k) return { key: k, name: a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '') };
+    if (k) return { key: k, name: a.name + (a.frame > 0 ? '（往上第 ' + frameNo(c.frames, a.frame) + ' 帧）' : '') };
   }
   return null;
 }
@@ -291,9 +292,25 @@ export async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, lo
     const what = String(call.what).replace('subtle-', '');
     // 2026-12-18 用户（截图圈出调用栈上面的「加密位置：…」）：「所有网站都不要这句话，我自己会点击下面的栈的」。第一行标绿的就是位置
     out.push(provHead('info', '这次加密调用的调用栈', '', { hint: '点一行在代码里定位；加密位置标在行上' }));
-    call.frames.slice(0, 8).forEach((fr, i) => out.push(callFrameRow(fr, i === 0 ? '加密位置：这里调用了 crypto.subtle.' + what : '再往上 #' + i, i === 0)));
+    for (const { fr, i, no } of stackFrames(call.frames, 8)) out.push(callFrameRow(fr, i === 0 ? '加密位置：这里调用了 crypto.subtle.' + what : '再往上 #' + no, i === 0));
   }
   return out;
+}
+/**
+ * 2026-12-25（zfcg 的 nsssjss，导出这一轮要带上它）：这个字段是 RSA 公钥加密的，把公钥和明文记下来；同名字段的别的请求也对一遍，
+ * 导出时拿它们的明文核对拼法
+ */
+async function noteRsaCalls(r: NetworkRequestInfo, f: WireField, rsa: RsaVerdict, calls: BigCall[], texts: string[]): Promise<void> {
+  const plain = new Map([[r.requestId, rsa.text!]]);
+  for (const x of [...requests].reverse()) {
+    if (plain.size >= 8) break;
+    const v = x === r ? undefined : sameFieldIn(x, r, f)[0]?.trim();
+    if (!v || v === f.value.trim()) continue;
+    const got = await localTry<RsaVerdict | null>({ job: 'rsa-match', value: v, calls, maxMs: 1000, texts }, 'field', '加密方式核对：重算记录到的模幂出错');
+    if (got && got.n === rsa.n && got.e === rsa.e && got.padding.kind === 'pkcs1-enc' && got.text !== null && !got.reversed) plain.set(x.requestId, got.text);
+  }
+  const v = f.value.trim();
+  noteRsa(r, f, { n: rsa.n, e: rsa.e, out: rsa.output === 'Base64' ? 'base64' : /[A-F]/.test(v) ? 'HEX' : 'hex', pad: v.includes('=') || Math.ceil(rsa.n.length / 2) % 3 === 0 }, plain);
 }
 export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean, progress: (text: string) => void): Promise<RecordedVerdict | null> {
   const out: HTMLElement[] = [];
@@ -481,6 +498,8 @@ export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, 
     if (!l) return null;
     out.push(...l);
     res.settled = rsa.padding.kind !== 'unknown';
+    if (rsa.padding.kind === 'pkcs1-enc' && rsa.e.length <= 16 && rsa.text !== null && !rsa.reversed) await noteRsaCalls(r, f, rsa, bigCalls, recTexts);
+    if (!alive()) return null;
     res.located = true;
     if (!res.settled) res.note = 'RSA 的模幂核对上了，填充对不上已知的几种';
   } else if (returned && byId.get(returned.id)?.kind === 'wasm') {
@@ -578,7 +597,7 @@ export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, 
           out.push(...l);
           if (word === '参数 ' && a.s.length >= 8 && shownMarks.length < 3) shownMarks.push({ what: '参数 ' + a.name + ' ', verb: '给出', value: a });
         } else {
-          out.push(provLine('info', word + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '') + (a.h !== undefined ? '（' + a.h.length / 2 + ' 个字节，十六进制）' : '（' + (a.s ?? '').length + ' 个字符）') + '：'));
+          out.push(provLine('info', word + a.name + (a.frame > 0 ? '（往上第 ' + frameNo(c.frames, a.frame) + ' 帧）' : '') + (a.h !== undefined ? '（' + a.h.length / 2 + ' 个字节，十六进制）' : '（' + (a.s ?? '').length + ' 个字符）') + '：'));
           out.push(bodyBlock(a.h ?? a.s ?? '', a.h !== undefined ? { encoded: true } : { plain: true }));
         }
       }

@@ -23,14 +23,14 @@ import { cryptoCalls } from './recording-store.js';
 import { pastLoads } from './rounds.js';
 import { FIELD_WHERE, SERVER_HTML, frameScriptOffset, liveHtmlHit, pageDocuments, wireFieldsOf } from './field-origin.js';
 import { sameFieldIn } from './requests.js';
-import { chainFrame, jsonSourcesNear, literalNear, outermostHolder, producedBy } from './native-calls.js';
-import { codeSpot, jumpToFrame, jumpToFunction } from './code-links.js';
+import { chainFrame, frameNo, jsonSourcesNear, literalNear, outermostHolder, producedBy } from './native-calls.js';
+import { type CodeSpot, codeSpot, jumpToFrame, jumpToFunction } from './code-links.js';
 
 /**
  * 一个值原样写在哪。where：「原样写在脚本里（…，点这里定位）」「是服务器生成页面时写进 HTML 的内联脚本里的（… 第 N 行）」这样的一句；
  * excerpt：前后的一小段原文；html：写在页面的 HTML 里（服务器生成页面时写进去的）；code、at：在哪段原文的什么位置（几样写在同一处时合成一段原文）
  */
-interface VerbatimPlace { where: string; excerpt: string; html: boolean; code: string; at: number; jump?: () => void }
+interface VerbatimPlace { where: string; excerpt: string; html: boolean; code: string; at: number; jump?: () => void; follow?: CodeSpot['follow'] }
 /** 调用栈经过的脚本，按查找的先后：面板列出的脚本（sc，能定位），或只在调试器里见过的（d：内联、运行时生成的） */
 type StackSources = { sc?: Script; d?: DiscoveredScript }[];
 /**
@@ -81,14 +81,14 @@ async function verbatimPlace(v: string, stack: StackSources = []): Promise<Verba
     const at = inCode(rec);
     if (at < 0) continue;
     const spot = codeSpot(sc, rec, at, true);
-    return { where: '写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(rec, at), html: false, code: rec, at, jump: spot.jump };
+    return { where: '写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(rec, at), html: false, code: rec, at, jump: spot.jump, follow: spot.follow };
   }
   return null;
 }
 /** 同 verbatimPlace，写在哪和原文连成一句 */
-async function verbatimSpot(v: string, stack?: StackSources): Promise<{ text: string; jump?: () => void } | null> {
+async function verbatimSpot(v: string, stack?: StackSources): Promise<{ text: string; jump?: () => void; follow?: CodeSpot['follow'] } | null> {
   const p = await verbatimPlace(v, stack);
-  return p ? { text: p.where + '：' + p.excerpt, jump: p.jump } : null;
+  return p ? { text: p.where + '：' + p.excerpt, jump: p.jump, follow: p.follow } : null;
 }
 /**
  * 一次调用的调用栈经过的脚本，拆它的消息时字面量按这个先后找：从第 1 帧（调用加密函数的那一层，消息多半在这里拼）往外，
@@ -179,6 +179,7 @@ export async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: Ne
         if (!place) continue;
         note(row, place.where);
         if (place.jump) provClick(row, '在代码里定位这个值', place.jump);
+        place.follow?.(row);
         quotes.push({ role, place, len: t.length });
         break;
       }
@@ -311,7 +312,7 @@ async function paramChain(texts: string[], bytes: Uint8Array, r: NetworkRequestI
   const ret = c.ret!;
   const retText = typeof ret.s === 'string' ? ret.s : ret.h!;
   const shape = valueShape(retText);
-  const fromOf = (a: CallValue): string => '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '');
+  const fromOf = (a: CallValue): string => '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + frameNo(c.frames, a.frame) + ' 帧）' : '');
   const bytesOfArg = (a: CallValue): Uint8Array => (a.s !== undefined ? new TextEncoder().encode(a.s) : Uint8Array.from((a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16))));
   /** 那次调用的输入：密钥、IV、明文（消息） */
   const inputs: { role: string; bytes: Uint8Array; text: string | null }[] = [];
@@ -366,7 +367,8 @@ async function paramChain(texts: string[], bytes: Uint8Array, r: NetworkRequestI
     const where = await valueOrigin(shown, x.bytes, r, alive, seen, depth);
     if (where === false) return false;
     const text = whose + x.role + ' ' + (isHex ? '（十六进制）' + (shown.length > 64 ? shown.slice(0, 64) + '…' : shown) : quoteShort(shown)) + (where ? '：' + where.text : '');
-    lines.push(where?.jump ? provLink('info', text, '在代码里定位这个值', where.jump) : provLine('info', text));
+    const line = where?.jump ? provLink('info', text, '在代码里定位这个值', where.jump) : provLine('info', text);
+    lines.push(where?.follow?.(line) ?? line);
     if (where?.more) lines.push(...where.more);
   }
   return { note, lines };
@@ -375,14 +377,14 @@ async function paramChain(texts: string[], bytes: Uint8Array, r: NetworkRequestI
  * 那次调用的一个输入从哪来：这次请求里的字段（或其中一段）、写在脚本或页面里（verbatimPlace）、又是更早一次调用的输出（只再往前追一层）。
  * null：看不出来（不写）；false：用户已经点了别的
  */
-async function valueOrigin(text: string, bytes: Uint8Array, r: NetworkRequestInfo, alive: () => boolean, seen: Set<number>, depth: number): Promise<{ text: string; jump?: () => void; more?: HTMLElement[] } | null | false> {
+async function valueOrigin(text: string, bytes: Uint8Array, r: NetworkRequestInfo, alive: () => boolean, seen: Set<number>, depth: number): Promise<{ text: string; jump?: () => void; follow?: CodeSpot['follow']; more?: HTMLElement[] } | null | false> {
   for (const g of wireFieldsOf(r)) {
     const p = textPiece(g.value, text);
     if (p) return { text: '是这次请求的' + (FIELD_WHERE[g.where] ?? '') + g.path + (p.from === 0 && p.to === p.of ? '' : ' 的第 ' + (p.from + 1) + '～' + p.to + ' 个字符') };
   }
   const place = text.length >= 8 ? await verbatimPlace(text) : null;
   if (!alive()) return false;
-  if (place) return { text: place.where, ...(place.jump ? { jump: place.jump } : {}) };
+  if (place) return { text: place.where, ...(place.jump ? { jump: place.jump } : {}), ...(place.follow ? { follow: place.follow } : {}) };
   if (depth >= 1) return null;
   const hex = hexText(bytes);
   const ch = await paramChain([...new Set([text, hex, hex.toUpperCase()])], bytes, r, alive, seen, depth + 1);
@@ -391,7 +393,7 @@ async function valueOrigin(text: string, bytes: Uint8Array, r: NetworkRequestInf
 }
 export async function explainCallParam(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<{ row: ParamRow; formula: string | null; notes: HTMLElement[] } | null> {
   const notes: HTMLElement[] = [];
-  const named = what.startsWith('参数') ? '' : '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '');
+  const named = what.startsWith('参数') ? '' : '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + frameNo(c.frames, a.frame) + ' 帧）' : '');
   if (a.h !== undefined) return { row: { k: what, v: a.h, m: a.h.length / 2 + ' 个字节，十六进制' + (named ? ' · ' + named : '') }, formula: null, notes };
   const s = a.s ?? '';
   const parts = (await localTry<TextPart[]>({ job: 'explain-text', text: s, atoms: atoms.filter((x) => x.kind !== 'salt').map((x) => ({ label: x.label, text: x.text })), json: /[{[]/.test(s) ? jsonSourcesNear(c, atoms) : [] }, 'field', '加密方式核对：拆 ' + what + ' 出错')) ?? [{ text: s }];
@@ -410,8 +412,10 @@ export async function explainCallParam(what: string, a: CallValue, as: string | 
     const whole = parts.length === 1 ? whatSp : '其中 ' + quoteShort(p.text) + ' ';
     const by = spot ? null : producedBy(p.text, c);
     const near = spot || by ? null : literalNear(c, p.text);
-    if (spot) out.push(spot.jump ? provLink('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text, '在代码里定位这个值', spot.jump) : provLine('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text));
-    else if (by) {
+    if (spot) {
+      const line = spot.jump ? provLink('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text, '在代码里定位这个值', spot.jump) : provLine('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text);
+      out.push(spot.follow?.(line) ?? line);
+    } else if (by) {
       // 运行时看到的：这个值是另一个记录到的函数返回的
       const own = by.args.filter((x) => x.frame === 0 && !x.local && x.s !== undefined).slice(0, 3);
       const fr = by.frames[0];
@@ -432,7 +436,7 @@ export async function explainCallParam(what: string, a: CallValue, as: string | 
 export async function explainCallValue(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<HTMLElement[] | null> {
   const p = await explainCallParam(what, a, as, atoms, alive, c);
   if (!p) return null;
-  const who = what.startsWith('参数') ? '（' : what === '变量 ' + a.name ? (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧，' : '（') : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + a.frame + ' 帧' : '') + '，';
+  const who = what.startsWith('参数') ? '（' : what === '变量 ' + a.name ? (a.frame > 0 ? '（往上第 ' + frameNo(c.frames, a.frame) + ' 帧，' : '（') : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + frameNo(c.frames, a.frame) + ' 帧' : '') + '，';
   if (a.h !== undefined) return [provLine('info', what + who + a.h.length / 2 + ' 个字节，下面是十六进制）：'), bodyBlock(a.h, { encoded: true })];
   const s = a.s ?? '';
   return [provLine('info', what + who + s.length + ' 个字符' + bytesAsText(as) + '）' + (p.formula ? ' = ' + p.formula : '：')), bodyBlock(s, { plain: true }), ...p.notes];

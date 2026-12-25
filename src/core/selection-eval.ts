@@ -19,6 +19,7 @@ import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { parseExpression } from '@babel/parser';
 import { traverse, generate } from './transforms/_common.js';
+import type { PickedSpots } from './pos-map.js';
 
 export interface SelectionRequest {
   /** 选中的文字（左栏显示的写法） */
@@ -28,6 +29,10 @@ export interface SelectionRequest {
   /** 在原文的这个范围里找对应的节点 */
   windowStart: number;
   windowEnd: number;
+  /** 在还原后的代码（右栏）里选的，这里是它对应的原文 */
+  restored?: boolean;
+  /** 右栏里选的：选中的那些名字、值各在原文的哪里 */
+  spots?: PickedSpots;
 }
 
 /** 暂停调用栈里的一帧：offset 为帧位置在这个脚本原文里的偏移，帧不在这个脚本里时为 null */
@@ -150,6 +155,164 @@ export function planCallEval(ast: File, source: string, req: SelectionRequest, f
   };
 }
 
+/** 原文里的一段：expression 是已解码的换成值以后的写法；object：它是 a.b 这样的时，前面那个对象的写法 */
+export interface SourcePiece { start: number; end: number; expression: string; object: string | null }
+export interface CallAt extends SourcePiece {
+  callee: SourcePiece;
+  args: SourcePiece[];
+  /** 选中的是哪一段：整个调用、被调的函数、第几个参数 */
+  picked: 'call' | 'callee' | number;
+}
+/**
+ * 选中的那一次调用；选中的和调用没有关系时 null。选中的是参数也给出来：混淆后的 O.f(btoa, t) 在右栏里是 btoa(t)，
+ * 是不是真的转发给它，要看页面里的 O.f（forwardOf）
+ */
+export function callAt(ast: File, source: string, req: SelectionRequest, decoded: DecodedSpan[]): CallAt | null {
+  const expr = parseSelection(req.text), p = expr && findNode(ast, req, expr.type, compact(expr));
+  if (!p) return null;
+  const isCall = (q: NodePath | null): q is NodePath<t.CallExpression> => !!q && (q.isCallExpression() || q.isOptionalCallExpression());
+  const sub = (n: t.Node): string => substitute(source, n.start as number, n.end as number, decoded).expression;
+  const piece = (n: t.Node): SourcePiece => ({ start: n.start as number, end: n.end as number, expression: sub(n), object: t.isMemberExpression(n) || t.isOptionalMemberExpression(n) ? sub(n.object) : null });
+  const of = (n: t.CallExpression, picked: CallAt['picked']): CallAt => ({ ...piece(n), callee: piece(n.callee), args: n.arguments.map(piece), picked });
+  if (isCall(p.parentPath)) {
+    const n = p.parentPath.node, i = n.arguments.indexOf(p.node as t.Expression);
+    if (n.callee === p.node) return of(n, 'callee');
+    if (i >= 0 && !isCall(p)) return of(n, i);
+  }
+  return isCall(p) ? of(p.node, 'call') : null;
+}
+/**
+ * 右栏里选中的，原文经混淆器的代理函数转了一道，截出来的不是一个完整的表达式，换成原文里的那一整段：
+ *   btoa(t)，原文 O.f(btoa, t)，截到的是 btoa, t)；a + b，原文 O.g(a, b)，截到的是 a, b
+ * 找包着选中的第一处、最后一处的最小的表达式，里面不能有没选中的。左栏里真的选成这样的不管
+ */
+export function wholePiece(ast: File, source: string, req: SelectionRequest): SelectionRequest {
+  if (!req.restored) return req;
+  const got = parseSelection(req.text);
+  if (got && !t.isSequenceExpression(got)) return req;
+  if (req.spots) {
+    const { first, last, only } = req.spots;
+    let least: t.Node | null = null;
+    traverse(ast as any, {
+      enter(p: NodePath) {
+        const n = p.node;
+        if (n.start == null || n.end == null || n.end <= last || n.start > first) { p.skip(); return; }
+        if (t.isExpression(n)) least = n;
+      },
+    } as any);
+    const n = least as t.Node | null;
+    return n && only(n.start as number, n.end as number) ? { ...pieceRequest(source, { start: n.start as number, end: n.end as number }), restored: true } : req;
+  }
+  if (got || !/\)\s*$/.test(req.text)) return req;
+  const s = req.windowStart + req.text.length - req.text.trimStart().length, e = req.windowStart + req.text.trimEnd().length;
+  let hit: t.Node | null = null;
+  traverse(ast as any, {
+    enter(p: NodePath) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.end < e || n.start > s) { p.skip(); return; }
+      if (n.end === e && t.isCallExpression(n) && n.arguments.some((a) => a.start === s)) hit = n;
+    },
+  } as any);
+  const n = hit as t.Node | null;
+  return n ? { ...pieceRequest(source, { start: n.start as number, end: n.end as number }), restored: true } : req;
+}
+/** 正好选中原文 [start, end) 这一段 */
+export const pieceRequest = (source: string, p: { start: number; end: number }): SelectionRequest => ({ text: source.slice(p.start, p.end), approxStart: p.start, windowStart: p.start, windowEnd: p.end });
+
+/**
+ * 混淆器的代理函数 function (f, a) { return f(a); }：只把参数原样传下去。callee：第几个形参当函数调；调的是外面的函数（代理套着代理）时，
+ * 是它在 source 里的位置。args：传给它的依次是第几个形参。多做了一点别的（写死的参数、拼接、this）都不算，null
+ */
+export function forwardOf(source: string): { callee: number | { start: number; end: number }; args: number[] } | null {
+  if (source.length > 2000) return null;
+  let fn: t.Node | null = null, shift = 0;
+  for (const [a, b] of [['(', ')'], ['({', '})']]) {
+    try { const e = parseExpression(a + source + b); fn = t.isObjectExpression(e) && a === '({' ? e.properties[0] ?? null : e; shift = a.length; break; } catch { /* 换一种写法 */ }
+  }
+  if (!fn || !(t.isFunctionExpression(fn) || t.isArrowFunctionExpression(fn) || t.isObjectMethod(fn, { kind: 'method' })) || fn.async || fn.generator) return null;
+  const params = fn.params.map((x) => (t.isIdentifier(x) ? x.name : '')), body = t.isBlockStatement(fn.body) ? fn.body.body : null;
+  if (params.includes('') || new Set(params).size !== params.length || (body && body.length !== 1)) return null;
+  const c = body ? (t.isReturnStatement(body[0]) ? body[0].argument : null) : fn.body;
+  if (!t.isCallExpression(c)) return null;
+  const at = (n: t.Node): number => (t.isIdentifier(n) ? params.indexOf(n.name) : -1), args = c.arguments.map(at);
+  if (args.includes(-1)) return null;
+  if (at(c.callee) >= 0) return { callee: at(c.callee), args };
+  let own = false;
+  t.traverseFast(c.callee, (n) => { if (at(n) >= 0 || t.isThisExpression(n) || t.isIdentifier(n, { name: 'arguments' })) own = true; });
+  return own ? null : { callee: { start: (c.callee.start as number) - shift, end: (c.callee.end as number) - shift }, args };
+}
+
+/** 读实参的时候，断点停在这次调用的什么地方 */
+export interface CallMoment {
+  /** here：停在这次调用所在的那一句上；near：同一个函数里别的语句；elsewhere：别的函数、别的脚本里 */
+  at: 'here' | 'near' | 'elsewhere';
+  /** 已经过了这次调用 */
+  past: boolean;
+  /** 从断点到这次调用（过了的：从这次调用到断点）之间，代码里还会改的、参数用到的变量 */
+  writes: string[];
+  /** 断点停在第几行；不在这个脚本里 0 */
+  line: number;
+}
+
+/**
+ * 2026-12-24：实参是断点此刻读的，断点没停在这次调用上时不一定是调用时的值。offset：求值的那一帧停在原文哪里（不在这个脚本里 null）。
+ * 参数、方法所在的对象都没有用到变量的（btoa("abc")），什么时候读都一样，算 here
+ */
+export function callMoment(ast: File, source: string, start: number, end: number, offset: number | null): CallMoment | null {
+  let call: NodePath<t.CallExpression> | null = null;
+  traverse(ast as any, {
+    enter(p: NodePath) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.end < end || n.start > start) { p.skip(); return; }
+      if (n.start === start && n.end === end && (p.isCallExpression() || p.isOptionalCallExpression())) { call = p as NodePath<t.CallExpression>; p.stop(); }
+    },
+  } as any);
+  if (!call) return null;
+  const c = call as NodePath<t.CallExpression>, used = new Map<string, unknown>(), f = c.node.callee;
+  let fromFrame = false;
+  const see = (q: NodePath): void => {
+    if (q.isThisExpression() || q.isIdentifier({ name: 'arguments' })) fromFrame = true;
+    else if (q.isIdentifier() && (q as any).isReferencedIdentifier()) used.set(q.node.name, q.scope.getBinding(q.node.name));
+  };
+  for (const r of c.get('arguments') as unknown as NodePath[]) { see(r); r.traverse({ enter: see } as any); }
+  // 方法所在的对象：window、document、Math 这些全局的一直是它，不算
+  const owner = t.isMemberExpression(f) || t.isOptionalMemberExpression(f) ? c.get('callee.object') as unknown as NodePath : null;
+  const local = (q: NodePath): void => { if (!q.isIdentifier() || q.scope.getBinding(q.node.name)) see(q); };
+  if (owner) { local(owner); owner.traverse({ enter: local } as any); }
+  const line = offset === null ? 0 : source.slice(0, offset).split('\n').length;
+  if (!used.size && !fromFrame) return { at: 'here', past: false, writes: [], line };
+  const S = offset === null ? null : scopeAt(ast, offset), fnOf = (p: NodePath): t.Node | null => (p.isFunction() ? p : p.getFunctionParent())?.node ?? null;
+  const past = offset !== null && offset >= end;
+  if (offset === null || !S || fnOf(S) !== (c.getFunctionParent()?.node ?? null)) return { at: 'elsewhere', past: false, writes: [], line };
+  // 断点停在的那一句：包含它的最里层的语句
+  let stmt: t.Node | null = null;
+  const writes = new Set<string>(), lo = past ? end : offset, hi = past ? offset : start;
+  const wrote = (p: NodePath, target: t.Node): void => {
+    const names = t.isMemberExpression(target) ? [] : Object.keys(t.getBindingIdentifiers(target as any));
+    let o: t.Node = target;
+    while (t.isMemberExpression(o)) o = o.object;
+    if (o !== target && t.isIdentifier(o)) names.push(o.name);
+    for (const x of names) if (used.has(x) && used.get(x) === p.scope.getBinding(x)) writes.add(x);
+  };
+  (S.isProgram() ? S : S.findParent((p) => p.isProgram()) as NodePath).traverse({
+    enter(p: NodePath) {
+      const n = p.node, s = n.start as number, e = n.end as number;
+      if (n.start == null || n.end == null) return;
+      const holds = s <= offset && offset < e;
+      // 赋值和这次调用在同一处结束（x = btoa(x)），不能跳过
+      if (!holds && (e < lo || s >= hi)) { p.skip(); return; }
+      if (p.isFunction() && !holds) { p.skip(); return; }
+      if (holds && p.isStatement() && !p.isBlockStatement()) stmt = n;
+      const target = p.isAssignmentExpression() ? n as t.AssignmentExpression : p.isUpdateExpression() ? n as t.UpdateExpression : p.isVariableDeclarator() && (n as t.VariableDeclarator).init ? n as t.VariableDeclarator : null;
+      if (!target) return;
+      // 包着这次调用的赋值（x = btoa(x)）：调用完才写进去；断点停在赋值中间的（t = now() 里的 now 里面）：还没写进去
+      const around = s <= start && e >= end;
+      if (past ? (around || s >= end) && e <= offset : !around && e > offset && s < start) wrote(p, t.isAssignmentExpression(target) ? target.left : t.isUpdateExpression(target) ? target.argument : target.id);
+    },
+  } as any);
+  return { at: stmt === c.getStatementParent()?.node ? 'here' : 'near', past, writes: [...writes], line };
+}
+
 /**
  * 2026-12-16：原文 [start, end) 这次调用执行着的时候，V8 给的调用者的位置落在哪一段（[from, to)）：函数名、方法名，或者它后面的左括号
  * （写成 a['b'](x)、(0, a.b)(x) 的；Chrome 159 里核对了 31 处）。到第一个参数为止，参数里的、前面连着的别的调用都不在这一段里
@@ -166,6 +329,19 @@ export function callSite(ast: File, start: number, end: number): { from: number;
     },
   } as any);
   return site;
+}
+
+/** 原文 [start, end) 这次调用的节点 */
+export function callNodeAt(ast: File, start: number, end: number): t.CallExpression | null {
+  let hit: t.Node | null = null;
+  traverse(ast as any, {
+    enter(p: NodePath) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.end < end || n.start > start) { p.skip(); return; }
+      if (n.start === start && n.end === end && (t.isCallExpression(n) || t.isOptionalCallExpression(n))) { hit = n; p.stop(); }
+    },
+  } as any);
+  return hit;
 }
 
 /** 在哪一帧求 p 这一段：见文件开头第 2 条 */

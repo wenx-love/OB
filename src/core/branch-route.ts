@@ -17,6 +17,14 @@
  *   - 例外（短路）：条件是 a && b && … 时，其中任何一项本身可证明（无调用、变量没变过）且在断点处为假，整个条件就是假；
  *     || 同理（任何一项为真）。真实站点的 if (!_0x2e25c3 && 代理(…)) 走明文分支时，右边的调用这次根本没执行，靠这一条确定。
  * 其他分支在右栏原样保留，只把这次没走的块变暗（Phase 6：一次观测只覆盖当次路径）。
+ *
+ * 循环里的分支（2026-12-25 用户，mashangpa 第 9 题：断点上面三行都执行过，却变淡了）：断点停在 case "3"，前几轮已经走过 case "1"、"2"、"0"；
+ * 普通的 if / else 也一样，上一轮可能走的是 else。变暗说的是「这次调用没执行过」，所以循环里的只在下面三种情况变暗，其余只写这一轮走了哪边：
+ *   - 条件在整个循环里不会变（只读循环外声明、循环里没人赋值的变量）：每一轮都走同一边；
+ *   - 外面的循环是控制流平坦化的 switch (顺序表[i++])，顺序表在断点处读出来没有重复：每个 case 只执行一遍，里面的分支和写在循环外一样。
+ *   - 没走的那一块最后用 return、break 离开了循环：走过它就到不了断点。
+ * 平坦化的 switch 自己不说明也不变暗：各个 case 是先后的步骤，不是几选一。编译成 switch (_a.label) 的 async 函数（TypeScript 的 __generator）
+ * 没有写循环，由运行库一步一步反复调用，同样按循环算
  */
 import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
@@ -48,13 +56,18 @@ export interface RouteNote {
   blocks: { consequent?: Range; alternate?: Range; right?: Range; cases?: { label: string; test: string | null; range: Range; fallsThrough: boolean }[] };
   operator?: string;
   /** 整个条件只能推测时：同一运算符串起来的各项里、本身可证明的那些（断点处求它们，可能靠短路确定整个条件） */
-  deciders?: { op: '&&' | '||'; texts: string[] };
+  deciders?: { op: '&&' | '||'; texts: string[]; /** 其中在整个循环里都不会变的（见 again） */ fixed?: string[] };
   /**
    * 2026-12-04 用户（易盾 JSONP：arg4 || (arg4 = {})）：条件读的值在分支执行之后、断点之前被这个函数自己改写过，断点处的值说明不了当时走了哪边。
    * branch：分支自己改写（|| 右边、if / else 块、case 里），断点时读到的可能正是分支写进去的值；
    * self：结果写回了条件读的地方（t = t || 6000、a.b = a.b || {}）；after：分支之后、断点之前的代码给条件里的变量赋过值
    */
   overwritten?: 'branch' | 'self' | 'after';
+  /**
+   * 分支在循环里，条件每一轮可能不同：没走的那一边前几轮可能走过。once：外面都是按顺序表执行的 switch，这些式子在断点处全为 true 时每段只执行一遍；
+   * null：证明不了只执行一遍。leaves：执行完就离开循环的几块，走过就到不了断点，没走时一定没执行过
+   */
+  again?: { once: string[] | null; leaves?: Range[] };
 }
 
 export interface RouteReport {
@@ -123,6 +136,61 @@ function branchesOf(stmt: NodePath): NodePath[] {
   return out;
 }
 
+/** 式子里读到的名字；impure：有成员读取、调用之类，两次求值不一定一样。解析不了返回 null */
+function readsOf(text: string): { names: Set<string>; impure: boolean } | null {
+  let expr: t.Expression;
+  try { expr = parseExpression(text); } catch { return null; }
+  let impure = false;
+  const names = new Set<string>();
+  const walk = (n: t.Node): void => {
+    if (t.isIdentifier(n)) { names.add(n.name); return; }
+    if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n) || t.isBigIntLiteral(n)) return;
+    if (t.isUnaryExpression(n) && n.operator !== 'delete') return walk(n.argument);
+    if (t.isBinaryExpression(n) || t.isLogicalExpression(n)) { walk(n.left as t.Node); walk(n.right); return; }
+    if (t.isConditionalExpression(n)) { walk(n.test); walk(n.consequent); walk(n.alternate); return; }
+    if (t.isParenthesizedExpression(n)) return walk(n.expression);
+    if (t.isTemplateLiteral(n)) { n.expressions.forEach((e) => walk(e as t.Node)); return; }
+    impure = true;
+  };
+  walk(expr);
+  for (const x of ['undefined', 'NaN', 'Infinity']) names.delete(x);
+  return { names, impure };
+}
+
+const within = (n: t.Node, r: Range) => n.start != null && n.end != null && n.start >= r[0] && n.end <= r[1];
+
+/**
+ * 控制流平坦化的循环：while (true) { switch (顺序表[i++]) { … } break; }。顺序表和 i 在循环里只有这一处用到，所以每一轮取下一个。
+ * 返回在断点处求值的式子：为 true 说明顺序表没有重复，每个 case 最多执行一遍。不是这种写法返回 null
+ */
+function orderedOnce(loop: NodePath, at: NodePath): string | null {
+  const body = loop.get('body') as unknown as NodePath;
+  const sw = (body.isBlockStatement() ? body.get('body') : [body]).find((x) => x.isSwitchStatement()) as NodePath<t.SwitchStatement> | undefined;
+  const d = sw?.node.discriminant, span = range(loop.node);
+  if (!sw || !span || !t.isMemberExpression(d) || !d.computed || !t.isIdentifier(d.object) || !t.isUpdateExpression(d.property, { operator: '++' }) || !t.isIdentifier(d.property.argument)) return null;
+  const list = sw.scope.getBinding(d.object.name), index = sw.scope.getBinding(d.property.argument.name);
+  if (!list || !index || at.scope.getBinding(d.object.name) !== list || within(list.identifier, span) || within(index.identifier, span)) return null;
+  const inside = (b: Binding) => [...b.referencePaths, ...b.constantViolations].filter((p) => within(p.node, span) || p.getFunctionParent() !== loop.getFunctionParent());
+  if (inside(list).some((p) => p.node !== d.object) || inside(index).some((p) => p.node !== d.property && p.node !== (d.property as t.UpdateExpression).argument)) return null;
+  return '(function (a) { for (var i = 0; i < a.length; i++) for (var j = 0; j < i; j++) if (a[i] === a[j]) return false; return true; })(' + d.object.name + ')';
+}
+
+/** TypeScript 编译出来的 async / 生成器的一步：function (_a) { switch (_a.label) { case 0: …; return [4, x]; case 1: … } } */
+function isStepFunction(fn: NodePath<t.Function>): boolean {
+  const p = fn.node.params[0], body = fn.node.body;
+  if (!t.isIdentifier(p) || !t.isBlockStatement(body)) return false;
+  if (!body.body.some((s) => t.isSwitchStatement(s) && t.isMemberExpression(s.discriminant) && t.isIdentifier(s.discriminant.object, { name: p.name }))) return false;
+  let op = false;
+  fn.traverse({
+    Function(q: NodePath) { q.skip(); },
+    ReturnStatement(q: NodePath<t.ReturnStatement>) {
+      const a = q.node.argument, first = t.isArrayExpression(a) ? a.elements[0] : null;
+      if (t.isNumericLiteral(first) && first.value >= 0 && first.value <= 7) { op = true; q.stop(); }
+    },
+  } as any);
+  return op;
+}
+
 /**
  * conditionTexts：还原视图给出的条件还原写法（键见 keyOf）；没有时用原文写法。
  */
@@ -143,32 +211,26 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
   };
 
   /**
+   * 分支之后、断点之前可能执行过的代码到原文的哪里为止。断点在分支后面的循环里时，循环里写在断点后面的代码前几轮也执行过，算到循环结束
+   */
+  const reachFrom = (branch: Range): number => {
+    let end = pauseOffset;
+    for (let q: NodePath | null = at; q && q !== (fn as NodePath); q = q.parentPath) if (q.isLoop() && (q.node.start ?? 0) >= branch[1]) end = Math.max(end, q.node.end ?? end);
+    return end;
+  };
+  /**
    * 条件里的变量从分支（branch：分支在原文里的整段）到断点都没变过？返回推测原因（空数组 = 证明成立）。subject：说明里怎么称呼条件（&& / || 的条件是左边）。
    * 包住分支的赋值（t = t || 6000）在分支算完之后才写回，也算改过
    */
   const stableSince = (testPath: NodePath, evalText: string, branch: Range, subject = '条件'): string[] => {
-    const from = branch[0];
+    const from = branch[0], until = reachFrom(branch);
     const reasons: string[] = [];
     if (dynamic) reasons.push('函数里有 eval 或 with');
-    let expr: t.Expression | null = null;
-    try { expr = parseExpression(evalText); } catch { reasons.push(subject + '写法解析不了'); }
-    if (expr) {
-      let impure = false;
-      const names = new Set<string>();
-      const walk = (n: t.Node): void => {
-        if (t.isIdentifier(n)) { names.add(n.name); return; }
-        if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n) || t.isBigIntLiteral(n)) return;
-        if (t.isUnaryExpression(n) && n.operator !== 'delete') return walk(n.argument);
-        if (t.isBinaryExpression(n) || t.isLogicalExpression(n)) { walk(n.left as t.Node); walk(n.right); return; }
-        if (t.isConditionalExpression(n)) { walk(n.test); walk(n.consequent); walk(n.alternate); return; }
-        if (t.isParenthesizedExpression(n)) return walk(n.expression);
-        if (t.isTemplateLiteral(n)) { n.expressions.forEach((e) => walk(e as t.Node)); return; }
-        impure = true;
-      };
-      walk(expr);
-      if (impure) reasons.push((subject === '条件' ? '条件里' : subject) + '有成员读取或调用，断点时的结果不一定等于当时');
-      for (const name of names) {
-        if (name === 'undefined' || name === 'NaN' || name === 'Infinity') continue;
+    const reads = readsOf(evalText);
+    if (!reads) reasons.push(subject + '写法解析不了');
+    else {
+      if (reads.impure) reasons.push((subject === '条件' ? '条件里' : subject) + '有成员读取或调用，断点时的结果不一定等于当时');
+      for (const name of reads.names) {
         const b: Binding | undefined = testPath.scope.getBinding(name);
         if (!b) { reasons.push(name + ' 是全局变量'); continue; }
         if (b.scope.path.isProgram()) { reasons.push(name + ' 是脚本顶层变量（全局属性）'); continue; }
@@ -182,11 +244,55 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
         if (captured) { reasons.push(name + ' 被嵌套函数引用，可能被改'); continue; }
         if (b.kind === 'param' && argsUsed) { reasons.push(name + ' 是形参且函数用了 arguments'); continue; }
         const changed = b.constantViolations.some((v) => v.node.start != null && v.node.end != null &&
-          ((v.node.start >= from && v.node.start < pauseOffset) || (v.node.start <= branch[0] && v.node.end >= branch[1] && v.node.end <= pauseOffset)));
+          ((v.node.start >= from && v.node.start < until) || (v.node.start <= branch[0] && v.node.end >= branch[1] && v.node.end <= pauseOffset)));
         if (changed) reasons.push(name + ' 在分支之后、断点之前被改过');
       }
     }
     return reasons;
+  };
+
+  /** 条件在整个循环里都不会变：只读循环外声明的变量，循环里没有谁给它们赋值 */
+  const fixedIn = (testPath: NodePath, evalText: string, loop: Range): boolean => {
+    const reads = dynamic ? null : readsOf(evalText);
+    if (!reads || reads.impure) return false;
+    return [...reads.names].every((name) => {
+      const b = testPath.scope.getBinding(name);
+      if (!b || b.scope.path.isProgram() || within(b.identifier, loop)) return false;
+      if (b.constant) return true;
+      if (b.scope.getFunctionParent()?.path !== fn || (b.kind === 'param' && argsUsed)) return false;
+      return ![...b.referencePaths, ...b.constantViolations].some((r) => r.getFunctionParent() !== fn) && !b.constantViolations.some((v) => within(v.node, loop));
+    });
+  };
+  const stepFn = isStepFunction(fn);
+  /** 分支外面的循环（到断点所在函数为止）。outer：最外面那个会让同一段代码执行几遍的；once：平坦化的循环，见 orderedOnce */
+  const loopsAround = (p: NodePath): { outer: Range | null; once: string[] } => {
+    let outer: Range | null = stepFn ? range(fn.node) ?? null : null;
+    const once: string[] = [];
+    if (!outer) for (let q = p.parentPath; q && q !== (fn as NodePath); q = q.parentPath) {
+      if (!q.isLoop()) continue;
+      // do { … } while (false) 只走一遍
+      if (q.isDoWhileStatement()) { const v = q.get('test').evaluate(); if (v.confident && !v.value) continue; }
+      const text = orderedOnce(q, at);
+      if (text) once.push(text); else outer = range(q.node) ?? outer;
+    }
+    return { outer, once };
+  };
+
+  /** if 的一块执行到最后就离开最外面的循环（return，或 break 到它外面），中途没有别的出路 */
+  const leavesLoop = (block: NodePath, outer: Range): boolean => {
+    if (stepFn || !block.node) return false;
+    const last = block.isBlockStatement() ? block.get('body').at(-1) : block;
+    if (!last?.node || !(last.isReturnStatement() || last.isBreakStatement())) return false;
+    // 外面有 try：半路抛出的异常会被接住，执行了一半又回到循环里
+    for (let q: NodePath | null = block; q && q !== (fn as NodePath); q = q.parentPath) if (q.isTryStatement() && within(q.node, outer)) return false;
+    if (last.isBreakStatement()) {
+      const label = last.node.label?.name;
+      const to = last.findParent((q) => (label ? q.isLabeledStatement() && q.node.label.name === label : q.isLoop() || q.isSwitchStatement()));
+      if (!to || (label ? (to.node.start ?? Infinity) > outer[0] : to.node.start !== outer[0] || to.node.end !== outer[1])) return false;
+    }
+    let other = false;
+    block.traverse({ Function(q: NodePath) { q.skip(); }, 'BreakStatement|ContinueStatement'(q: NodePath) { if (q.node !== last.node) { other = true; q.stop(); } } } as any);
+    return !other;
   };
 
   // 2026-12-04 用户（易盾 JSONP：arg4 || (arg4 = {})、"function" == typeof arg2 && (…, arg2 = null)）：条件读的值被改写过时，
@@ -243,7 +349,7 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     return true;
   };
   const overwrittenOf = (testPath: NodePath, blocks: RouteNote['blocks'], branch: Range): RouteNote['overwritten'] => {
-    const lo = testPath.node.end;
+    const lo = testPath.node.end, until = reachFrom(branch);
     if (lo == null) return undefined;
     const readVars = new Set<Root>();
     const readMembers: { root: Root; segs: Seg[] }[] = [];
@@ -256,7 +362,7 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     const ranges = [blocks.consequent, blocks.alternate, blocks.right, ...(blocks.cases ?? []).map((c) => c.range)].filter((r): r is Range => !!r);
     let inBranch = false, writeBack = false, after = false;
     for (const w of writesInFn()) {
-      if (w.end > pauseOffset) continue; // 断点时还没写
+      if (w.end > until) continue; // 断点时还没写
       const inside = ranges.some(([s, e]) => w.start >= s && w.end <= e);
       const encloses = !inside && w.start <= branch[0] && w.end >= branch[1];
       const later = !inside && !encloses && w.start >= lo;
@@ -291,6 +397,12 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
     } else return;
     const evalText = structuralTaken === undefined ? (conditionTexts.get(keyOf(n)) ?? text(testPath.node)) : null;
     const whole: Range = [n.start, n.end ?? n.start];
+    const loops = loopsAround(p);
+    const repeats = !!loops.outer && !fixedIn(testPath, conditionTexts.get(keyOf(n)) ?? text(testPath.node), loops.outer);
+    // 断点就在它的某个 case 里、每一轮进的 case 不同：各个 case 是先后的步骤，说「断点在 case 3 里」没有意义
+    if (kind === 'switch' && structuralTaken !== undefined && (repeats || (t.isMemberExpression(testPath.node) && t.isUpdateExpression(testPath.node.property)))) return;
+    const leaves = repeats && p.isIfStatement() ? (['consequent', 'alternate'] as const).filter((k) => leavesLoop(p.get(k) as unknown as NodePath, loops.outer!)).map((k) => blocks[k]!) : [];
+    const again: RouteNote['again'] = repeats ? { once: null, ...(leaves.length ? { leaves } : {}) } : !loops.outer && loops.once.length ? { once: loops.once } : undefined;
     const reasons = evalText ? stableSince(testPath, evalText, whole, kind === 'logical' ? '左边' : '条件') : [];
     const overwritten = structuralTaken === undefined ? overwrittenOf(testPath, blocks, whole) : undefined;
     let deciders: RouteNote['deciders'];
@@ -305,13 +417,14 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
         const flat = (e: t.Expression): void => { if (t.isLogicalExpression(e) && e.operator === op) { flat(e.left); flat(e.right); } else parts.push(e); };
         flat(top);
         const texts = parts.map((x) => compact(x)).filter((x) => stableSince(testPath, x, whole).length === 0);
-        if (texts.length) deciders = { op, texts };
+        const fixed = loops.outer ? texts.filter((x) => fixedIn(testPath, x, loops.outer!)) : [];
+        if (texts.length) deciders = { op, texts, ...(fixed.length ? { fixed } : {}) };
       }
     }
     notes.push({
       kind, start: n.start, condition: clip(text(testPath.node)), vars: varsOf(testPath),
       certainty: structuralTaken !== undefined ? 'structural' : reasons.length ? 'speculative' : 'evaluable',
-      taken: structuralTaken, evalText, reasons, blocks, operator, deciders, ...(overwritten ? { overwritten } : {}),
+      taken: structuralTaken, evalText, reasons, blocks, operator, deciders, ...(overwritten ? { overwritten } : {}), ...(again ? { again } : {}),
     });
   };
 
@@ -389,14 +502,22 @@ export function decides(op: '&&' | '||', v: EvalValue): boolean {
 /**
  * 根据断点处条件的值（structural 时不需要）给出走向。value 为 null 表示没法求值（error 给原因）。
  * decider：deciders 里某一项在断点处的值，且它按短路决定了整个条件（见 decides）；这时走向确定。
+ * once：note.again.once 里的式子在断点处全为 true
  */
-export function decideRoute(note: RouteNote, value: EvalValue | null, error?: string, decider?: { text: string; value: EvalValue }): RouteDecision {
+export function decideRoute(note: RouteNote, value: EvalValue | null, error?: string, decider?: { text: string; value: EvalValue }, once = false): RouteDecision {
+  const d = decideRound(note, value, error, decider);
+  if (!note.again || (once && note.again.once) || (decider && note.deciders?.fixed?.includes(decider.text) && decides(note.deciders.op, decider.value))) return d;
+  // 循环里：前几轮可能走过另一边，不变暗（走过就离开循环的除外），只说这一轮
+  return { text: d.text.replace('：这次', '：这一轮').replace(/^这次|^(?=走了|没进|进入了|没有匹配|\?: 走了)/, '这一轮'), dim: d.dim.filter((r) => note.again!.leaves?.some((x) => x[0] === r[0] && x[1] === r[1])) };
+}
+/** 当前这一轮（不在循环里就是这一次调用）的走向 */
+function decideRound(note: RouteNote, value: EvalValue | null, error?: string, decider?: { text: string; value: EvalValue }): RouteDecision {
   // (a && b) ?? c：可证明的一项为假时左边的结果是那个假值本身（0 / null …），是不是 null / undefined 定不下来，不能靠短路说 ?? 的走向
   const shortCircuit = !!(decider && note.deciders && decides(note.deciders.op, decider.value) && !(note.kind === 'logical' && note.operator === '??' && note.deciders.op === '&&'));
   if (shortCircuit && note.kind !== 'logical') {
     const whole: EvalValue = { type: 'boolean', value: note.deciders!.op === '||' };
     const proven: RouteNote = { ...note, certainty: 'evaluable', reasons: [], overwritten: undefined };
-    const d = decideRoute(proven, whole);
+    const d = decideRound(proven, whole);
     const because = '（条件里的 ' + clip(decider!.text, 40) + ' 在断点处为 ' + show(decider!.value) + '，整个 ' + note.deciders!.op + ' 条件因此为 ' + String(note.deciders!.op === '||') + '；它用到的变量此后没变过）';
     return { text: d.text.replace(/（条件在断点处为 [^）]*）$/, '') + because, dim: d.dim };
   }

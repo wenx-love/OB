@@ -18,7 +18,8 @@ import { isTinyAnonymous, tinyKey, RecentTiny, TinyForward } from './debugger/ti
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
 import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
-import { CallFinisher } from './debugger/finish-call.js';
+import { CallFinisher, type FinishHooks } from './debugger/finish-call.js';
+import { CallWatcher } from './debugger/watch-call.js';
 import { wasmBytesKey, type WasmModuleFuncs } from './debugger/wasm-frames.js';
 import { exportedFunctions, type WasmFunc } from '../core/wasm-code.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
@@ -125,19 +126,29 @@ function getOrCreateRecorder(tabId: number): CallRecorder {
 
 // ── 2026-12-16 「复现代码」：等用户选中的这次调用 await 出结果（点了才下临时断点；每个 tab 一个）──
 const callFinishers = new Map<number, CallFinisher>();
+const finishHooks = (tabId: number): Omit<FinishHooks, 'emit'> => ({
+  resume: () => cdp.resume(tabId),
+  quiet: (stop) => cdp.sendQuiet(tabId, 'Debugger.resume', stop),
+  deliver: (params) => cdp.redeliver(tabId, params),
+  held: () => manualCaptures.get(tabId)?.isPaused() ?? false,
+});
 function getOrCreateFinisher(tabId: number): CallFinisher {
   let cf = callFinishers.get(tabId);
   if (!cf) {
-    cf = new CallFinisher((method, params, timeoutMs) => cdp.sendCommand(tabId, method, params, timeoutMs), {
-      emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
-      resume: () => cdp.resume(tabId),
-      quiet: (stop) => cdp.sendQuiet(tabId, 'Debugger.resume', stop),
-      deliver: (params) => cdp.redeliver(tabId, params),
-      held: () => manualCaptures.get(tabId)?.isPaused() ?? false,
-    });
+    cf = new CallFinisher((method, params, timeoutMs) => cdp.sendCommand(tabId, method, params, timeoutMs), { ...finishHooks(tabId), emit: (event) => postPanel(tabId, { type: 'debugger-event', event }) });
     callFinishers.set(tabId, cf);
   }
   return cf;
+}
+// ── 2026-12-25 「继续运行并核对」：读这个函数下一次被调用的参数和返回值（同上，点了才下临时断点）──
+const callWatchers = new Map<number, CallWatcher>();
+function getOrCreateWatcher(tabId: number): CallWatcher {
+  let cw = callWatchers.get(tabId);
+  if (!cw) {
+    cw = new CallWatcher((method, params, timeoutMs) => cdp.sendCommand(tabId, method, params, timeoutMs), { ...finishHooks(tabId), emit: (event) => postPanel(tabId, { type: 'debugger-event', event }) });
+    callWatchers.set(tabId, cw);
+  }
+  return cw;
 }
 
 /**
@@ -172,7 +183,7 @@ function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
 cdp.setHooks({
   onPaused: (tabId, params) => {
     // 「复现代码」等结果下的临时断点：读完再交回来（去掉它自己的断点编号）
-    if (callFinishers.get(tabId)?.onPaused(params)) return true;
+    if (callFinishers.get(tabId)?.onPaused(params) || callWatchers.get(tabId)?.onPaused(params)) return true;
     // 虚拟机记录自己的断点：读完立刻继续，不交给面板
     if (vmTracers.get(tabId)?.onPaused(params)) return true;
     // 记录加密调用自己的断点：同样读完立刻继续
@@ -198,6 +209,7 @@ cdp.setHooks({
   onResumed: (tabId) => {
     manualCaptures.get(tabId)?.onResumed();
     callFinishers.get(tabId)?.onResumed();
+    callWatchers.get(tabId)?.onResumed();
     // 2026-12-15：页面被别人继续了（用户在 DevTools 里按了继续）：记录加密调用那次暂停算放行过了，读完、到时都不再发「继续」（call-recorder.ts onResumed）
     callRecorders.get(tabId)?.onResumed();
   },
@@ -209,7 +221,7 @@ cdp.setHooks({
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
     callRecorders.get(tabId)?.reset(reason);
-    callFinishers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转了' : '调试器断开了');
+    for (const w of [callFinishers.get(tabId), callWatchers.get(tabId)]) w?.reset(reason.startsWith('page') ? '页面刷新或跳转了' : '调试器断开了');
     // WASM 模块的脚本编号随旧文档、旧的调试连接失效（新的会重新报）
     wasmMods.delete(tabId);
     // 面板据此作废旧脚本编号、取消分析任务
@@ -222,6 +234,7 @@ cdp.setHooks({
     await callRecorders.get(tabId)?.stop(why).catch(() => undefined);
     await vmTracers.get(tabId)?.stop(why).catch(() => undefined);
     callFinishers.get(tabId)?.reset(why);
+    callWatchers.get(tabId)?.reset(why);
     manualCaptures.get(tabId)?.onReset();
   },
 });
@@ -238,6 +251,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   callRecorders.delete(tabId);
   callFinishers.get(tabId)?.reset('标签页已关闭');
   callFinishers.delete(tabId);
+  callWatchers.get(tabId)?.reset('标签页已关闭');
+  callWatchers.delete(tabId);
   wasmMods.delete(tabId);
 });
 
@@ -517,8 +532,14 @@ async function handlePanelCommand(
         port.postMessage({ type: 'manual-capture-finish-call-response', ok: true, data });
         break;
       }
+      case 'manual-capture-watch-call': {
+        const data = await getOrCreateWatcher(msg.tabId).start(msg.spec);
+        port.postMessage({ type: 'manual-capture-watch-call-response', ok: true, data });
+        break;
+      }
       case 'manual-capture-finish-cancel': {
         await callFinishers.get(msg.tabId)?.cancel(msg.id);
+        await callWatchers.get(msg.tabId)?.cancel(msg.id);
         break;
       }
 

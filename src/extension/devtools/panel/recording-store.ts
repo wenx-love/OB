@@ -236,6 +236,13 @@ export function tracedPoint(sc: Script, d: DiscoveredScript, fn: TraceFn, label:
   if (!start || !end) return null;
   return { key: recKey(sc, d, fn.bodyStart), point: { label, kind: 'traced', what: 'fn', scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...(fn.callees.length ? { resolve: fn.callees } : {}) } };
 }
+/** 2026-12-25：点过「复现代码」、页面这次的结果拿不到的函数（在原文里的位置）。认不出是加密函数的，开始记录时也带上 */
+export const askedFns: { url: string; source: string; offset: number }[] = [];
+export function askToRecord(sc: Script, offset: number): void {
+  if (askedFns.some((a) => a.offset === offset && a.url === sc.url && a.source === sc.source)) return;
+  askedFns.push({ url: sc.url, source: sc.source, offset });
+  if (askedFns.length > 12) askedFns.shift();
+}
 export type CallRecordEvent = { kind: 'call-record-rows'; rows: CallRecordRow[] } | { kind: 'call-record-stopped'; reason: string; total: number }
   | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number } | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' | 'deep' | 'heap' }
   | { kind: 'call-record-climbed'; from: number; points: CallRecordClimbed[] };

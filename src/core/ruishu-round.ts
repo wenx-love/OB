@@ -56,14 +56,20 @@
  *   - round.secret.json 多一项 observedSamples：接口的请求体、响应体原文（挑法、上限见 round-samples.ts；点开的那个接口用点开的那一次的）。值只在这个文件里，没有样例就没有这一项；
  *     每条里还可以有 query（同一天用户同意加的）：地址里「?」后面的原文，去掉了 addedParams 里的参数。可选的一项，reproContract 还是 4；
  *   - 两样都是可选的：旧的导出没有，读的时候跳过
+ *
+ * 2026-12-24 用户（和「生成采集器」对接，reproContract 4 → 5；两边商定的格式在 collector-repo/docs/插件对接需求.md）：
+ *   - observedSamples 一个接口最多两条：原来那一条照旧排在前面，另一次的接在后面；每条带 headers，点开的那一次带 opened: true（round-samples.ts）；
+ *   - round.secret.json 多一项 analysis：面板核对过的签名、响应解密，写成自己带着算法的 JS 函数（sign-export.ts）。里面有密钥，只在这个文件里；
+ *   - 都是可选的，没有就不写
  */
 import { parseCode } from './parser.js';
+import type { RoundAnalysis } from './sign-export.js';
 import { ROUND_FILE as F, scriptFileName, STAGE2_MAX_SCRIPTS, STAGE2_MAX_BYTES, STAGE2_WINDOW_MS, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES, PAGE_CAP_COUNT, PAGE_CAP_BYTES, ONE_PAGE } from './round-target.js';
 import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
 import { lastEntryCall, lastSsEntryCall } from './challenge-page.js';
 import { htmlTags, rmScriptSrcs, noHash } from './html-tags.js';
 import type { ObservedRequest } from './observed-request.js';
-import { pickSamples, notWhole, SAMPLE_MAX, type RoundSample, type SamplePick } from './round-samples.js';
+import { pickSamples, notWhole, secretHeaders, SAMPLE_MAX, type RoundSample, type SamplePick } from './round-samples.js';
 export { parseSetCookie } from './set-cookie.js';
 export { htmlTags, rmScriptSrcs, decodeAttr, type HtmlTag } from './html-tags.js';
 export type { ObservedRequest } from './observed-request.js';
@@ -116,6 +122,8 @@ export interface RoundExtras {
   opened?: { id: string; loaderId: string; sample: RoundSample | null } | null;
   /** 点开的请求实际带上的请求头（名字 + 值）。值只进 round.secret.json 的 clickedRequestHeaders，不进 round.json/说明.md */
   clickedHeaders?: { name: string; value: string }[] | null;
+  /** 2026-12-24：核对过的签名、响应解密（sign-export.ts）。里面有密钥，只进 round.secret.json */
+  analysis?: RoundAnalysis | null;
 }
 export interface RoundBundle { url: string; loaderId?: string | null; source: string; truncated?: boolean }
 
@@ -181,7 +189,7 @@ export interface RoundJson {
     dropped?: { url: string; why: string }[]; truncated?: boolean };
   stage2: RoundStage2Json;
   observedRequests: ObservedRequest[];
-  reproContract: 4;
+  reproContract: 5;
   /** 2026-12-17：知道才有，只有名字（见 RoundExtras） */
   cookiePair?: CookiePair;
   addedParams?: string[];
@@ -191,8 +199,8 @@ export interface RoundWarning { kind: 'set-cookie-rejected'; name: string; reaso
 
 /** secret：含凭据（round.secret.json；种子值也出现在 seed.html 里时还有它） */
 export interface RoundFile { name: string; text: string; bytes: number; sha256: string; secret?: boolean }
-/** dir：建议的目录名 <host>-<时间>；notes：导出时要告诉用户的（不妨碍导出）；samples：存了几条接口样例、几条截断了、能做样例的接口一共几个 */
-export interface RoundExport { dir: string; files: RoundFile[]; json: RoundJson; notes: string[]; samples?: { count: number; cut: number; total: number } }
+/** dir：建议的目录名 <host>-<时间>；notes：导出时要告诉用户的（不妨碍导出）；samples：存了几条接口样例（first：是几个接口的）、几条截断了、能做样例的接口一共几个；analysis：带了几个签名、几个解密函数，skipped：点过但没带出来的和原因（面板填，只在导出窗口里显示） */
+export interface RoundExport { dir: string; files: RoundFile[]; json: RoundJson; notes: string[]; samples?: { count: number; first: number; cut: number; total: number }; analysis?: { signers: number; decrypts: number; skipped?: string[] } }
 export type RoundResult = { ok: true; round: RoundExport } | { ok: false; why: string };
 
 /**
@@ -659,8 +667,6 @@ function stage2Of(meta: ChallengeRoundMeta, seeds: Seed[], s: RoundStage2 | null
   return { missing: null, url: d.url || s.url, html: d.html, meta: m2, scripts, dropped, truncated, setCookies, newCookies, others, requests: s.requests.map(cleanRequest), via: (s.via ?? []).map((u) => u.replace(/[?#;].*$/s, '')) };
 }
 
-const CLICKED_HEADERS_MAX = 100;
-const CLICKED_HEADER_VALUE_MAX = 16 * 1024;
 const CLICKED_HEADER_TYPES = new Set(['xhr', 'fetch', 'ping', 'eventsource']);
 /**
  * 浏览器自己加的标准请求头（不是站点凭据）。2026-12-22 EMS：点开的 getNews 带 accept: application/json, text/plain，
@@ -676,19 +682,6 @@ const PUBLIC_CLICKED_HEADERS = new Set([
   'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'sec-purpose', 'purpose', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'upgrade-insecure-requests', 'user-agent', 'via', 'warning', 'x-requested-with',
 ]);
-/** 点开的请求的请求头（只放 secret）：去掉空的、HTTP/2 伪头、超过 16KB 的值；最多 100 条，值不截断、不打码 */
-function clickedHeadersOf(list: { name: string; value: string }[] | null | undefined): { name: string; value: string }[] {
-  const out: { name: string; value: string }[] = [];
-  for (const h of Array.isArray(list) ? list : []) {
-    if (!h || typeof h.name !== 'string' || typeof h.value !== 'string') continue;
-    const name = h.name.trim();
-    if (!name || name.startsWith(':') || h.value.length > CLICKED_HEADER_VALUE_MAX) continue;
-    out.push({ name, value: h.value });
-    if (out.length >= CLICKED_HEADERS_MAX) break;
-  }
-  return out;
-}
-
 /** 只留名字（防后台交来多余的字段）；路径里「;」带的路径参数去掉（;jsessionid=… 这种是值） */
 function cleanRequest(r: ObservedRequest): ObservedRequest {
   return {
@@ -699,29 +692,43 @@ function cleanRequest(r: ObservedRequest): ObservedRequest {
 
 /** 说明.md 里接口样例的那几行：只写方法、路径、大小，没有值。clean：能不能写进 说明.md（路径里有 Cookie 原值的一段的不能）；opened：导出时点开的那一次是哪个路径的，elsewhere：是在另一次打开里发的；lost：点开的那个接口一条样例都没有 */
 function sampleLines(pick: SamplePick, clean: (s: string) => boolean, opened: { path: string; elsewhere: boolean } | null, lost: boolean, added: readonly string[]): string[] {
-  const { samples, stopped, total } = pick;
+  const { samples, first, stopped, total, dropped } = pick;
   if (!samples.length) return ['没有抓到返回 JSON 的接口请求（XHR、Fetch）。'];
   const cut = samples.filter(notWhole).length;
   const size = (s: string): string => utf8Bytes(s) + ' 字节';
-  const L = ['带了 ' + samples.length + ' 条样例，在 ' + F.secret + ' 的 observedSamples 里，' + (cut ? '有 ' + cut + ' 条没存全。' : '都没有截断。'), ''];
-  const lines = samples.map((s) => '- ' + s.method + ' ' + s.path + (s.contentType ? '（' + s.contentType + '）' : '') + '：'
+  const L = ['带了 ' + samples.length + ' 条样例' + (samples.length > first ? '（' + first + ' 个接口，' + (samples.length - first) + ' 个有两条）' : '') + '，在 ' + F.secret + ' 的 observedSamples 里，' + (cut ? '有 ' + cut + ' 条没存全。' : '都没有截断。'), ''];
+  const lines = samples.map((s, i) => '- ' + s.method + ' ' + s.path + (s.contentType ? '（' + s.contentType + '）' : '') + '：'
     + (s.query !== undefined ? '地址参数 ' + size(s.query) + (s.queryTruncated ? '（超过 16 KB，截断了）' : '') + '，' : '')
     + (s.body !== undefined ? '请求体 ' + size(s.body) + (s.bodyTruncated ? '（超过 16 KB，截断了）' : '') : s.bodyTruncated ? '请求体没存（不是文字，或者没取到）' : '没有请求体')
-    + (s.binaryFields ? '，文件字段只记了名字和长度' : '') + '，返回 ' + s.status + '，响应体 ' + size(s.response) + (s.responseTruncated ? '（超过 1 MB，截断了）' : '') + (s.path === opened?.path ? '，是导出时点开的那一次' + (opened.elsewhere ? '（在另一次打开里发的）' : '') : ''));
+    + (s.binaryFields ? '，文件字段只记了名字和长度' : '') + '，返回 ' + s.status + '，响应体 ' + size(s.response) + (s.responseTruncated ? '（超过 1 MB，截断了）' : '') + (i >= first ? '，同一个接口的另一次' : '') + (opened && (s.opened || (i < first && s.path === opened.path)) ? '，是导出时点开的那一次' + (opened.elsewhere ? '（在另一次打开里发的）' : '') : ''));
   const shown = lines.filter(clean);
   L.push(...shown);
   if (shown.length < lines.length) L.push('- 另有 ' + (lines.length - shown.length) + ' 条的地址里出现了 Cookie 原值里的一段，没有列');
   if (stopped) {
-    L.push('', '只存了前 ' + stopped.front + ' 条样例' + (samples.length > stopped.front ? '，和导出时点开的那个请求的' : '')
+    L.push('', '只存了前 ' + stopped.front + ' 条样例' + (first > stopped.front ? '，和导出时点开的那个请求的' : '')
       + '（' + (stopped.by === 'count' ? '最多 ' + SAMPLE_MAX + ' 条' : '合起来最多 4 MB') + '，这一段返回 JSON 的接口有 ' + total + ' 个）。');
   }
+  if (dropped) L.push('', '有 ' + dropped + ' 个接口的另一次没有存（合起来最多 4 MB）。');
+  if (samples.length === first) L.push('', '每个接口都只有一条：导出前先翻到第 2 页，再导出，就会带上两次不同的请求，采集脚本认得准哪个字段是页码。');
   if (lost) L.push('', '导出时点开的那个请求没有样例：返回的不是 JSON，或者没取到。');
   if (samples.some((s) => s.query !== undefined)) L.push('', '地址参数在 query 里，是地址里「?」后面的原文' + (added.length ? '，去掉了保护脚本加的 ' + added.join('、') : '') + '。');
   return [...L, '', F.secret + ' 里含请求/响应原文与业务数据，别整包分享。'];
 }
 
+/** 说明.md 里签名、解密的那几行：只写接口和字段的名字；js 里有密钥，只在 round.secret.json */
+function analysisLines(a: RoundAnalysis | null, clean: (s: string) => boolean): string[] {
+  const signers = a?.signers ?? [], decrypts = a?.decrypts ?? [];
+  if (!signers.length && !decrypts.length) return ['没有带。签名字段、加密的返回内容，导出前要在面板里点开过、算法是确定的，才会写成函数带出来。'];
+  const lines = [
+    ...signers.map((x) => '- 签名：' + x.endpoint.method + ' ' + x.endpoint.path + ' 的 ' + x.fields.map((f) => f.name).join('、') + '，用抓到的 ' + x.verified.samples + ' 个请求核对过，都逐字相同' + (x.unsure.length ? '；有 ' + x.unsure.length + ' 处要留意，写在 unsure 里' : '')),
+    ...decrypts.map((x) => '- 解密：' + x.endpoint.method + ' ' + x.endpoint.path + ' 返回的 ' + (x.input || '整段内容')),
+  ];
+  const shown = lines.filter(clean);
+  return ['写成了 JS 函数，在 ' + F.secret + ' 的 analysis 里，函数里写着密钥。', '', ...shown, ...(shown.length < lines.length ? ['- 另有 ' + (lines.length - shown.length) + ' 个的名字里出现了 Cookie 原值里的一段，没有列'] : [])];
+}
+
 /** 说明.md：给人看的，没有 Cookie 原值（导出前和别的文件一样查一遍） */
-function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppedRequests: number, samples: string[], hasClickedHeaders = false): string {
+function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppedRequests: number, samples: string[], analysis: string[], hasClickedHeaders = false): string {
   const L: string[] = [];
   // 412 的那一轮照旧；不是 412 的（2026-12-17）：叫「这一页」，第 1 段多列它自己加载的脚本
   const is412 = json.status.stage1 === 412;
@@ -769,6 +776,7 @@ function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppe
   if (reqs.length > 100) L.push('- ……共 ' + reqs.length + ' 个，这里列了前 100 个，全部在 ' + F.meta + ' 的 observedRequests 里');
   if (droppedRequests) L.push('- 另有 ' + droppedRequests + ' 个请求的地址里出现了 Cookie 原值里的一段，没有记');
   L.push('', '## 接口样例', '', ...samples);
+  L.push('', '## 签名和解密', '', ...analysis);
   L.push('', '## 含凭据的文件', '');
   L.push(files.filter((f) => f.secret).map((f) => f.name).join('、') + ' 含 Cookie 的原值（凭据），别随目录一起分享。');
   if (hasClickedHeaders) L.push(F.secret + ' 里新增了 clickedRequestHeaders：导出时点开的请求的实际请求头（含请求头凭据，明文保存在 secret），别整包分享。');
@@ -885,7 +893,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   // 名字和保护脚本每次现加的地址参数相同的头（如瑞数动态头）也不静态保存，避免采集时重放过期值。
   const dynamicAdded = new Set(added.map((x) => x.toLowerCase()));
   const clickedHeaders = clicked && CLICKED_HEADER_TYPES.has(clicked.type.toLowerCase())
-    ? clickedHeadersOf(extras?.clickedHeaders).filter((h) => !dynamicAdded.has(h.name.toLowerCase())) : [];
+    ? secretHeaders(extras?.clickedHeaders).filter((h) => !dynamicAdded.has(h.name.toLowerCase())) : [];
 
   const json: RoundJson = {
     url: addr(seed.url),
@@ -909,7 +917,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
       ...(s2.via.length ? { via: s2.via } : {}),
     },
     observedRequests: observed,
-    reproContract: 4,
+    reproContract: 5,
     ...(clean(pair) ? { cookiePair: pair } : {}),
     ...(added.length ? { addedParams: added } : {}),
     ...(clean(clicked) ? { clickedRequest: clicked } : {}),
@@ -924,11 +932,13 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const opened = extras?.opened ?? null, pick = pickSamples(part.samples ?? [], sampleClicked, opened?.sample, names), isOpened = !!opened && pick.clicked === opened.id;
   // 不是点开的那一次要说：下游照样例里的值生成（搜的什么、第几页）
   if (opened && pick.clicked !== null && !isOpened) notes.push('点开的那一次请求返回的不是 JSON，或者没取到：接口样例里放的是同一个接口最先的那一次');
+  const signers = extras?.analysis?.signers ?? [], decrypts = extras?.analysis?.decrypts ?? [];
   const secretText = JSON.stringify({
     seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })),
     ...(s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {}),
     ...(pick.samples.length ? { observedSamples: pick.samples } : {}),
     ...(clickedHeaders.length ? { clickedRequestHeaders: clickedHeaders } : {}),
+    ...(signers.length || decrypts.length ? { analysis: { ...(signers.length ? { signers } : {}), ...(decrypts.length ? { decrypts } : {}) } } : {}),
   }, null, 2) + '\n';
   // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的、第 2 段的）只能在 round.secret.json 里
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
@@ -943,11 +953,12 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const headerLeak = leak(HEADER1, header);
   if (headerLeak) return { ok: false, why: headerLeak };
   if (hasAnyFragment(roundText, guard)) return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
-  // 点开的请求头值只许在 round.secret.json；round.json / 说明.md / 返回头文件里出现了（除去 URL、UA、请求元数据里本来就有的段）就不导出
+  // 点开的请求头值、接口样例的请求头值只许在 round.secret.json；round.json / 说明.md / 返回头文件里出现了（除去 URL、UA、请求元数据里本来就有的段）就不导出
   const publicMeta = [
     seed.url, ua,
-    clean(clicked) ? JSON.stringify(clean(clicked)) : '',
+    clean(clicked) ? JSON.stringify(clicked) : '',
     JSON.stringify(observed),
+    JSON.stringify(pick.samples.map((x) => [x.method, x.path, x.contentType])), JSON.stringify([...signers, ...decrypts].map((x) => x.endpoint)), JSON.stringify(signers.map((x) => x.fields.map((f) => f.name))),
     String(meta.headersText ?? ''), JSON.stringify(meta.headers ?? []),
     ...(s2.missing === null ? [s2.url, String(s2.meta.headersText ?? ''), JSON.stringify(s2.meta.headers ?? [])] : []),
     // 2026-12-22：round.json 里本来就会写的公开元数据（挑战脚本/脚本地址和文件名、文件名的编号、Cookie 名字等）
@@ -961,9 +972,13 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
         dropped: s2.dropped.map((x) => x.url), via: s2.via, setCookies: s2.setCookies.map((c) => c.name), newCookies: s2.newCookies.map((c) => c.name),
       } : null,
     }),
+    // 2026-12-24：每条样例的请求头都要核对，请求头里有当天的日期（X-Time: 2026-12-24T…）、response 这种普通的词就整轮导不出：
+    // 导出时间、round.json 自己的字段名、种子的来源、文件名和说明.md 里提到的字段名不是从请求头来的
+    json.capturedAt, [...roundText.matchAll(/"(\w+)":/g)].map((x) => x[1]).join(' '), list.map((c) => c.source).join(' '), Object.values(F).join(' '), 'observedSamples clickedRequestHeaders',
   ].join('\n');
   const clickedHeaderWindows = new Set<string>();
-  for (const h of clickedHeaders) {
+  const secretHeaderList = [...clickedHeaders, ...pick.samples.flatMap((x) => x.headers ?? [])];
+  for (const h of secretHeaderList) {
     const lower = h.name.toLowerCase();
     if (PUBLIC_CLICKED_HEADERS.has(lower) || lower.startsWith('sec-ch-') || lower.startsWith('sec-fetch-')) continue;
     if (h.value.length < 8 || publicMeta.includes(h.value)) continue;
@@ -975,8 +990,8 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const headerValueLeak = (name: string, text: string): string | null => {
     if (!hasAnyFragment(text, clickedHeaderWindows)) return null;
     const hit = [...clickedHeaderWindows].find((w) => text.includes(w)) ?? '';
-    const h = hit ? clickedHeaders.find((x) => x.value.includes(hit)) : undefined;
-    return name + ' 里出现了点开的请求头值的一段（8 个字符以上' + (h ? '：请求头 ' + h.name + ' 的 ' + JSON.stringify(hit) : '') + '），不导出';
+    const h = hit ? secretHeaderList.find((x) => x.value.includes(hit)) : undefined;
+    return name + ' 里出现了' + (h && !clickedHeaders.includes(h) ? '接口样例的' : '点开的') + '请求头值的一段（8 个字符以上' + (h ? '：请求头 ' + h.name + ' 的 ' + JSON.stringify(hit) : '') + '），不导出';
   };
   const headerValueLeak1 = headerValueLeak(F.meta, roundText) ?? headerValueLeak(HEADER1, header);
   if (headerValueLeak1) return { ok: false, why: headerValueLeak1 };
@@ -1022,13 +1037,13 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   }
   files.push(await file(F.meta, roundText), await file(F.secret, secretText, true));
   const more = left.length ? ['没写进来的 Cookie（别的脚本写的，或者值里就是这个网站的地址）：' + [...new Set(left)].join('、')] : [];
-  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && sampleClicked ? { path: sampleClicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null, added), clickedHeaders.length > 0);
+  const readme = readmeText(json, files, seed.status === 200 ? [...notes, ...seeds.notes, ...more] : [...notes, ...more], allReqs.length - observed.length, sampleLines(pick, (s) => !hasAnyFragment(s, guard), isOpened && sampleClicked ? { path: sampleClicked.path, elsewhere: opened.loaderId !== part.loaderId } : null, !!opened && pick.clicked === null, added), analysisLines(extras?.analysis ?? null, (s) => !hasAnyFragment(s, guard)), clickedHeaders.length > 0);
   if (hasAnyFragment(readme, guard)) return { ok: false, why: F.readme + ' 里出现了 Cookie 原值里的一段（8 个字符以上），不导出' };
   const readmeValueLeak = headerValueLeak(F.readme, readme);
   if (readmeValueLeak) return { ok: false, why: readmeValueLeak };
   files.push(await file(F.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join('、') + ' 是空的，不导出' };
-  const samples = { count: pick.samples.length, cut: pick.samples.filter(notWhole).length, total: pick.total };
-  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes, samples } };
+  const samples = { count: pick.samples.length, first: pick.first, cut: pick.samples.filter(notWhole).length, total: pick.total };
+  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes, samples, analysis: { signers: signers.length, decrypts: decrypts.length } } };
 }

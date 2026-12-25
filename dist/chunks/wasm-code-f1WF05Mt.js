@@ -563,6 +563,19 @@ function cutUtf8(s, max) {
   const { read } = enc.encodeInto(s, new Uint8Array(max));
   return read < s.length ? { text: s.slice(0, read), cut: true } : { text: s, cut: false };
 }
+const HEADERS_MAX = 100;
+const HEADER_VALUE_MAX = 16 * 1024;
+function secretHeaders(list) {
+  const out = [];
+  for (const h of Array.isArray(list) ? list : []) {
+    if (!h || typeof h.name !== "string" || typeof h.value !== "string") continue;
+    const name = h.name.trim();
+    if (!name || name.startsWith(":") || h.value.length > HEADER_VALUE_MAX) continue;
+    out.push({ name, value: h.value });
+    if (out.length >= HEADERS_MAX) break;
+  }
+  return out;
+}
 const isJsonType = (type) => /[/+](x-)?json$/.test(mediaType(type) ?? "");
 function parses(s) {
   try {
@@ -596,6 +609,7 @@ function sampleOf(x) {
   if (x.type !== "XHR" && x.type !== "Fetch") return null;
   const o = observedRequest({ method: x.method, type: x.type, url: x.url, headers: x.headers, body: null });
   if (!o || !x.response.trim() || !(isJsonType(x.responseType) || parses(x.response))) return null;
+  const sent = secretHeaders(x.sent?.length ? x.sent : x.headers).filter((h) => h.name.toLowerCase() !== "cookie");
   const r = cutUtf8(x.response, SAMPLE_RESPONSE_MAX), type = mediaType(x.responseType), q = cutUtf8(new URL(x.url).search.slice(1), SAMPLE_BODY_MAX);
   return {
     id: x.id,
@@ -611,7 +625,8 @@ function sampleOf(x) {
     status: x.status,
     ...type ? { responseContentType: type } : {},
     response: r.text,
-    ...r.cut ? { responseTruncated: true } : {}
+    ...r.cut ? { responseTruncated: true } : {},
+    ...sent.length ? { headers: sent } : {}
   };
 }
 function without(query, names) {
@@ -625,8 +640,9 @@ function without(query, names) {
   };
   return names.length ? query.split("&").filter((p) => !named(p)).join("&") : query;
 }
-function plain(s, added) {
-  const query = without(String(s.query ?? ""), added);
+function plain(s, added, opened) {
+  const query = without(String(s.query ?? ""), added), names = new Set(added.map((x) => x.toLowerCase()));
+  const headers = secretHeaders(s.headers).filter((h) => !names.has(h.name.toLowerCase()));
   return {
     method: String(s.method),
     path: String(s.path),
@@ -640,11 +656,54 @@ function plain(s, added) {
     status: Number(s.status),
     ...s.responseContentType ? { responseContentType: String(s.responseContentType) } : {},
     response: String(s.response),
-    ...s.responseTruncated ? { responseTruncated: true } : {}
+    ...s.responseTruncated ? { responseTruncated: true } : {},
+    ...headers.length ? { headers } : {},
+    ...opened ? { opened: true } : {}
   };
 }
-const sizeOf = (s) => enc.encode((s.query ?? "") + (s.body ?? "")).length + enc.encode(s.response).length;
+const sizeOf = (s) => enc.encode((s.query ?? "") + (s.body ?? "")).length + enc.encode(s.response).length + (s.headers ?? []).reduce((n, h) => n + h.name.length + h.value.length, 0);
 const notWhole = (s) => !!(s.queryTruncated || s.bodyTruncated || s.responseTruncated);
+function fieldsOf(s, added) {
+  const out = /* @__PURE__ */ new Map();
+  const put = (k, v) => {
+    out.set(k, out.has(k) ? out.get(k) + "\n" + v : v);
+  };
+  const form = (text, tag) => {
+    for (const p of text.split("&")) if (p) {
+      const i = p.indexOf("=");
+      put(tag + (i < 0 ? p : p.slice(0, i)), i < 0 ? "" : p.slice(i + 1));
+    }
+  };
+  form(without(String(s.query ?? ""), added), "?");
+  const body = s.body ?? "";
+  if (!body) return out;
+  let json;
+  try {
+    json = JSON.parse(body);
+  } catch {
+  }
+  if (json && typeof json === "object" && !Array.isArray(json)) for (const [k, v] of Object.entries(json)) put(k, JSON.stringify(v));
+  else if (json === void 0 && s.contentType === "application/x-www-form-urlencoded") form(body, "");
+  else put("(正文)", body);
+  return out;
+}
+function partnerOf(s, list, added) {
+  const mine = fieldsOf(s, added);
+  let best = null;
+  for (const x of list) {
+    if (x === s || x.id === s.id || x.host !== s.host || x.method !== s.method || x.path !== s.path) continue;
+    const f = fieldsOf(x, added), names = /* @__PURE__ */ new Set([...mine.keys(), ...f.keys()]);
+    let diff = 0, renamed = 0;
+    for (const n of names) {
+      if (!mine.has(n) || !f.has(n)) renamed++;
+      else if (mine.get(n) !== f.get(n)) diff++;
+    }
+    const rank = [diff || renamed ? 0 : 1, renamed, diff, Math.abs(x.order - s.order), x.order];
+    const i = best ? rank.findIndex((n, k) => n !== best.rank[k]) : 0;
+    if (!best || i >= 0 && rank[i] < best.rank[i]) best = { x, rank };
+  }
+  return best?.x ?? null;
+}
 function pickSamples(list, clicked, opened, added = []) {
   const sorted = [...list].sort((a, b) => a.order - b.order), all = [];
   const want = opened ?? (clicked ? sorted.find((s) => s.path === clicked.path && s.host === clicked.host) : void 0);
@@ -654,7 +713,7 @@ function pickSamples(list, clicked, opened, added = []) {
     } else if (s.host === want.host && !all.includes(want)) all.push(want);
   }
   if (want && !all.includes(want)) all.push(want);
-  const samples = [];
+  const kept = [];
   let room = SAMPLE_MAX - (want ? 1 : 0), left = SAMPLES_MAX_BYTES - (want ? sizeOf(want) : 0);
   let stopped = null;
   for (const s of all) {
@@ -662,15 +721,29 @@ function pickSamples(list, clicked, opened, added = []) {
     if (s !== want) {
       if (stopped) continue;
       if (!room || size2 > left) {
-        stopped = { front: samples.length, by: room ? "bytes" : "count" };
+        stopped = { front: kept.length, by: room ? "bytes" : "count" };
         continue;
       }
       room--;
       left -= size2;
     }
-    samples.push(plain(s, added));
+    kept.push(s);
   }
-  return { samples, total: all.length, stopped, clicked: want?.id ?? null };
+  const more = /* @__PURE__ */ new Map();
+  let dropped = 0;
+  for (const s of want && kept.includes(want) ? [want, ...kept.filter((x) => x !== want)] : kept) {
+    const x = partnerOf(s, sorted, added);
+    if (!x) continue;
+    const size2 = sizeOf(x);
+    if (size2 > left) {
+      dropped++;
+      continue;
+    }
+    left -= size2;
+    more.set(s, x);
+  }
+  const samples = [...kept, ...kept.flatMap((s) => more.get(s) ?? [])].map((s) => plain(s, added, !!opened && s.id === opened.id));
+  return { samples, first: kept.length, total: all.length, stopped, dropped, clicked: want?.id ?? null };
 }
 function parseSetCookie(v) {
   const semi = v.indexOf(";");
@@ -776,6 +849,21 @@ const AWAIT_MS = 6e5;
 const message = (e) => String(e?.message ?? e);
 const callersOf = (frames, from) => frames.slice(from).map((f) => (f.scriptId ?? f.location.scriptId) + ":" + f.location.lineNumber + ":" + f.location.columnNumber).join(" ");
 const samePlace = (a, b) => a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+async function readJsonOf(send, json, o) {
+  const within = (text) => text.length <= MAX_CHARS ? { json: text } : { unreadable: "结果太大（" + text.length + " 个字符）" };
+  if (!o || o.type === "undefined") return { json: "undefined" };
+  if (o.type === "string" || o.type === "boolean" || o.subtype === "null") return within(JSON.stringify(o.value ?? null));
+  if (o.type === "number") return { json: typeof o.value === "number" ? JSON.stringify(o.value) : "null" };
+  if (o.type !== "object" || !o.objectId) return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
+  const r = await send("Runtime.callFunctionOn", { objectId: o.objectId, functionDeclaration: json, returnByValue: true, silent: true, throwOnSideEffect: true });
+  if (r?.exceptionDetails || typeof r?.result?.value !== "string") return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
+  return within(r.result.value);
+}
+async function readText(send, callFrameId, expression) {
+  const r = await send("Debugger.evaluateOnCallFrame", { callFrameId, expression, silent: true, throwOnSideEffect: true, returnByValue: true });
+  if (r?.exceptionDetails) return null;
+  return r?.result?.type === "string" ? String(r.result.value) : r?.result?.type === "undefined" ? "undefined" : null;
+}
 class CallFinisher {
   constructor(send, hooks) {
     this.send = send;
@@ -1016,18 +1104,8 @@ class CallFinisher {
     }
     if (!job.ended) this.finish(job, outcome);
   }
-  /** 一个值写成 JSON 文字；不是纯数据的说明原因 */
-  async data(job, o) {
-    if (!o || o.type === "undefined") return { json: "undefined" };
-    if (o.type === "string" || o.type === "boolean" || o.subtype === "null") return this.within(JSON.stringify(o.value ?? null));
-    if (o.type === "number") return { json: typeof o.value === "number" ? JSON.stringify(o.value) : "null" };
-    if (o.type !== "object" || !o.objectId) return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
-    const r = await this.send("Runtime.callFunctionOn", { objectId: o.objectId, functionDeclaration: job.spec.json, returnByValue: true, silent: true, throwOnSideEffect: true });
-    if (r?.exceptionDetails || typeof r?.result?.value !== "string") return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
-    return this.within(r.result.value);
-  }
-  within(json) {
-    return json.length <= MAX_CHARS ? { json } : { unreadable: "结果太大（" + json.length + " 个字符）" };
+  data(job, o) {
+    return readJsonOf(this.send, job.spec.json, o);
   }
   errorText(o) {
     return String((o?.type === "object" ? o.description : o?.value) ?? o?.description ?? "").split("\n")[0].slice(0, 300);
@@ -1075,11 +1153,8 @@ class CallFinisher {
     const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression, objectGroup: GROUP, silent: true, throwOnSideEffect: true });
     return r?.exceptionDetails ? null : r?.result ?? null;
   }
-  /** 在停着的帧里求一段文字；读不到（这里看不到那个变量、V8 不让）null */
-  async text(callFrameId, expression) {
-    const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression, silent: true, throwOnSideEffect: true, returnByValue: true });
-    if (r?.exceptionDetails) return null;
-    return r?.result?.type === "string" ? String(r.result.value) : r?.result?.type === "undefined" ? "undefined" : null;
+  text(callFrameId, expression) {
+    return readText(this.send, callFrameId, expression);
   }
   // ── 放行、交回、收尾 ──
   rest(job, params) {
@@ -2135,37 +2210,41 @@ function uses64(e) {
   return false;
 }
 export {
-  evalExpr as $,
+  utf8Text as $,
   callersOf as A,
-  dispatchExpression as B,
+  exportedFunctions as B,
   CallFinisher as C,
-  rangeCondition as D,
+  wasmBytesKey as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  reachedImports as G,
-  heldPulled as H,
-  wasmStringTokens as I,
-  expiryText as J,
-  valueLifecycle as K,
-  sharedBlock as L,
-  neverChanged as M,
-  rmScriptSrcs as N,
-  htmlTags as O,
-  pickSamples as P,
-  notWhole as Q,
-  defaultPath as R,
-  setCookieAttrs as S,
-  isDeletion as T,
-  SAMPLE_MAX as U,
-  msTimestampParam as V,
+  msTimestampNear as G,
+  dispatchExpression as H,
+  rangeCondition as I,
+  reachedImports as J,
+  heldPulled as K,
+  wasmStringTokens as L,
+  expiryText as M,
+  valueLifecycle as N,
+  sharedBlock as O,
+  neverChanged as P,
+  rmScriptSrcs as Q,
+  htmlTags as R,
+  secretHeaders as S,
+  pickSamples as T,
+  notWhole as U,
+  defaultPath as V,
   WasmLeftovers as W,
-  utf8Text as X,
-  dataHasText as Y,
-  wasmCallGraph as Z,
-  functionExpr as _,
+  setCookieAttrs as X,
+  isDeletion as Y,
+  SAMPLE_MAX as Z,
+  msTimestampParam as _,
   WASM_RUNTIME as a,
-  exprText as a0,
-  functionJs as a1,
+  dataHasText as a0,
+  wasmCallGraph as a1,
+  functionExpr as a2,
+  evalExpr as a3,
+  exprText as a4,
+  functionJs as a5,
   wasmFrameUrl as b,
   wasmModuleName as c,
   wasmPauseAt as d,
@@ -2188,7 +2267,7 @@ export {
   resultExpression as u,
   readerExpression as v,
   wasmBreakpoints as w,
-  exportedFunctions as x,
-  wasmBytesKey as y,
-  msTimestampNear as z
+  samePlace as x,
+  readText as y,
+  readJsonOf as z
 };

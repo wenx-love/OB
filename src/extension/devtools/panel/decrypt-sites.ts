@@ -81,8 +81,8 @@ export const respDone = new Map<string, { r: NetworkRequestInfo; lines: HTMLElem
 /** 每个脚本里解密函数的候选、候选从外面怎么取到（在 Worker 里算，按脚本留着） */
 export const candsBy = new Map<string, DecryptCandidate[]>();
 export const refsBy = new Map<string, OutsideRef>();
-/** 解密函数的一个候选：在哪个脚本、原文里的范围（rStart：还原后代码里的起点） */
-export interface CandAt { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number; near?: boolean }
+/** 解密函数的一个候选：在哪个脚本、原文里的范围（view：在哪一版还原后代码里的哪里开始） */
+export interface CandAt { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; view?: { code: string; start: number }; near?: boolean }
 /** 页面里的函数解出了明文。out：结果的 JSON 文本；args：传给它的那组输入（JSON 文本，导出时核对用） */
 export interface CandHit extends CandAt { out: string; plain: string; json?: unknown; where: string; ref: string; source: 'page' | 'sandbox'; args: string }
 /** 解出的明文：是 JSON 时交给 bodyBlock 按设置排版（解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文） */

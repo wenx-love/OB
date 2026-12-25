@@ -55,15 +55,15 @@ export function localHitLines(local: LocalDecrypt, path: string, withSite = true
       comma.className = 'px';
       comma.textContent = '，';
       (line.querySelector('.pv') ?? line).append(comma, more);
-      provClick(line, '在代码里定位这个字面量', spot.jump);
+      spot.follow(provClick(line, '在代码里定位这个字面量', spot.jump));
     }
-    else out.push(provLink('info', what + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
+    else out.push(spot.follow(provLink('info', what + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump)));
   }
   if (local.site && withSite) {
     const { u, site } = local.site;
     const spot = codeSpot(u.sc, u.code, site.start, u.restored);
-    out.push(provLink('info', '页面里的' + (local.kind === 'encrypt' ? '加密' : '解密') + '调用：' + spot.text + (site.fn ? ' · ' + site.fn.label : ' · 顶层') + '：' + site.callee + '(' + site.args.map((a) => (a.text.length > 40 ? a.text.slice(0, 40) + '…' : a.text)).join(', ') + ')（点这里定位）',
-      '在代码里定位这一处调用', spot.jump));
+    out.push(spot.follow(provLink('info', '页面里的' + (local.kind === 'encrypt' ? '加密' : '解密') + '调用：' + spot.text + (site.fn ? ' · ' + site.fn.label : ' · 顶层') + '：' + site.callee + '(' + site.args.map((a) => (a.text.length > 40 ? a.text.slice(0, 40) + '…' : a.text)).join(', ') + ')（点这里定位）',
+      '在代码里定位这一处调用', spot.jump)));
   }
   out.push(...ev);
   return out;
@@ -279,7 +279,7 @@ export async function decryptCandsIn(near: Script[], others: Script[], owner: Lo
     }
     for (const c of found) {
       const o = restored ? mapRange(pm!, 'gen-to-input', c.start, c.end, sc.source) : { start: c.start, end: c.end };
-      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}), near: i < nearN, order: i });
+      if (o) cands.push({ sc, c, o, ...(restored ? { view: { code, start: c.start } } : {}), near: i < nearN, order: i });
     }
   }
   // 调用栈上的脚本里的在前（nhsa：不在调用栈上的地图 SDK 里名字像 decode 的函数排在前面，试它们花了 20 秒）；同一组里名字像解密的、只收一个参数的在前

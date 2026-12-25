@@ -22,6 +22,7 @@ import { pauseSnaps } from './semantic-store.js';
 import { ROLE_TEXT, ROLE_TIP, actionLink, beforeRecLine, provEvidence, provHead, provLine, whyUnsure } from './detail-lines.js';
 import { dropLocalJobs, localTry } from './local-worker.js';
 import { restoredPosOf } from './selection.js';
+import { pairsOf } from './view-spots.js';
 import { decodableWithoutPause } from './runtime-script.js';
 import { candHitHint, codeKey, liveScriptId, plainTextOf } from './decrypt-sites.js';
 import { VIEW_GAIN_TEXT, viewEvidenceCheck, viewGainBy } from './view-workers.js';
@@ -34,17 +35,18 @@ import { requests, sameValueText, steadyField, valueChangeLines } from './reques
 import { adoptScript, fetchTinyScripts, listFrameScripts } from './page-scripts.js';
 import { tryDecryptCands } from './function-export.js';
 import { type RecordedVerdict, scriptLabel, watchesFor } from './native-calls.js';
-import { codePlaceRows } from './code-links.js';
+import { type CodeSpot, codePlaceRows, codeSpot } from './code-links.js';
 import { hookCookieLines, hookHeaderWriters, hookWriteLines } from './header-writers.js';
 import { withParamOrigins } from './value-origin.js';
 import { bodyRsaLines, fieldOriginLines } from './field-origin-lines.js';
 import { nativeFieldLines } from './native-lines.js';
 import { decodeForField, decryptCandsIn, localHitLines } from './decrypt-lines.js';
 import { goneLines, startCallRecording } from './call-recording.js';
-import { type FoundWriter, type RuleShown, explained, headerValueSourceLines, jumpToWriter, ruleOnlyLines, ruleStepsByCode, xorLeadFor, xorLeadLines } from './field-custom.js';
+import { type FoundWriter, type RuleShown, explained, headerValueSourceLines, writerSpot, ruleOnlyLines, ruleStepsByCode, xorLeadFor, xorLeadLines } from './field-custom.js';
 import { wasmLeadFor, wasmWriterLines } from './field-wasm.js';
 import { envelopeLines, recordedVerdictLines, sm2VerdictLines, subtleVerdictLines } from './field-verdict-lines.js';
-import { fieldVerdictLines, hashPlaceLines } from './standard-verdict.js';
+import { fieldVerdictLines, hashPlaceLines, noteDigest } from './standard-verdict.js';
+import { noteLater } from './analysis-store.js';
 
 // ── WASM 写的字段 ──
 // 2026-12-07 gdtv.cn（用户：X-ITOUCHTV-Ca-Timestamp「写入位置：没找到」，要写成「WASM 导出函数 a 返回的 Map 字段」、加密方式写
@@ -232,11 +234,16 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
    * 按调用栈分类时给每个脚本的名字（写在「在 某某 第几行调用」里）。2026-12-15：一个页面的几段内联脚本名字相同，带上起点分开，显示时换回名字和页面上的行号（见 callAtText）
    */
   const relLabel = (p: Prep): string => scriptLabel(p.sc) + (isInlineScript(p.sc) ? '@' + (p.sc.startLine ?? 0) + ':' + (p.sc.startColumn ?? 0) : '') + (p.restored ? ' 还原后' : ' ');
-  /** 「在 某某 第几行」：内联脚本的行号按页面 */
-  const callAtText = (label: string, line: number | undefined): string => {
+  /** 「在 某某 第几行」：内联脚本的行号按页面；还原后的按那一行第一个字认位置 */
+  const callAtText = (label: string, line: number | undefined): { text: string; spot?: CodeSpot } => {
     const p = prepared.find((x) => relLabel(x) === label);
-    if (!p) return label + '第 ' + line + ' 行';
-    return scriptLabel(p.sc) + (p.restored ? ' 还原后第 ' + line : ' 第 ' + pageLine(p.sc, line ?? 0)) + ' 行';
+    if (!p) return { text: label + '第 ' + line + ' 行' };
+    if (!p.restored || !line) return { text: scriptLabel(p.sc) + (p.restored ? ' 还原后第 ' + line : ' 第 ' + pageLine(p.sc, line ?? 0)) + ' 行' };
+    let at = 0;
+    for (let n = 1; n < line; n++) at = p.code.indexOf('\n', at) + 1;
+    while (p.code[at] === ' ') at++;
+    const spot = codeSpot(p.sc, p.code, at, true);
+    return { text: spot.text, spot };
   };
   const prepared: Prep[] = [];
   const progress = (text: string): void => { out.replaceChildren(...lines.slice(0, headEnd), provLine('info', text)); };
@@ -460,6 +467,8 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
     }
   }
   if (seq !== session.provSeq) return;
+  // 按记录到的调用定下来的：导出这一轮要的拼法还没有，导出时再算
+  if (recorded?.settled && !origin.settled) noteLater(r, f, () => noteDigest(r, f, prepared, () => true));
   const verdictPending = settledEarly ? null : provLine('info', '正在核对「' + f.path + '」的加密方式…');
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
   // 2026-12-18（match/1）：加密方式已经按规则定了的，真正算摘要的那一处也写在加密方式后面、写入位置上面（见 hashPlaceLines）。值是页面、脚本里写死的不写
@@ -472,7 +481,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
       const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn!.start && o <= w.fn!.end);
       // 算出这个值的那次加密调用经过这一处写入（line），或发生在它所在的函数执行期间（fn）
       const rec = p.rec.some((o) => o >= w.start && o <= w.end) ? 'line' as const : w.fn && p.rec.some((o) => o >= w.fn!.start && o <= w.fn!.end) ? 'fn' as const : null;
-      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, offStack: p.offStack, ...(pausedIn ? { pausedIn } : {}), ...(rec ? { rec } : {}) });
+      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, code: p.code, offStack: p.offStack, ...(pausedIn ? { pausedIn } : {}), ...(rec ? { rec } : {}) });
     }
   });
   // 每个脚本各自排出了一个「最后一次写入」：跨脚本只留离发请求最近（帧号最小）的那个，其余的就是在调用栈上
@@ -486,8 +495,8 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
   {
     const seeds: TraceSeed[] = [];
     for (const x of found.slice(0, 8)) {
-      const pm = restoredPosOf.get(x.sc);
-      const o = x.restored && pm ? mapRange(pm, 'gen-to-input', x.w.start, x.w.end, x.sc.source) : { start: x.w.start, end: x.w.end };
+      const pm = x.restored ? pairsOf(x.sc, x.code) : null;
+      const o = !x.restored ? { start: x.w.start, end: x.w.end } : pm ? mapRange(pm, 'gen-to-input', x.w.start, x.w.end, x.sc.source) : null;
       if (o && o.start >= 0) seeds.push({ sc: x.sc, start: o.start, end: o.end });
     }
     session.traceSeedsFor = { field: f.field, header: f.where === 'header', seeds, scan: prepared.filter((x) => !x.offStack).map((x) => x.sc), value: f.value };
@@ -536,10 +545,11 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
     tag.className = 'req-tag' + (x.w.role === 'elsewhere' || x.w.role === 'after-call' ? ' lib' : '');
     // 发请求前调用过：是谁调用的（帧、函数；隔了几层时中间经过谁；在别的脚本里时写出脚本和行）、调用时用的名字（导出名、别名）；
     // 有一层没对到声明、或那次调用不一定走过的标「静态推断」。用到：是谁用到了哪个对象（都是静态推断）
+    const calledAt = x.w.role === 'called-before' && x.w.callScript ? callAtText(x.w.callScript, x.w.callLine) : null;
     const calledBy = x.w.role === 'called-before'
       ? (x.w.certain ? '' : '（静态推断）') + '（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)')
         + (x.w.through?.length ? '，经 ' + x.w.through.join(' → ') + ' 调到这里' : '')
-        + (x.w.callScript ? '，在 ' + callAtText(x.w.callScript, x.w.callLine) : '') + (x.w.calledAs ? '，调用时用的名字是 ' + x.w.calledAs : '')
+        + (calledAt ? '，在 ' + calledAt.text : '') + (x.w.calledAs ? '，调用时用的名字是 ' + x.w.calledAs : '')
         + (x.w.callbackOf ? '，是它传给 ' + x.w.callbackOf + ' 的回调' : '') + '）'
       : x.w.role === 'used' ? '（静态推断）（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)') + ' 用到了 ' + x.w.object + '）' : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
@@ -566,16 +576,19 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
     loc.className = 'req-loc';
     // 原文压缩成一行时只写行号定不了位：把列也写出来
     const rawCol = x.restored ? 0 : x.w.start - (lineStartsOfScript(x.sc)[x.w.line - 1] ?? 0);
-    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' + x.w.line : ' 第 ' + pageLine(x.sc, x.w.line)) + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层')
+    const spot = writerSpot(x, x.w.start, '写入位置');
+    loc.textContent = (x.restored ? spot.text : scriptLabel(x.sc) + ' 第 ' + pageLine(x.sc, x.w.line) + ' 行') + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层')
       // 2026-12-07 用户（请求页四站实测）：字段名先放进变量再写的（var R = "X-Sign"; r.headers[R] = …），写明这个变量是什么
       + (x.w.keyVar ? ' · 字段名写的是变量 ' + x.w.keyVar.name + '（声明时是 ' + JSON.stringify(x.w.keyVar.value) + '）' : '');
     const code = document.createElement('code');
     code.className = 'req-writer-code';
     code.textContent = x.w.text;
+    calledAt?.spot?.follow(tag);
     row.append(tag, loc, code);
     row.title = '在还原后代码里定位这一行';
     prefetchRowView(x.sc, false);
-    row.addEventListener('click', () => jumpToWriter(x, x.w.start, '写入位置'));
+    row.addEventListener('click', spot.jump);
+    spot.follow(loc);
     lines.push(row, ...headerValueSourceLines(x));
   }
   if (found.length > 40) lines.push(provLine('info', '……共 ' + found.length + ' 处，只列前 40 处'));

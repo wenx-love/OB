@@ -33,7 +33,7 @@ import { computeScriptHash } from './hash-utils.js';
 import { parseCode } from './parser.js';
 import { generateCodeWithLineOrigins } from './generator.js';
 import { traverse, generate, t } from './transforms/_common.js';
-import { freshScopes, trackScopes, walk, traverseWhere } from './quick-walk.js';
+import { freshScopes, someNode, trackScopes, walk, traverseWhere } from './quick-walk.js';
 import {
   unflattenFixedDispatchers,
   type DispatchUnflattenRecord,
@@ -41,7 +41,8 @@ import {
 } from './transforms/control-flow-recovery.js';
 import type { SourceRange } from './transforms/_common.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
-import { inlineNamespaceAlias } from './transforms/namespace-alias.js';
+import { inlineNamespaceAlias, type AliasCheck } from './transforms/namespace-alias.js';
+import { inlineFixedMaterial, materialPair } from './transforms/fixed-material.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
 import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
 import { inlinePureDecoders, newPureDecodeState } from './transforms/pure-decoders.js';
@@ -59,7 +60,7 @@ import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
 import { foldAround } from './substitute-fold.js';
-import { readsFreeGlobal, writtenGlobals, type GlobalValueKind } from './page-globals.js';
+import { aliasPairKey, readsFreeGlobal, writtenGlobals, type AliasPair, type GlobalValueKind } from './page-globals.js';
 import { valueSourceOf, generatedName, looksLikeTime, type ValueSource } from './value-source.js';
 
 /** 面板跨页面加载比较的结果：stable = 至少两次加载读到同一个值；differs = 读到过不同的值；unconfirmed = 还只在一次加载里读到 */
@@ -86,6 +87,7 @@ export type RestoredViewRule =
   | 'semantic-name'
   | 'fixed-value'
   | 'unused-alias'
+  | 'unused-object'
   | 'readable-name'
   | 'observed-constant'
   | 'constant-fold'
@@ -131,6 +133,8 @@ export interface RestoredView {
   posMap: Int32Array;
   /** 代入的值（定值、断点字段、折叠结果）在原文里换掉的整段：[原文起点, 原文终点, …]；从右栏对回左栏时把这一段整个算进来 */
   posExtend: Int32Array;
+  /** 2026-12-25：右栏里整段删掉的代码（用空了的代理对象、解码器）在原文里的范围 [起点, 终点, …]：调用栈里落在这里面的帧，右栏没有对应的行 */
+  removed: Int32Array;
   excludedRules: { rule: string; reason: string }[];
   passes: number;
   /** Phase 5：右栏里实际改了名的变量（面板据此把右栏的新名字对回断点时读到的原名） */
@@ -155,6 +159,11 @@ export interface RestoredView {
    * 把结果（cryptoVectors）交回来重建视图，右栏那一行写明与标准相同还是改过
    */
   hashCandidates: { label: string; algo: string; at: number; fn: { start: number; end: number } | null; expression: string | null }[];
+  /**
+   * 2026-12-24 mashangpa 第 7 题：dd = {a: CryptoJS} 只差「脚本里有内容查不清的动态代码」就能展开。面板在页面里只读核对这几对（原文里的名字），
+   * 相等的（aliasPairs）交回来重建视图，右栏才把 dd.a 换成 CryptoJS
+   */
+  aliasPairs: AliasPair[];
   /**
    * 2026-12-04 路线第 6 项：认出的 JSVMP 解释器（原文坐标；pc、opcode、stack 是页面里的原名写法，在取指语句处求值不改状态）。
    * 面板据此列出虚拟机、在取指语句下按指令地址记录；行号从 0 开始（与 CDP 相同）
@@ -231,7 +240,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; fixedGlobals?: { name: string; value: string; kind: GlobalValueKind; truncated?: boolean; loads?: LoadStability; changed?: boolean; from?: 'script' }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; fixedGlobals?: { name: string; value: string; kind: GlobalValueKind; truncated?: boolean; loads?: LoadStability; changed?: boolean; from?: 'script' }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[]; aliasPairs?: string[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -317,6 +326,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 只把字面量换成字面量、o["k"] 写成 o.k 的（sameNames），变量的声明和引用一处没动，不用重新建
   let noted = raws.length + changes.length;
   const stepDone = (sameNames = false): void => { const n = raws.length + changes.length; if (n !== noted) { noted = n; if (!sameNames) scopes.changed(); } };
+  const usedBefore = declaredAndUsed(ast);
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
@@ -392,7 +402,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
-  removeUnusedAliases(ast, raws);
+  removeUnusedAliases(ast, raws, usedBefore);
   stepDone();
   // 2026-12-02（DeepSeek 复核 weiling）：解码调用全部换成值以后，只剩互相引用的字符串数组、解码函数与旋转代码一起删（dead-decoder.ts）
   for (const d of removeDeadDecoders(ast)) {
@@ -412,6 +422,32 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       changes.push({ kind: 'static', rule: 'eval-annotation', line: pos.line, column: pos.column, exact: true, original: 'eval(' + JSON.stringify(a.code).slice(0, 120) + ')', replaced: '注释里显示 eval 执行的代码：还原 ' + a.decoded + ' 处' + (a.kept ? '，保留 ' + a.kept + ' 处' : '') });
     }
   }
+
+  // 到页面里核对用的是原文里的名字（右栏可能改了名）
+  const nameInPage = (n: t.Identifier): string | null => {
+    const o = typeof n.start === 'number' ? mapStart(n.start) : null;
+    return o && o.exact ? /^[\p{ID_Start}$_][\p{ID_Continue}$]*/u.exec(source.slice(o.offset, o.offset + 200))?.[0] ?? null : null;
+  };
+  const heldPairs = new Set(opts.aliasPairs ?? []);
+  const pairList = new Map<string, AliasPair>();
+  /** 这一对记进要核对的名单；页面里核对过、相等的返回 true */
+  const heldPair = (p: AliasPair | null): boolean => {
+    if (!p) return false;
+    pairList.set(aliasPairKey(p), p);
+    return heldPairs.has(aliasPairKey(p));
+  };
+  // 全局、局部的命名空间别名（dd.a → CryptoJS）。放在认 key / iv 之前：认的是 CryptoJS.AES.encrypt 这样的写法
+  const aliases: Pick<ReturnType<typeof inlineNamespaceAlias>, 'applied' | 'rejected'> = { applied: [], rejected: [] };
+  const expandAliases = (): void => {
+    const r = inlineNamespaceAlias(ast, implicitGlobalAssignments(ast), (c: AliasCheck) => {
+      const object = nameInPage(c.object), right = nameInPage(c.target);
+      return heldPair(object && right ? { left: object + (t.isValidIdentifier(c.key) ? '.' + c.key : '[' + JSON.stringify(c.key) + ']'), right } : null);
+    });
+    aliases.applied.push(...r.applied);
+    aliases.rejected = r.rejected;
+    if (r.applied.length) scopes.changed();
+  };
+  expandAliases();
 
   // 按加密库参数约定起名要在定值替换之前算（替换后 parse("值") 就看不出它来自哪个变量）
   let apiItems: ReturnType<typeof apiRoleNames> = [];
@@ -845,21 +881,36 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // （补了以后「名字 in window」在赋值前就为真，别的脚本用 let 声明的同名全局也不再被赋值，行为就变了）
   const lineNotes = semanticRecords.map((r) => r.note ?? '');
   const globals = implicitGlobalAssignments(ast);
-  const aliases = inlineNamespaceAlias(ast, globals);
+  // 中间代入过断点读到的值：可能又露出了 dd["a"] 这样的读取，再看一遍
+  if (fixedApplied.length || opts.fixedGlobals?.length) expandAliases();
   const expanded = new Map<t.Identifier, string>();
+  const checkedAliases = new Set<t.Identifier>();
   objectRejections.push(...aliases.rejected);
   for (const alias of aliases.applied) {
-    expanded.set(alias.id, [...new Set(alias.reads.map((r) => r.target))].join('、'));
-    addLineNote(alias.init, lineNotes, alias.global ? '全局别名（假定引用不变）' : '局部别名');
-    for (const { member, target } of alias.reads) {
-      raws.push({ rule: 'namespace-alias', start: member.start ?? null, end: member.end ?? null, inexact: false, derivedText: compactCode(member), replaced: target });
+    expanded.set(alias.id, [...new Set([...(expanded.get(alias.id)?.split('、') ?? []), ...alias.reads.map((r) => r.node.name)])].join('、'));
+    const checked = [...new Set(alias.reads.flatMap((r) => (r.check ? [alias.id.name + '.' + r.check.key + ' === ' + r.node.name] : [])))];
+    if (checked.length) checkedAliases.add(alias.id);
+    addLineNote(alias.init, lineNotes, checked.length ? '全局别名（页面里核对过：' + checked.join('，') + '）' : alias.global ? '全局别名（假定引用不变）' : '局部别名');
+    for (const { member, node } of alias.reads) {
+      raws.push({ rule: 'namespace-alias', start: member.start ?? null, end: member.end ?? null, inexact: false, derivedText: compactCode(member), replaced: node.name });
     }
   }
-  if (aliases.applied.length) scopes.changed();
+  // 2026-12-24 用户（mashangpa 第 7 题 AES.decrypt(x, kkkk, {iv: iiii})）：「iv 和 key 不是不变的吗？为什么没有直接显示？」——写死的直接写到使用的地方
+  const material = inlineFixedMaterial(ast, globals, (c) => { const n = nameInPage(c.id); return heldPair(n ? materialPair(c, n) : null); });
+  for (const m of material.applied) {
+    if (m.global) addLineNote(m.init, lineNotes, '写死的值，使用的地方直接写出（' + (m.checked ? '页面里核对过，现在还是这个值' : '假定别的脚本不改写它') + '）');
+    for (const r of m.reads) raws.push({ rule: 'fixed-value', start: r.node.start ?? null, end: r.node.end ?? null, inexact: false, derivedText: r.node.name, replaced: shortText(r.value) });
+  }
+  for (const h of material.held) {
+    const o = typeof h.id.start === 'number' ? mapStart(h.id.start) : null;
+    const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+    changes.push({ kind: 'static', rule: 'fixed-value', line: pos.line, column: pos.column, exact: !!(o && o.exact), original: h.id.name, replaced: '写死的值没有写到使用的地方：' + h.why });
+  }
+  if (material.applied.length) scopes.changed();
   for (const g of globals) {
     let text = '隐式全局：' + g.name + ' 在本脚本里没有声明，这里的赋值写到全局对象上（原文如此；严格模式下若没有这个全局变量会报错）';
     if (expanded.has(g.id)) {
-      text += '。成员读取按 ' + expanded.get(g.id) + ' 显示，假设全局名称是普通数据属性且其他脚本不改写引用';
+      text += '。成员读取按 ' + expanded.get(g.id) + ' 显示，' + (checkedAliases.has(g.id) ? '在页面里核对过两边相等' : '假设全局名称是普通数据属性且其他脚本不改写引用');
     } else addLineNote(g.id, lineNotes, text);
     const o = typeof g.id.start === 'number' ? mapStart(g.id.start) : null;
     const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
@@ -981,6 +1032,11 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       for (let i = 0; i < locSpans.length; i += 2) { const o = mapStart(locSpans[i]); if (o.exact) out.push(o.offset, Math.max(o.offset, mapEnd(locSpans[i + 1]))); }
       return Int32Array.from(out);
     })(),
+    removed: Int32Array.from(raws.flatMap((r) => {
+      if ((r.rule !== 'unused-object' && r.rule !== 'dead-decoder') || r.start === null || r.end === null || r.inexact) return [];
+      const s = mapStart(r.start);
+      return s.exact ? [s.offset, Math.max(s.offset, mapEnd(r.end))] : [];
+    })),
     sourceHash,
     scriptId: script.scriptId,
     runtime,
@@ -1003,6 +1059,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
     fixedBindings,
     hashCandidates: hashCands,
+    aliasPairs: [...pairList.values()],
     interpreters,
   };
 }
@@ -1043,8 +1100,12 @@ const compactCode = (node: t.Node) => generate(node as any, { compact: true }).c
  * （读取不抛错、不触发 getter；let / const / class 有暂时性死区，未声明的名字会抛错，都不删）；
  * 所在函数里没有直接 eval、with（eval 字符串里的代码可能用到这个名字，作用域分析看不到；(0, eval)(…) 这类间接 eval 在全局执行，不算）；声明在语句列表里（for 头部的不动）。
  * 删掉一个后，它的初值名字可能也没人用了，所以重复到没有可删的为止。
+ *
+ * 2026-12-25 用户（mashangpa 第 10 题）：「好像还是没有完全解混淆」。混淆器的代理对象（{ inMwj: function (a, b) { return a < b; }, … }）全部内联完以后
+ * 还留在每个函数的开头，占了右栏一大半。条件和别名相同，另外要：里面只有字面量和函数，求值没有副作用；是混淆器造的样子（madeByObfuscator）——
+ * 键全是随机字母的直接删；键有意思、只是有代理函数的，原来有人用、我们换完以后才没人用（used）才删。作者自己起了名字的常量表留着
  */
-function removeUnusedAliases(ast: File, out: RawChange[]): void {
+function removeUnusedAliases(ast: File, out: RawChange[], used: WeakSet<t.Node>): void {
   // 2026-11-30 nhsa（3.4 MB，几千条别名声明）：原来每条声明都把所在函数整个扫一遍找 eval / with（最外层的 webpack 函数几乎是整个应用，近似平方级），
   // 链式别名还要整份重新遍历、重建作用域，最多 10 轮，这一步就要 8 秒。现在只遍历一次：顺带按函数栈标出含 eval / with 的函数；
   // 链式别名用工作队列：删掉 var X = Y 之后把 Y 的绑定引用数减一，减到 0 且 Y 也是可删的别名就接着删。删除条件不变
@@ -1053,7 +1114,8 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
   const fnStack: t.Node[] = [];
   const markDynamic = (): void => { for (const f of fnStack) dynamicFns.add(f); };
   const candidates: any[] = [];
-  const alias = (n: any): boolean => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && (n.init == null || n.init.type === 'Identifier');
+  const spent = (n: any): boolean => { const made = n.init?.type === 'ObjectExpression' ? madeByObfuscator(n.init) : null; return made === 'random' || (made === 'proxy' && used.has(n)); };
+  const alias = (n: any): boolean => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && (n.init == null || n.init.type === 'Identifier' || spent(n));
   traverseWhere(ast, (n) => alias(n) || n.type === 'WithStatement' || isDirectEvalCall(n), {
     Function: {
       enter(path: any) { fnStack.push(path.node); },
@@ -1066,8 +1128,8 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
       const id = path.node.id;
       const init = path.node.init;
       const decl = path.parentPath;
-      if (!t.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: 'var' }) || typeof decl.listKey !== 'string') return;
-      if (init != null && !t.isIdentifier(init)) return;
+      if (!t.isIdentifier(id) || !decl?.isVariableDeclaration() || typeof decl.listKey !== 'string') return;
+      if (!spent(path.node) && (decl.node.kind !== 'var' || (init != null && !t.isIdentifier(init)))) return;
       candidates.push(path);
     },
   } as any);
@@ -1076,11 +1138,14 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
     const id = path.node.id;
     const init = path.node.init;
     const b = path.scope.getBinding(id.name);
-    if (!b || b.path !== path || b.kind !== 'var' || b.referenced || b.constantViolations.length > 0) return false;
-    const fnScope = b.scope;
-    if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return false;
+    if (!b || b.path !== path || b.referenced || b.constantViolations.length > 0) return false;
+    const object = t.isObjectExpression(init);
+    if (object ? !['var', 'let', 'const'].includes(b.kind) : b.kind !== 'var') return false;
+    // let / const 的对象可能声明在块里：看包着它的函数
+    const fnScope = object ? b.scope.getFunctionParent() : b.scope;
+    if (!fnScope || fnScope.path.isProgram() || !fnScope.path.isFunction()) return false;
     if (dynamicFns.has(fnScope.block)) return false;
-    if (init) {
+    if (t.isIdentifier(init)) {
       if (init.name === id.name || init.name === 'arguments') return false;
       const src = path.scope.getBinding(init.name);
       if (!src || !(src.kind === 'var' || src.kind === 'hoisted' || src.kind === 'param')) return false;
@@ -1092,18 +1157,53 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
   const done = new Set<any>();
   while (queue.length) {
     const path = queue.shift();
-    if (done.has(path) || !removable(path)) continue;
+    // 已经随外面的对象一起删掉的：它读的名字在删那个对象时减过一次了，不能再减
+    if (done.has(path) || path.findParent((x: any) => done.has(x)) || !removable(path)) continue;
     done.add(path);
     const init = path.node.init;
-    const src = init ? path.scope.getBinding(init.name) : null;
-    record(path, 'unused-alias', '（删除：' + path.node.id.name + ' 已没有引用）', out);
+    // 初值里读到的名字（别名是一个；代理对象是没内联的那几个函数里读的，声明在对象外面的）
+    const reads: any[] = [];
+    if (t.isIdentifier(init)) reads.push(path.scope.getBinding(init.name));
+    else if (init) path.get('init').traverse({ ReferencedIdentifier(q: any) { const b = q.scope.getBinding(q.node.name); if (b && !b.path.findParent((x: any) => x === path)) reads.push(b); } });
+    record(path, init && !t.isIdentifier(init) ? 'unused-object' : 'unused-alias', '（删除：' + path.node.id.name + ' 已没有引用）', out);
     path.remove();
-    // 初值读的那个名字少了一处引用；减到没有引用、而且它本身也是候选的别名声明，就接着检查
-    if (src && src.references > 0) {
+    // 这些名字少了一处引用；减到没有引用、而且它本身也是候选的声明，就接着检查
+    for (const src of reads) {
+      if (!src || !(src.references > 0)) continue;
       src.dereference();
       if (!src.referenced && byPath.has(src.path)) queue.push(src.path);
     }
   }
+}
+
+/** 原文里有人用的变量声明：代理对象换完以后没人用了才删，本来就没人用的不动 */
+function declaredAndUsed(ast: File): WeakSet<t.Node> {
+  const out = new WeakSet<t.Node>();
+  freshScopes(ast);
+  traverseWhere(ast, (n) => n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && (n.init?.type === 'ObjectExpression' || n.init?.type === 'Identifier'), {
+    VariableDeclarator(p: any) { if (t.isIdentifier(p.node.id) && p.scope.getBinding(p.node.id.name)?.referenced) out.add(p.node); },
+  } as any);
+  return out;
+}
+
+/**
+ * 混淆器造的对象：每一项都是普通属性，值是字面量或函数（求值没有副作用）。random：键全是五个随机字母（vcXIS，一半以上中间有大写）或 _0x59eb48 这种；
+ * proxy：键看不出来，但有只写了一句 return 的代理函数。都不是返回 null：作者自己写的常量表（{ KEY: "abc"、{ title: 1, width: 2 }）键是有意思的词
+ */
+function madeByObfuscator(o: t.ObjectExpression): 'random' | 'proxy' | null {
+  let proxy = false, random = o.properties.length > 0, odd = 0;
+  for (const p of o.properties) {
+    if (!t.isObjectProperty(p) || p.computed) return null;
+    const key = t.isIdentifier(p.key) ? p.key.name : t.isStringLiteral(p.key) ? p.key.value : null;
+    if (key === null || key === '__proto__') return null;
+    if (t.isFunctionExpression(p.value) || t.isArrowFunctionExpression(p.value)) {
+      const body = p.value.body;
+      if (t.isBlockStatement(body) ? body.body.length === 1 && t.isReturnStatement(body.body[0]) : true) proxy = true;
+    } else if (!literalOnly(p.value)) return null;
+    if (!/^(?:[A-Za-z]{5}|_0x[0-9a-f]+)$/.test(key)) random = false;
+    if (/^_0x|^.+[A-Z]/.test(key)) odd++;
+  }
+  return random && odd * 2 >= o.properties.length ? 'random' : proxy ? 'proxy' : null;
 }
 
 function record(path: any, rule: RestoredViewRule, replaced: string, out: RawChange[]): void {
@@ -1280,15 +1380,8 @@ function guardDirectivePrologues(ast: File): void {
   });
 }
 
-/** 子树中是否有会提升到外层的声明（var、函数声明）；保守起见嵌套函数里的也算 */
-function hasHoisted(node: t.Node | null | undefined): boolean {
-  if (!node) return false;
-  let found = false;
-  t.traverseFast(node, (n) => {
-    if ((t.isVariableDeclaration(n) && n.kind === 'var') || t.isFunctionDeclaration(n)) found = true;
-  });
-  return found;
-}
+/** var a, b;（只留声明） */
+const declareOnly = (names: string[]): t.VariableDeclaration => t.variableDeclaration('var', names.map((n) => t.variableDeclarator(t.identifier(n))));
 
 /**
  * 条件表达式取分支后是否要写成 (0, x)。`c ? o.m : 0` 的结果是值而不是引用，直接换成 `o.m` 会在这些位置改变语义：
@@ -1312,10 +1405,72 @@ function needsValueWrap(path: any, kept: t.Expression, withPresent: boolean): bo
   return false;
 }
 
+/**
+ * 2026-12-25 mashangpa 第 10 题：混淆器插的假分支里常有 var（if (false) { for (var i = 0, s = ''; …) … }）。原来有 var 就整个不动，剩下一地 if (false)。
+ * var 的声明会提到函数开头，丢掉它只影响在别处用到的同名变量：那样的留一句 var x;，效果和原来一样；只在丢掉的这一段里用的，一起丢。
+ * 返回要留下的名字；null：不能丢（块里的函数声明在非严格模式下会给外面的同名变量赋值，别处还用到这个名字）
+ */
+function hoistedNeeded(path: any, dropped: t.Node | null | undefined, gone: Set<t.Node>, dynamic: boolean): string[] | null {
+  if (!dropped) return [];
+  const vars = new Set<string>(), fns = new Set<string>();
+  const look = (n: any): void => {
+    if (t.isFunctionDeclaration(n)) { if (n.id) fns.add(n.id.name); return; }
+    if (t.isFunction(n) || t.isClass(n)) return;
+    if (t.isVariableDeclaration(n) && n.kind === 'var') for (const k of Object.keys(t.getBindingIdentifiers(n))) vars.add(k);
+    for (const key of t.VISITOR_KEYS[n.type] ?? []) for (const c of Array.isArray(n[key]) ? n[key] : [n[key]]) if (c) look(c);
+  };
+  look(dropped);
+  if (!vars.size && !fns.size) return [];
+  const home = path.scope.getFunctionParent() ?? path.scope.getProgramParent();
+  // eval、with 里可能按名字用到，脚本顶层的 var 是 window 的属性：都当作用到了
+  const seen = dynamic || home.path.isProgram();
+  if (fns.size) {
+    if (seen) return null;
+    let used = false;
+    const find = (n: any): void => {
+      if (used || n === dropped || gone.has(n)) return;
+      if (n.type === 'Identifier' && fns.has(n.name)) { used = true; return; }
+      for (const key of t.VISITOR_KEYS[n.type] ?? []) for (const c of Array.isArray(n[key]) ? n[key] : [n[key]]) if (c) find(c);
+    };
+    find(home.block);
+    if (used) return null;
+  }
+  const outside = (p: any): boolean => !p.findParent((q: any) => q.node === dropped || gone.has(q.node)) && p.node !== dropped;
+  const keep: string[] = [];
+  for (const name of vars) {
+    const b = home.getOwnBinding(name);
+    if (!b) return null; // 绑定对不上（同名的参数、函数名）：不动
+    if (b.kind === 'param' || outside(b.path) || b.constantViolations.some((v: any) => v.isVariableDeclarator() && outside(v))) continue; // 别处也声明了它
+    if (seen || b.referencePaths.some(outside) || b.constantViolations.some(outside)) keep.push(name);
+  }
+  return keep;
+}
+
+/** 留下的那一边放回语句列表里：块里没有只在块里有效的声明，或者它们的名字外面没人用，就不再多套一层花括号。freed：每个块里已经这样放出来的名字（作用域表里还没有它们） */
+function keptStatements(path: any, kept: t.Statement, freed: WeakMap<t.Node, Set<string>>): t.Statement[] {
+  if (!t.isBlockStatement(kept) || kept.directives.length) return [kept];
+  const names: string[] = [];
+  for (const s of kept.body) {
+    if (t.isFunctionDeclaration(s)) return [kept];
+    if (t.isClassDeclaration(s) || (t.isVariableDeclaration(s) && s.kind !== 'var')) names.push(...Object.keys(t.getBindingIdentifiers(s)));
+  }
+  if (names.length) {
+    if (!path.parentPath?.isBlockStatement()) return [kept];
+    const program = path.scope.getProgramParent();
+    const had = freed.get(path.parent) ?? new Set<string>();
+    if (names.some((n) => had.has(n) || path.scope.getBinding(n) || n in program.globals)) return [kept];
+    freed.set(path.parent, new Set([...had, ...names]));
+  }
+  return kept.body;
+}
+
 function constantBranches(ast: File, out: RawChange[]): void {
-  let withPresent = false;
+  let withPresent = false, evalPresent = false;
+  const gone = new Set<t.Node>();
+  const freed = new WeakMap<t.Node, Set<string>>();
   const fixedTest = (n: any): boolean => {
     if (n.type === 'WithStatement') withPresent = true;
+    if (isDirectEvalCall(n)) evalPresent = true;
     return (n.type === 'IfStatement' || n.type === 'ConditionalExpression' || n.type === 'WhileStatement') && literalOnly(n.test);
   };
   const visitor: TraverseOptions = {
@@ -1324,12 +1479,17 @@ function constantBranches(ast: File, out: RawChange[]): void {
       if (truth === undefined) return;
       const kept = truth ? path.node.consequent : path.node.alternate;
       const dropped = truth ? path.node.alternate : path.node.consequent;
-      if (hasHoisted(dropped)) return;
+      const vars = hoistedNeeded(path, dropped, gone, withPresent || evalPresent);
+      if (!vars) return;
       // if (true) function f(){}（非严格模式附录 B）提到外层会改变提升方式，保留原样
       if (kept && !t.isBlockStatement(kept) && t.isDeclaration(kept)) return;
       record(path, 'constant-branch', kept ? compactCode(kept) : '（删除）', out);
-      if (kept) path.replaceWith(kept);
-      else path.remove();
+      if (dropped) gone.add(dropped);
+      const next = [...(vars.length ? [declareOnly(vars)] : []), ...(kept ? (path.inList ? keptStatements(path, kept, freed) : [kept]) : [])];
+      if (next.length === 0) path.remove();
+      else if (next.length === 1) path.replaceWith(next[0]);
+      else if (path.inList) path.replaceWithMultiple(next);
+      else path.replaceWith(t.blockStatement(next));
     },
     ConditionalExpression(path) {
       const truth = literalTruth(path.get('test'));
@@ -1341,11 +1501,17 @@ function constantBranches(ast: File, out: RawChange[]): void {
       path.replaceWith(next);
     },
     WhileStatement(path) {
-      if (literalTruth(path.get('test')) !== false || hasHoisted(path.node.body)) return;
+      if (literalTruth(path.get('test')) !== false) return;
+      const vars = hoistedNeeded(path, path.node.body, gone, withPresent || evalPresent);
+      if (!vars) return;
       record(path, 'constant-branch', '（删除）', out);
-      path.remove();
+      gone.add(path.node.body);
+      if (vars.length) path.replaceWith(declareOnly(vars));
+      else path.remove();
     },
   };
+  if (!someNode(ast, fixedTest)) return;
+  freshScopes(ast);
   traverseWhere(ast, fixedTest, visitor);
 }
 
@@ -1362,5 +1528,6 @@ export function buildRestoredViewFromParams(params: any): Promise<RestoredView> 
     readableNames: params.readableNames === true,
     observedFields: Array.isArray(params.observedFields) ? params.observedFields : [],
     cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [],
+    aliasPairs: Array.isArray(params.aliasPairs) ? params.aliasPairs : [],
   });
 }

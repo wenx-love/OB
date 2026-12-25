@@ -4,6 +4,7 @@
 import { type ManualPanel } from '../manual-panel.js';
 import { initVmPanel } from '../vm-panel.js';
 import { initWasmPanel } from '../wasm-panel.js';
+import type { ViewSpot } from '../../../core/pos-map.js';
 import { type RoundSample } from '../../../core/ruishu-round.js';
 import type { DebuggerConnectionStatus, DebuggerPausedInfo, CallRecordWatch } from '../../debugger/types.js';
 import type { DocIdentity, LoadRec, PageDoc, ReportRow, Script, TraceSeed } from './types.js';
@@ -29,11 +30,13 @@ export interface PanelSession {
    * Phase 6：断点所在函数这一次调用走了哪些分支（manual-panel 给出）。确定没走的块里的行变暗（class cov-skip），
    * 分支所在行的行尾写走向（与「此刻的值」一起放在 data-inline 里）。继续运行时清除
    */
+  /** 收到调试器的「页面重置」以后还没轮到 DevTools 的「页面已跳转」：旧页面读到的值那时已经清了，之后读到的都是新页面的 */
+  evidenceFresh: boolean;
   branchPause: { url: string; notes: { start: number; text: string }[]; dims: [number, number][] } | null;
   /** 每次跳转加一：还原视图生成好之前用户又点了别的，前一次跳转就不再把代码栏拉回去 */
   jumpSeq: number;
   /** 最近一次定位的目标（原文偏移）：格式化结果晚到、把左栏换成格式化后的代码时再标一次（rejumpAfterFormat） */
-  lastJump: { sc: Script; offset: number; seq: number; at: number } | null;
+  lastJump: { sc: Script; offset: number; seq: number; at: number; spot?: ViewSpot; shown?: number } | null;
   reqSelected: string | null;
   provSeq: number;
   /** docs：读到了原文的文档；missing：DevTools 列出了、原文读不到的文档地址 */
@@ -97,6 +100,7 @@ export const session: PanelSession = {
   pageLoadId: randomId(),
   loadStore: null,
   inlinePause: null,
+  evidenceFresh: false,
   branchPause: null,
   jumpSeq: 0,
   lastJump: null,

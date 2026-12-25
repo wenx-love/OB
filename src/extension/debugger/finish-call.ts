@@ -57,7 +57,7 @@ export interface FinishHooks {
   /** 页面现在是不是停着等用户（停在别的断点上）：这段时间不算超时 */
   held(): boolean;
 }
-type Send = (method: string, params?: any, timeoutMs?: number) => Promise<any>;
+export type Send = (method: string, params?: any, timeoutMs?: number) => Promise<any>;
 
 type Spot = FinishPlaces['spots'][number];
 /** enter：这次调用自己的位置；exit：函数从这里返回 */
@@ -85,7 +85,25 @@ const AWAIT_MS = 600_000;
 const message = (e: any): string => String(e?.message ?? e);
 /** 一次停里，从第 from 帧往下各停在哪 */
 export const callersOf = (frames: { scriptId?: string; location: Place & { scriptId?: string } }[], from: number): string => frames.slice(from).map((f) => (f.scriptId ?? f.location.scriptId) + ':' + f.location.lineNumber + ':' + f.location.columnNumber).join(' ');
-const samePlace = (a: Place, b: Place): boolean => a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+export const samePlace = (a: Place, b: Place): boolean => a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+
+/** 一个值写成 JSON 文字；不是纯数据的说明原因。json：把 this 写成 JSON 文字的函数 */
+export async function readJsonOf(send: Send, json: string, o: any): Promise<{ json: string } | { unreadable: string }> {
+  const within = (text: string): { json: string } | { unreadable: string } => (text.length <= MAX_CHARS ? { json: text } : { unreadable: '结果太大（' + text.length + ' 个字符）' });
+  if (!o || o.type === 'undefined') return { json: 'undefined' };
+  if (o.type === 'string' || o.type === 'boolean' || o.subtype === 'null') return within(JSON.stringify(o.value ?? null));
+  if (o.type === 'number') return { json: typeof o.value === 'number' ? JSON.stringify(o.value) : 'null' };
+  if (o.type !== 'object' || !o.objectId) return { unreadable: '结果不是纯数据（函数、类实例或页面对象）' };
+  const r = await send('Runtime.callFunctionOn', { objectId: o.objectId, functionDeclaration: json, returnByValue: true, silent: true, throwOnSideEffect: true });
+  if (r?.exceptionDetails || typeof r?.result?.value !== 'string') return { unreadable: '结果不是纯数据（函数、类实例或页面对象）' };
+  return within(r.result.value);
+}
+/** 在停着的帧里求一段文字；读不到（这里看不到那个变量、V8 不让）null */
+export async function readText(send: Send, callFrameId: string, expression: string): Promise<string | null> {
+  const r = await send('Debugger.evaluateOnCallFrame', { callFrameId, expression, silent: true, throwOnSideEffect: true, returnByValue: true });
+  if (r?.exceptionDetails) return null;
+  return r?.result?.type === 'string' ? String(r.result.value) : r?.result?.type === 'undefined' ? 'undefined' : null;
+}
 
 export class CallFinisher {
   private job: Job | null = null;
@@ -296,17 +314,7 @@ export class CallFinisher {
     if (!job.ended) this.finish(job, outcome);
   }
 
-  /** 一个值写成 JSON 文字；不是纯数据的说明原因 */
-  private async data(job: Job, o: any): Promise<{ json: string } | { unreadable: string }> {
-    if (!o || o.type === 'undefined') return { json: 'undefined' };
-    if (o.type === 'string' || o.type === 'boolean' || o.subtype === 'null') return this.within(JSON.stringify(o.value ?? null));
-    if (o.type === 'number') return { json: typeof o.value === 'number' ? JSON.stringify(o.value) : 'null' };
-    if (o.type !== 'object' || !o.objectId) return { unreadable: '结果不是纯数据（函数、类实例或页面对象）' };
-    const r = await this.send('Runtime.callFunctionOn', { objectId: o.objectId, functionDeclaration: job.spec.json, returnByValue: true, silent: true, throwOnSideEffect: true });
-    if (r?.exceptionDetails || typeof r?.result?.value !== 'string') return { unreadable: '结果不是纯数据（函数、类实例或页面对象）' };
-    return this.within(r.result.value);
-  }
-  private within(json: string): { json: string } | { unreadable: string } { return json.length <= MAX_CHARS ? { json } : { unreadable: '结果太大（' + json.length + ' 个字符）' }; }
+  private data(job: Job, o: any): ReturnType<typeof readJsonOf> { return readJsonOf(this.send, job.spec.json, o); }
   private errorText(o: any): string { return String((o?.type === 'object' ? o.description : o?.value) ?? o?.description ?? '').split('\n')[0].slice(0, 300); }
 
   /** 调用以前先读一遍：参数用到的变量（走完以后拿它认是不是这一次）；没有走完这一句也到得了那里的，还有存它的变量 */
@@ -347,12 +355,7 @@ export class CallFinisher {
     const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression, objectGroup: GROUP, silent: true, throwOnSideEffect: true });
     return r?.exceptionDetails ? null : r?.result ?? null;
   }
-  /** 在停着的帧里求一段文字；读不到（这里看不到那个变量、V8 不让）null */
-  private async text(callFrameId: string, expression: string): Promise<string | null> {
-    const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression, silent: true, throwOnSideEffect: true, returnByValue: true });
-    if (r?.exceptionDetails) return null;
-    return r?.result?.type === 'string' ? String(r.result.value) : r?.result?.type === 'undefined' ? 'undefined' : null;
-  }
+  private text(callFrameId: string, expression: string): Promise<string | null> { return readText(this.send, callFrameId, expression); }
 
   // ── 放行、交回、收尾 ──
 

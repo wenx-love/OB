@@ -5,7 +5,7 @@ import { validateCaptures, type ValidationScript } from '../../../core/capture-v
 import { dryRunReplacements } from '../../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../../core/restored-view.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText } from '../../../core/observed-fields.js';
-import type { GlobalValue } from '../../../core/page-globals.js';
+import { aliasPairKey, type AliasPair, type GlobalValue } from '../../../core/page-globals.js';
 import { extractWireFields, requestLabel, matchPauseValues, type ResolvedPauseValue, type NameEvidence, type StructuralItem } from '../../../core/semantic-names.js';
 import { sha256Hex } from '../../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../../core/restored-view.js';
@@ -20,10 +20,12 @@ import { allCaptures, currentValidationScripts, retiredScriptIds } from './decod
 import { MAX_SNAPS, MAX_WIRE, ensureLoadStore, evalEvidenceByUrl, fieldObsByUrl, fixedGlobalsFor, globalLoadKey, globalValuesByUrl, hashValue, loadKeyOf, loadStatus, markSandboxValues, nameEvidenceByUrl, observedFieldsFor, observedFieldsOn, observedKeyByUrl, pageFixedDeclsOf, pauseSnaps, semanticAgain, semanticBusy, semanticPlanFor, structuralByUrl, wireRequests } from './semantic-store.js';
 import { callSandbox } from './format-worker.js';
 import { showTransforms } from './report.js';
-import { decodedSpansOf, restoredExtendOf, restoredPosOf } from './selection.js';
+import { decodedSpansOf, restoredExtendOf, restoredPosOf, restoredRemovedOf } from './selection.js';
 import { decorateInline, fixedValuesFor } from './inline-values.js';
 import { applyPauseMark } from './pause-rows.js';
-import { closeSearchBox, lastPane, renderCodeWithLineNumbers, searchStates } from './code-panes.js';
+import { rejumpAfterView } from './jump.js';
+import { keepOldView, viewChanged } from './view-spots.js';
+import { alignPaneTo, closeSearchBox, lastPane, paneAnchor, renderCodeWithLineNumbers, searchStates } from './code-panes.js';
 import { ROW_VIEW_CHARS, ROW_VIEW_MORE, ROW_VIEW_STRONG_CHARS, restoreViewInPool, rowViewWaiting, viewPrefetchFailed } from './view-workers.js';
 
 // ── 还原 ──
@@ -182,7 +184,7 @@ async function refreshRestoredViewRun(script: Script, rt?: RuntimeForView, pool 
 }
 /** 生成还原视图的参数：这个脚本的源码，和现在手里的全部运行时证据 */
 function viewParams(script: Script, runtime: RuntimeForView, fixedUsed: ReturnType<typeof fixedValuesFor>) {
-  return { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  return { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script), aliasPairs: heldAliasPairs(script) };
 }
 /** 正在后台先备着的还原视图（按参数的摘要，见 warmView） */
 const viewWarming = new Map<string, Promise<RestoredView | null>>();
@@ -235,10 +237,15 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
     }
   } else view = await callSandbox('restore-view', params);
   if (cacheKey && !cached) viewCachePut(cacheKey.key, view);
-  if (viewSeqOf.get(script) !== seq) { if (pool) rtLog('info', '还原视图没有采用（这个脚本又发起了一次生成）：' + shortUrl(script.url)); return { view, rt: runtime, committed: false }; }
+  // 后来又发起了一次的：右栏已经有一版就等那一次；还什么都没有（断点刚停下，见 viewForPause）先把这一版显示出来
+  if (viewSeqOf.get(script) !== seq && typeof script.recovered === 'string') { if (pool) rtLog('info', '还原视图没有采用（这个脚本又发起了一次生成）：' + shortUrl(script.url)); return { view, rt: runtime, committed: false }; }
+  // 上面多了、少了几行（例如多一行说明）：正看着的那一行留在原处
+  const looking = session.activeScript === script && typeof script.recovered === 'string' ? paneAnchor(codeRecovered) : null;
+  keepOldView(script, view.code);
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
   if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
+  if (view.removed) restoredRemovedOf.set(script, view.removed);
   decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._recoveredHl = (view as { hl?: Uint8Array }).hl;
@@ -251,6 +258,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   // （第二次用的就是新名单，名单不再变，不会循环）
   const usedAt = new Set(fixedUsed.map((f) => f.declStart));
   if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
+  (script as any)._aliasPairs = view.aliasPairs ?? [];
   script.transforms = view.changes;
   // 2026-12-04 路线第 6 项：认出的 JSVMP 解释器（「虚拟机」页列出、记录时用）
   (script as any)._interpreters = view.interpreters ?? [];
@@ -261,9 +269,11 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
     note: runtime.note, excludedRules: view.excludedRules, dispatchRejections: view.dispatchRejections, objectRejections: view.objectRejections, provenObjects: view.provenObjects,
   };
   saveScriptsToCache();
-  if (session.activeScript === script) renderRestoredView(script);
+  if (session.activeScript === script) { renderRestoredView(script, looking); rejumpAfterView(script); }
+  viewChanged(script);
   // 2026-12-02 路线第 3 项：名字像标准摘要的函数，在页面里用 "abc" 核对（结果交回来再生成一次，右栏那一行写明）
   if (view.hashCandidates?.length) void checkHashVectorsSoon(script, view.hashCandidates);
+  void checkAliasPairs(script);
   return { view, rt: runtime, committed: true };
 }
 
@@ -273,6 +283,11 @@ export const cryptoVectorsBy = new Map<string, CryptoVectorResult[]>();
 const hashCheckBusy = new Set<string>();
 export const cvKey = (s: Script): string => s.url + ':' + s.source.length;
 export function cryptoVectorsFor(s: Script): CryptoVectorResult[] { return cryptoVectorsBy.get(cvKey(s)) ?? []; }
+/** 调试器看到的这个脚本（与 resolveSelectedRuntimeScript 一样按 URL 与源码对，不用 Script 自己记的编号：从网络收进来的脚本没有） */
+function liveTarget(script: Script): { url: string; source: string; scriptId?: string } {
+  const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+  return { url: script.url, source: script.source, scriptId: live?.scriptId ?? script.scriptId };
+}
 async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCandidates']): Promise<void> {
   const key = cvKey(script);
   const todo = cands.filter((c) => !cryptoVectorsFor(script).some((h) => h.at === c.at && h.label === c.label));
@@ -280,9 +295,7 @@ async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCan
   hashCheckBusy.add(key);
   try {
     const items = todo.map((c) => ({ ...c, name: c.expression ? null : (/^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(script.source.slice(c.at, c.at + 200))?.[0] ?? null) }));
-    // 调试器看到的这个脚本（与 resolveSelectedRuntimeScript 一样按 URL 与源码对，不用 Script 自己记的编号：从网络收进来的脚本没有）
-    const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
-    const res = await session.manualPanel.checkHashVectors({ url: script.url, source: script.source, scriptId: live?.scriptId ?? script.scriptId }, items);
+    const res = await session.manualPanel.checkHashVectors(liveTarget(script), items);
     const fresh = res.filter((r) => r.reason !== 'pending');
     if (fresh.length === 0) return;
     cryptoVectorsBy.set(key, [...cryptoVectorsFor(script), ...fresh]);
@@ -292,9 +305,61 @@ async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCan
     hashCheckBusy.delete(key);
   }
 }
-export function renderRestoredView(script: Script): void {
+
+// ── 2026-12-24 全局别名（mashangpa 第 7 题 dd = {a: CryptoJS}）：只差「动态代码内容查不清」的，在页面里只读核对两边此刻是不是同一个值 ──
+/** 这次页面加载里核对的结果；相等过、后来又不相等的（changed）不再用。页面刷新时清空 */
+export const aliasPairsBy = new Map<string, Map<string, 'same' | 'other' | 'changed'>>();
+const aliasCheckBusy = new Set<string>();
+/** 脚本可能还没执行到赋值那一句：过一会儿再读（毫秒），之后等下一次断点、继续执行或重新生成右栏 */
+const ALIAS_RETRY = [1000, 3000, 8000];
+function heldAliasPairs(s: Script): string[] { return [...(aliasPairsBy.get(cvKey(s)) ?? [])].filter(([, r]) => r === 'same').map(([k]) => k).sort(); }
+/** again：已经有结果的也重新读一遍（断点停下时），值变了就撤回 */
+export async function checkAliasPairs(script: Script, again = false): Promise<void> {
+  // 核对期间右栏可能重新生成、又列出新的几对：每一轮都取现在的
+  const pairsNow = (): AliasPair[] => (script as any)._aliasPairs ?? [];
+  const key = cvKey(script);
+  if (!pairsNow().length || !session.manualPanel || aliasCheckBusy.has(key)) return;
+  aliasCheckBusy.add(key);
+  const load = session.pageLoadId;
+  try {
+    for (let i = 0; i <= ALIAS_RETRY.length; i++) {
+      const known = aliasPairsBy.get(key);
+      const todo = pairsNow().filter((p) => { const r = known?.get(aliasPairKey(p)); return !r || (again && i === 0 && r !== 'changed'); });
+      if (!todo.length) return;
+      const got = await session.manualPanel.checkAliasPairs(liveTarget(script), todo);
+      // 读的这会儿页面换了：结果属于上一个页面
+      if (session.pageLoadId !== load) return;
+      const now = aliasPairsBy.get(key) ?? new Map<string, 'same' | 'other' | 'changed'>();
+      aliasPairsBy.set(key, now);
+      const lists = { same: [] as string[], changed: [] as string[] };
+      todo.forEach((p, n) => {
+        const k = aliasPairKey(p), before = now.get(k);
+        if (got[n] === undefined || (got[n] === null && before !== 'same')) return;
+        const next = got[n] ? 'same' : before === 'same' ? 'changed' : 'other';
+        now.set(k, next);
+        if (next !== before && next !== 'other') lists[next].push(p.label ?? k);
+      });
+      if (lists.same.length) rtLog('info', '脚本顶层的名字：在页面里核对过 ' + lists.same.slice(0, 6).join('、') + (lists.same.length > 6 ? ' 等 ' + lists.same.length + ' 对' : '') + '，右栏直接写出');
+      if (lists.changed.length) rtLog('info', '脚本顶层的名字：' + lists.changed.slice(0, 6).join('、') + ' 和之前核对的不一样了，右栏恢复成原文');
+      if (lists.same.length || lists.changed.length) scheduleSemanticRefresh(script.url);
+      if (!got.some((r) => r == null) || i === ALIAS_RETRY.length) return;
+      await new Promise((r) => setTimeout(r, ALIAS_RETRY[i]));
+      if (session.pageLoadId !== load) return;
+    }
+  } catch (e: any) {
+    rtLog('warn', '脚本顶层的名字没有核对成：' + String(e?.message ?? e));
+  } finally {
+    aliasCheckBusy.delete(key);
+  }
+}
+/** 断点停下、继续执行以后：已经有右栏的脚本再核对一遍 */
+export function recheckAliasPairs(again: boolean): void {
+  for (const sc of scripts) if (typeof sc.recovered === 'string') void checkAliasPairs(sc, again);
+}
+export function renderRestoredView(script: Script, looking: ReturnType<typeof paneAnchor> = null): void {
   const st = script.stats ?? {};
   renderCodeWithLineNumbers(codeRecovered, script.recovered as string, { key: script.url + '|rec', origins: (script as any)._recoveredOrigins ?? null }, (script as any)._recoveredHl);
+  if (looking) alignPaneTo(codeRecovered, looking.origin, looking.dy);
   markSandboxValues(script);
   decorateInline();
   statsRecovered.textContent = typeof st.runtime === 'number'
@@ -346,6 +411,14 @@ export function ensureRestoredViews(list: Script[]): void {
     void ensureRestoredView(sc).catch(() => { viewPrefetchFailed.add(sc); });
   }
 }
+/**
+ * 断点停下、停在正看着的脚本里，而它还没有还原视图：不等分析做完，先按现在有的证据生成一版（分析完带着解码值再换）。
+ * live：调试器看到的这个脚本
+ */
+export function viewForPause(sc: Script, live: ValidationScript): void {
+  if (typeof sc.recovered === 'string' || viewInFlight.has(sc) || sc.source.length > ROW_VIEW_CHARS) return;
+  void refreshRestoredView(sc, { script: live, dry: null, note: '' }, true).catch(() => undefined);
+}
 let rowViewTimer: number | null = null;
 export function prefetchRowView(sc: Script, strong: boolean): void {
   if (typeof sc.recovered === 'string' || sc.source.length > (strong ? ROW_VIEW_STRONG_CHARS : ROW_VIEW_CHARS)) return;
@@ -364,6 +437,8 @@ export function prefetchRowView(sc: Script, strong: boolean): void {
 // ── Phase 5：变量语义命名。断点处的变量值与页面实际发出的请求字段对照（只在内存里比较，证据只记字段名、请求和长度） ──
 let snapSeq = 0;
 let semanticRefresh: ReturnType<typeof setTimeout> | null = null;
+/** 等着更新右栏的脚本地址 */
+const refreshWaiting = new Set<string>();
 /** 新证据加入后返回新增条数 */
 function addNameEvidence(url: string, list: NameEvidence[]): number {
   let m = nameEvidenceByUrl.get(url);
@@ -390,12 +465,35 @@ function runSemanticRefresh(sc: Script): void {
     });
 }
 export function scheduleSemanticRefresh(url: string): void {
+  if (holdTimer !== null) { heldRefresh.set(url, viewSeq); return; }
+  refreshWaiting.add(url);
   if (semanticRefresh) clearTimeout(semanticRefresh);
   semanticRefresh = setTimeout(() => {
     semanticRefresh = null;
+    const urls = new Set(refreshWaiting);
+    refreshWaiting.clear();
+    // 排上以后断点停下了：并进这一次的分析里
+    if (holdTimer !== null) { for (const u of urls) heldRefresh.set(u, viewSeq); return; }
     // 只重算已经有还原视图的脚本；其余脚本下次打开时带上证据
-    for (const sc of scripts) if (sc.url === url && sc.recovered) runSemanticRefresh(sc);
+    for (const sc of scripts) if (urls.has(sc.url) && sc.recovered) runSemanticRefresh(sc);
   }, 150);
+}
+/**
+ * 2026-12-25 用户（mashangpa 第 9 题）：断点停下后「过几秒然后闪一下代码区域」。停下时先读到对象字段的值，马上按它把右栏整个生成一遍（2.5 秒），
+ * 分析做完、带上解码值又生成一遍（1.7 秒）：右栏换两次，前一次还占着沙箱页，后面的分析跟着多等 2.6 秒。
+ * 断点的自动分析做着的时候，新证据先攒着；做完时右栏已经带着它们生成过的不再生成。分析很久没做完（大文件）最多攒这么久
+ */
+const HOLD_MS = 5000;
+let holdTimer: ReturnType<typeof setTimeout> | null = null;
+/** 脚本地址 → 最后一份新证据到的时候，右栏已经发起到第几次生成 */
+const heldRefresh = new Map<string, number>();
+export function holdRefresh(on: boolean): void {
+  if (holdTimer !== null) clearTimeout(holdTimer);
+  holdTimer = on ? setTimeout(() => holdRefresh(false), HOLD_MS) : null;
+  if (on) return;
+  const held = [...heldRefresh];
+  heldRefresh.clear();
+  for (const [url, seq] of held) if (scripts.some((sc) => sc.url === url && sc.recovered && (viewSeqOf.get(sc) ?? 0) <= seq)) scheduleSemanticRefresh(url);
 }
 export function recordGlobalValues(url: string, list: GlobalValue[], gone: string[] = []): void {
   let m = globalValuesByUrl.get(url);
@@ -496,6 +594,7 @@ export function recordPauseValues(url: string, data: { values: ResolvedPauseValu
       if (withdrawn.length) rtLog('info', '字段值：' + list(withdrawn) + ' 这次读到的值与之前不同，撤回替换，右栏恢复成读取');
     }
   }
+  recheckAliasPairs(true);
   const values = data.values;
   let st = structuralByUrl.get(url);
   if (!st) { st = new Map(); structuralByUrl.set(url, st); }

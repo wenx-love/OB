@@ -10,6 +10,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
+import { argText, exactValues, nativeName, sameFunctionExpression, standardOf, standardsNamed, type NativeFn } from '../../core/native-repro.js';
 import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation, runtimeIdentityProblem } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan, cacheEvidenceRecipeFor, type CacheKeyRecipe } from '../../core/cache-read.js';
 import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, stateHashesExpression, initialArrayHashes, rotationProgress, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk, type SandboxReject,
@@ -18,8 +19,11 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
-import { planSelectionEval, planCallEval, callSite, type CallPlan, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
-import { planFinish, finishPlaces } from '../../core/call-finish.js';
+import { composeArgs, composeCall, cjsTextOf, type Composed, type PageRead } from '../../core/cryptojs-call.js';
+import { planSelectionEval, planCallEval, callAt, callMoment, callNodeAt, substitute, callSite, forwardOf, pieceRequest, wholePiece, type CallAt, type SourcePiece, type CallMoment, type CallPlan, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { keptIn, planFinish, finishPlaces } from '../../core/call-finish.js';
+import { jsencryptLike } from '../../core/bundled-libs.js';
+import { jsencryptKeyExpression } from '../../core/jsencrypt-repro.js';
 import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
 import type { ExportStatic } from '../../core/local-analysis.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
@@ -30,7 +34,8 @@ import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js'
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
 import { callersOf, type FinishOutcome, type FinishSpec } from '../debugger/finish-call.js';
-import { freeGlobalReads, globalValuesExpression, parseGlobalValues, type GlobalValue } from '../../core/page-globals.js';
+import type { WatchOutcome, WatchSpec } from '../debugger/watch-call.js';
+import { aliasPairsExpression, freeGlobalReads, globalValuesExpression, parseGlobalValues, type AliasPair, type GlobalValue } from '../../core/page-globals.js';
 import { panelBudget, estimateBytes, sourceChars, PLAN_BYTES_PER_CHAR } from './worker-budget.js';
 
 const NL = String.fromCharCode(10);
@@ -86,6 +91,8 @@ export interface ManualPanelContext {
   /** 2026-12-04 页面全局变量：脚本里只有读取、没有声明的名字（Gas = "headers"……），断点时只读地读到的值（page-globals.ts） */
   /** gone：这次确实读过、但已经不是字符串 / 数字 / 布尔（变成对象、被删掉、变成访问器）的名字：之前读到的值要撤回 */
   setGlobalValues?(url: string, values: GlobalValue[], gone: string[]): void;
+  /** 断点停下了（自动分析马上开始）、分析做完了：这期间读到的新证据攒着，做完再更新右栏（restored-view.ts 的 holdRefresh） */
+  analysing?(on: boolean): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
   /** 断点停在还没分析完的脚本里：把它排到分析队列最前面（返回 false 表示它不在队列里） */
@@ -119,20 +126,23 @@ export interface ManualPanel {
    * 左栏选中的表达式：在暂停帧里只读求值（见 selection-eval.ts；2026-12-01 用户：选中后鼠标悬停显示值）。
    * 没有暂停时返回 null（不显示）；decoded 为右栏用的已验证替换（原文偏移 → 值的写法）
    */
-  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null>;
+  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string; nativeCall?: NativeFn } | null>;
   /**
    * 2026-12-09 悬停提示框的「复现代码」：选中的函数在断点处的这次调用（md5(signatureold) 里选中 md5）。
-   * 每个参数、整个调用的结果都在挑好的那一帧里只读求，写成 JSON（只收纯数据；V8 拒绝的给原因）。没有暂停时返回 null
+   * 每个参数、整个调用的结果都在挑好的那一帧里只读求，写成 JSON（只收纯数据；V8 拒绝的给原因）。没有暂停时返回 null。
+   * native：调用的是浏览器自带的函数，参数、结果按 native-repro.ts 的 exactValues 读（undefined、NaN 不会变成 null），多给 native 那几样
    */
-  evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<CallValues | null>;
+  evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[], native?: boolean): Promise<CallValues | null>;
   /**
    * 2026-12-16 「复现代码」：这次调用返回的是 Promise（CallValues.promise 的 wait），让页面把这一句走完，停在后一句，读它 await 得到的。
    * 走完以前页面停在别的断点上也接着等；cancelFinish：对话框关了，不等了
    */
   finishCall(ticket: FinishTicket): Promise<FinishOutcome>;
+  /** 2026-12-25 「继续运行并核对」：让页面继续，读这个函数下一次被调用的参数和返回值（debugger/watch-call.ts）。cancelFinish 也取消它 */
+  watchCall(spec: Omit<WatchSpec, 'id' | 'json' | 'timeoutMs'>): Promise<WatchOutcome>;
   cancelFinish(): void;
   /** 后台的 call-finished 事件 */
-  onCallFinished(id: number, outcome: FinishOutcome): void;
+  onCallFinished(id: number, outcome: FinishOutcome | WatchOutcome): void;
   /** 2026-12-02：断点读到的对象变量的完整写法（点开行尾的值时用）；暂停变了或取不到返回 null */
   fullObject(objectId: string, pauseId: number): Promise<string | null>;
   /**
@@ -146,6 +156,8 @@ export interface ManualPanel {
    * 这次没法调用的（闭包里的函数又没有暂停）reason 为 'pending'，面板下次再试
    */
   checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]>;
+  /** 2026-12-24 全局别名（dd.a 与 CryptoJS）：在脚本所在的执行上下文里只读比较每一对此刻是不是同一个值；null 是页面里现在没有值，undefined 是这次没有读成 */
+  checkAliasPairs(target: { url: string; source: string; scriptId?: string }, pairs: AliasPair[]): Promise<(boolean | null | undefined)[]>;
   /**
    * 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值，不需要暂停（后台的 closureEval）。
    * fns 的 start / end 是函数在 target.source 里的范围。没有连接调试器、这个脚本不在页面里时返回 null
@@ -220,6 +232,9 @@ export type CallValues =
     /** 原文里被调函数、每个参数的写法 */
     callee: string;
     argTexts: string[];
+    /** 这次调用在原文里从哪到哪 */
+    start: number;
+    end: number;
     /** 这次调用的输入（JSON 数组） */
     args: string | null;
     argsReason?: string;
@@ -232,12 +247,28 @@ export type CallValues =
     page: { url: string; userAgent: string } | null;
     /** 被调的是对象的方法时，那个对象自己和它原型上的属性名（认 sm-crypto 的 sm2 这类库自己的函数）；不是方法、读不到时 null */
     calleeKeys: string[] | null;
+    /** 那个对象是 JSEncrypt 的实例时，上面设好的密钥（jsencryptKeyPem 认的写法）；没设、读不到 null */
+    rsaKey: string | null;
     /** 这次调用执行着的时候，V8 给的调用者的位置落在原文的哪一段（见 callSite） */
     site: { from: number; to: number } | null;
+    /** 选中的函数是经混淆器的代理函数调用的（原文 O.f(md5, t)，右栏 md5(t)）时，hops 是中间隔着几层，直接调用的 0。只在 native 或者经代理调用时有 */
+    via?: { hops: number };
+    /** 调用的是浏览器自带的函数时：被调函数的写法（已解码的换成值）、它所在的对象是纯数据时的值 */
+    native?: { callee: string; self: string | null };
+    /** 断点停在这次调用的什么地方 */
+    moment: CallMoment | null;
+    /**
+     * V8 不让读、要拆开写的（core/cryptojs-call.ts）：whole 整个调用（crypto-js 自己的函数、参数读不到的标准内置函数），不是 whole 的只拆了参数。
+     * live：页面里此刻的 CryptoJS 的文字
+     */
+    composed?: { part: Composed['part']; lib: Composed['lib']; whole: boolean; live: string | null };
     /** 它返回的是 Promise、只读调用拿不到结果时：页面这次 await 得到的怎么拿；不是 Promise 的 null */
     promise: PromiseResult | null;
+    /** V8 不让只读调用、断点停在这次调用后面时：代码把结果存在哪，那里现在的值（JSON）。它可能又变过，和切出的代码算出的一样才能说明问题 */
+    stored?: string;
   }
-  | { ok: false; reason: string };
+  /** lib：选中的就是 crypto-js 自己的函数，切它的代码没有用 */
+  | { ok: false; reason: string; lib?: true };
 
 /**
  * ready：断点停在这一句后面，已经在变量里（doubt：现在读到的参数不一定是调用时的，为什么；一定是的空着）；wait：要让页面把这一句走完（finishCall）；no：拿不到，为什么。
@@ -248,6 +279,9 @@ export interface ResultPart { path: string[]; keys?: string[]; parsed: boolean }
 export interface FinishTicket { pauseId: number; spec: Omit<FinishSpec, 'id'> }
 /** 页面运行多久还没走完这一句就不等了（停在别的断点上的时间不算） */
 export const FINISH_TIMEOUT_MS = 15000;
+/** 等它下一次被调用：用户可能要去翻页、重新搜索 */
+export const WATCH_TIMEOUT_MS = 60000;
+const JSON_OF_THIS = 'function () { return ' + pageJsonExpression('this') + '; }';
 
 interface CallSiteChoice {
   cand: CandidateDecoder;
@@ -291,11 +325,13 @@ function noopPanel(): ManualPanel {
     evaluateSelection: async () => null,
     evaluateCall: async () => null,
     finishCall: async () => ({ status: 'gone', reason: '没有连接调试器' }),
+    watchCall: async () => ({ status: 'gone', reason: '没有连接调试器' }),
     cancelFinish() {},
     onCallFinished() {},
     fullObject: async () => null,
     exportProbe: async () => null,
     checkHashVectors: async () => [],
+    checkAliasPairs: async (_target, pairs) => pairs.map(() => undefined),
     closureEval: async () => null,
     responseBody: async () => ({ error: '没有连接调试器' }),
     liveHtml: async () => ({ error: '没有连接调试器' }),
@@ -453,20 +489,23 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   /**
    * 2026-12-04 易盾：计划要求核对解码函数此刻的绑定时（脚本里有内容无法读取、可能给它重新赋值的 eval），
    * 只读地求值根名字（不调用），取函数对象的 [[FunctionLocation]]，与静态分析的解码函数比定义位置。
-   * 返回 undefined：不用核对；null：通过；字符串：不通过的原因。同一次暂停里同一个名字只取一次
+   * 返回 undefined：不用核对；null：通过；字符串：不通过的原因。同一次暂停里同一个名字只取一次。
+   * 2026-12-25：经典脚本顶层的 var / let 别名也这样核对（names 里每一个名字都要通过）
    */
   async function identityOf(frame: ManualFrameInfo, script: DiscoveredScript, plan: ManualPlan, perPause?: Map<string, any>): Promise<string | null | undefined> {
     if (!plan.runtimeIdentity || typeof script.source !== 'string') return undefined;
-    const name = plan.expression.slice(0, plan.expression.indexOf('('));
-    const k = 'identity|' + name;
-    let r = perPause?.get(k);
-    if (!r) {
-      r = await evalInFrame(frame, name);
-      perPause?.set(k, r);
-    }
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-    const problem = runtimeIdentityProblem(vs, plan, r && r.success ? r.functionLocation : null);
-    return problem && r && !r.success && r.error ? problem + '（' + String(r.error).slice(0, 80) + '）' : problem;
+    for (const name of plan.runtimeIdentity.names) {
+      const k = 'identity|' + name;
+      let r = perPause?.get(k);
+      if (!r) {
+        r = await evalInFrame(frame, name);
+        perPause?.set(k, r);
+      }
+      const problem = runtimeIdentityProblem(vs, plan, r && r.success ? r.functionLocation : null, name);
+      if (problem) return r && !r.success && r.error ? problem + '（' + String(r.error).slice(0, 80) + '）' : problem;
+    }
+    return null;
   }
 
   function setResult(text: string): void {
@@ -1204,7 +1243,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       }
       // 2026-12-04 易盾：解码函数的绑定要在断点处核对时（同一解码函数的计划核对的是同一个名字、同一个函数，取一次），
       // 对不上就整个不信任这份沙箱：不补调用，也不给 eval 字符串里的调用用
-      const needId = same.find((p) => p.runtimeIdentity);
+      const needId = same.find((p) => p.runtimeIdentity?.names.includes(rootName));
       const identity = needId ? await identityOf(frame, script, needId, perPause) : undefined;
       if (typeof identity === 'string') {
         lines.push('沙箱预解码没有采用（' + rootName + '）：' + needId!.runtimeIdentity!.reason + '；断点处核对：' + identity);
@@ -1215,11 +1254,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const probeKey = 'probe|' + rootName;
       if (!perPause.has(probeKey)) perPause.set(probeKey, await probeBinding(frame, script, bindingProbeFor(rootName)));
       const probe = perPause.get(probeKey);
+      // 2026-12-25 mashangpa 第 10 题：经脚本顶层别名的调用，按别名核对（同样的几个别名核对一次）。对不上的只是这几个别名，别的调用照补
+      const aliasIds = new Map<string, string | null | undefined>();
+      const aliasKey = (plan: ManualPlan): string => plan.runtimeIdentity?.names.join('|') ?? '';
+      for (const plan of same) if (plan.runtimeIdentity && !aliasIds.has(aliasKey(plan))) aliasIds.set(aliasKey(plan), await identityOf(frame, script, plan, perPause));
+      for (const [k, why] of aliasIds) if (typeof why === 'string') lines.push('经别名 ' + k.split('|').join('、') + ' 的 ' + same.filter((p) => aliasKey(p) === k).length + ' 个调用保留原样：' + why);
       let filled = 0;
       same.forEach((plan, i) => {
         const v = res.values[crossExprs.length + i];
         if (typeof v !== 'string' && typeof v !== 'number') return;
-        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } as RuntimeValue }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, plan.runtimeIdentity ? identity : undefined);
+        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } as RuntimeValue }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, plan.runtimeIdentity ? aliasIds.get(aliasKey(plan)) : undefined);
         if (!built.ok) return;
         built.capture.manualSource = 'sandbox';
         built.capture.sandboxCrossChecked = cc.matched;
@@ -1323,6 +1367,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
     autoRunning = true;
     busy = true;
+    ctx.analysing?.(true);
     updateControls();
     const lines: string[] = [];
     let ok = 0;
@@ -1509,6 +1554,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     } finally {
       busy = false;
       autoRunning = false;
+      ctx.analysing?.(false);
       updateControls();
     }
   }
@@ -1626,16 +1672,22 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { values, ast, pos };
   }
 
-  /** 刚收到暂停：读调用栈最上面一帧的值，先显示到行尾（请求排在队列里，不等上一处断点的分析收尾） */
+  /**
+   * 刚收到暂停：读调用栈最上面一帧的值，先显示到行尾（请求排在队列里，不等上一处断点的分析收尾）。
+   * 2026-12-25 用户（mashangpa 第 9 题）：「需要过几秒然后闪一下代码区域才出现每行代码末尾的黄色高亮和else分支的代码变淡」——走了哪个分支原来等整轮分析、
+   * 右栏重算完才看（第一次停下 6 秒）。条件的还原写法上一次生成右栏时就有了，这时就能看；分析完再看一遍
+   */
   async function showPauseEarly(gen: number): Promise<void> {
-    if (!ctx.showPauseValues) return;
+    if (!ctx.showPauseValues || gen !== pauseGen) return;
     const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response').catch(() => null);
     const d = r && r.data;
     if (gen !== pauseGen || !d || !d.success) return;
     const top = (d.frames as ManualFrameInfo[])[0];
     if (!top) return;
     const script = ctx.getScript(top.scriptId);
-    if (script && script.source && !ctx.isRetired(script.scriptId)) await readPauseValues(top, script);
+    if (!script || !script.source || ctx.isRetired(script.scriptId)) return;
+    await readPauseValues(top, script);
+    if (gen === pauseGen) await recordBranches(top, script, true);
   }
 
   async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {
@@ -1662,7 +1714,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   let lastShown = new Map<string, string>();
 
   /** 帧位置换成相对脚本源码的位置（内联脚本的帧位置相对整个文档） */
-  function scriptPos(frame: ManualFrameInfo, script: DiscoveredScript): CdpPosition {
+  function scriptPos(frame: Pick<ManualFrameInfo, 'location'>, script: DiscoveredScript): CdpPosition {
     const sl = script.startLine ?? 0;
     const sc = script.startColumn ?? 0;
     return { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
@@ -1672,8 +1724,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * Phase 6：断点所在函数里，这一次调用一定执行过的分支各走了哪边。结构上确定的直接说；其余在暂停帧里只读地重新求条件
    * （还原写法，throwOnSideEffect），条件里的变量证明此后没变过才算确定，否则只作推测。交给面板在两栏标出，返回结果区的文字。
    */
-  async function recordBranches(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string[]> {
+  /** early：分析之前先看的那一次，条件求不出值的先不说（里面可能还有没解码的调用，分析完再看） */
+  async function recordBranches(frame: ManualFrameInfo, script: DiscoveredScript, early = false): Promise<string[]> {
     if (!ctx.showBranches || !script.source) return [];
+    const gen = pauseGen;
     let ast: ReturnType<typeof astOf>;
     try { ast = astOf(script); } catch { return []; }
     const rep = routeReport(ast as any, script.source, scriptPos(frame, script), ctx.getConditionTexts?.(script.url) ?? new Map());
@@ -1685,9 +1739,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const starts = [0];
     for (let i = 0; i < script.source.length; i++) if (script.source.charCodeAt(i) === 10) starts.push(i + 1);
     const lc = (o: number) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= o) lo = m; else hi = m - 1; } return 'L' + (lo + 1 + (script.startLine ?? 0)) + ':' + (o - starts[lo] + 1); };
+    // 平坦化的循环：顺序表读出来没有重复，每个 case 就只执行一遍（见 branch-route.ts 的 again）
+    const onceBy = new Map<string, boolean>();
+    const onceIn = async (n: (typeof notes)[number]): Promise<boolean> => {
+      if (!n.again?.once) return false;
+      for (const tx of n.again.once) {
+        if (!onceBy.has(tx)) { const r = await evalInFrame(frame, tx); onceBy.set(tx, r.success && (r.result as any)?.value === true); }
+        if (!onceBy.get(tx)) return false;
+      }
+      return true;
+    };
     for (const n of notes) {
-      let d;
-      if (n.certainty === 'structural' || !n.evalText) d = decideRoute(n, null);
+      const once = await onceIn(n);
+      let d, failed = false;
+      if (n.certainty === 'structural' || !n.evalText) d = decideRoute(n, null, undefined, undefined, once);
       else {
         // 只能推测的条件：先看可证明的那几项能否靠短路决定整个条件（&& 里有一项为假 / || 里有一项为真）
         let decided: { text: string; value: any } | null = null;
@@ -1695,14 +1760,18 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           const r0 = await evalInFrame(frame, tx);
           if (r0.success && r0.result && decides(n.deciders!.op, r0.result as any)) { decided = { text: tx, value: r0.result }; break; }
         }
-        if (decided) d = decideRoute(n, null, undefined, decided);
+        if (decided) d = decideRoute(n, null, undefined, decided, once);
         // 条件读的值被改写过（arg4 || (arg4 = {})）：断点处的值说明不了当时，不用求
-        else if (n.overwritten) d = decideRoute(n, null);
+        else if (n.overwritten) d = decideRoute(n, null, undefined, undefined, once);
         else {
           const r = await evalInFrame(frame, n.evalText);
-          d = r.success && r.result ? decideRoute(n, r.result as any) : decideRoute(n, null, r.error || '求值失败');
+          failed = !r.success || !r.result;
+          d = failed ? decideRoute(n, null, r.error || '求值失败', undefined, once) : decideRoute(n, r.result as any, undefined, undefined, once);
         }
       }
+      // 求值的这会儿页面已经继续执行或停到了别处
+      if (gen !== pauseGen) return [];
+      if (early && failed) continue;
       shown.push({ start: n.start, text: d.text });
       dims.push(...d.dim);
       // 只列原始值（函数、对象说明不了走向）
@@ -1808,6 +1877,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       ctx.log('error', '断点处的自动分析出错：' + errText(e));
     } finally {
       driving = false;
+      // 脚本还没分析完的（等 onScriptAnalyzed 再来一轮）接着攒
+      if (waitingAnalysis?.gen !== pauseGen) ctx.analysing?.(false);
     }
   }
 
@@ -1838,6 +1909,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (r.sideEffectBlocked) return { reason: 'V8 认为读它会有副作用，没有读' };
       if (/ob-not-data/.test(e)) return { reason: '不是纯数据（函数、类实例或页面对象），属于页面环境' };
       if (/is not defined/.test(e)) return { reason: '这里读不到这个名字' };
+      const early = /Cannot access '([^']+)' (?:from debugger|before initialization)/.exec(e);
+      if (early) return { reason: '断点停在给 ' + early[1] + ' 赋值之前，它还没有值。把断点下在这次调用上，停下后再点' };
       return { reason: e.split('\n')[0].slice(0, 160) || '读取失败' };
     }
     const v = r.result;
@@ -1932,6 +2005,24 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (tm && Date.now() - t0 >= 1500) ctx.log('info', '在页面里按定义位置找函数用了 ' + (Date.now() - t0) + ' ms（' + (target.url.split('/').pop() || '').split('?')[0].slice(0, 40) + '，' + targets.length + ' 个目标、' + evals.length + ' 次求值；页面里 ' + tm.fns + ' 个函数：' + (tm.reused ? '用刚列过的' : '列出 ' + tm.query + ' ms') + '、取 ' + tm.compared + ' 个的源码来比 ' + tm.filter + ' ms、读位置和闭包 ' + tm.read + ' ms、求值 ' + tm.evals + ' ms）');
       return (r && r.data) || null;
     } catch { return null; }
+  }
+
+  async function checkAliasPairs(target: { url: string; source: string; scriptId?: string }, pairs: AliasPair[]): Promise<(boolean | null | undefined)[]> {
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
+    if (!pairs.length || !ds || typeof ds.executionContextId !== 'number' || ds.url !== target.url || ds.source !== target.source) return pairs.map(() => undefined);
+    // 比较的是顶层的名字：断在函数里也在全局上读，不受那一帧里同名局部变量影响
+    const g = { index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId } as GlobalFrame;
+    const read = async (list: AliasPair[]): Promise<string | null> => {
+      const r = await evalInFrame(g, aliasPairsExpression(list));
+      return r.success && r.result?.type === 'string' && String(r.result.value).length === list.length ? String(r.result.value) : null;
+    };
+    let got = await read(pairs);
+    // 其中一对要调用页面的 getter 时 V8 拒绝的是整句：逐对再读，只留下读不到的那几对
+    if (got === null && pairs.length > 1) {
+      got = '';
+      for (const p of pairs.slice(0, 40)) got += (await read([p])) ?? ' ';
+    }
+    return pairs.map((_, i) => ({ '1': true, '0': false, '?': null } as Record<string, boolean | null>)[got?.[i] ?? '']);
   }
 
   async function checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]> {
@@ -2110,35 +2201,63 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { fr, framesAt, ast };
   }
 
-  async function evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<CallValues | null> {
+  async function evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[], native = false): Promise<CallValues | null> {
     const s = await selectionScope(target);
     if (!s) return null;
     if ('reason' in s) return { ok: false, reason: s.reason };
-    const plan = planCallEval(s.ast, target.source, req, s.framesAt, decoded);
+    if (native) req = wholePiece(s.ast, target.source, req);
+    // 选中的在原文里是另一个调用的参数：O.f(md5, t)，O.f 只是原样转发时，这次调用就是 md5(t)
+    let at = callAt(s.ast, target.source, req, decoded);
+    const via = !at ? null : native ? await nativeTarget(s, target, at, decoded) : typeof at.picked === 'number' ? await followCall(s, target, at, decoded) : null;
+    if (native && !via) return { ok: false, reason: '选中的不是浏览器自带函数的一次调用，或者现在读不到它了' };
+    if (!via) at = null;
+    const plan = planCallEval(s.ast, target.source, at ? pieceRequest(target.source, at) : req, s.framesAt, decoded);
     if (!plan.ok) return { ok: false, reason: plan.reason };
     const frame = s.fr.find((f) => f.index === plan.frameIndex);
     if (!frame) return null;
-    const a = await readJson(frame, '[' + plan.args.map((x) => x.expression).join(', ') + ']');
+    // 转发给它的那几个，不是代理函数的全部参数
+    const given = via ? via.args.map((i) => plan.args[i]) : plan.args, inputs = given.map((x) => x.expression), called = via?.passed ?? null;
+    const calleeObject = called ? called.object : plan.calleeObject;
+    let a = await readJson(frame, native ? exactValues(inputs) : '[' + inputs.join(', ') + ']');
+    const composed = await composeOf(s.ast, target.source, frame, plan, decoded, { args: via?.args ?? null, callee: called?.expression ?? null, standard: (via && 'fn' in via ? (via as { fn: NativeFn }).fn.standard : null), native, refused: 'reason' in a && /副作用/.test(a.reason) });
+    if (composed && 'no' in composed && composed.lib) return { ok: false, reason: composed.no, lib: true };
+    if (composed && 'no' in composed && 'reason' in a) a = { reason: composed.no };
     // 输入读不成纯数据时不调用：结果没法和输入对上
-    const c = 'json' in a ? await readJson(frame, plan.call) : null;
+    const c = 'json' in a ? await readJson(frame, native ? exactValues([plan.call]) : plan.call) : null;
     const pg = await readJson(frame, '[String(location.href), String(navigator.userAgent)]');
     let page: { url: string; userAgent: string } | null = null;
     try { const v = 'json' in pg ? JSON.parse(pg.json) : null; if (Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string') page = { url: v[0], userAgent: v[1] }; } catch { /* 读不到就不写 */ }
     // 只读地列出对象自己和原型上的属性名（Object.keys、getOwnPropertyNames 不调用页面的代码）
     let calleeKeys: string[] | null = null;
-    if (plan.calleeObject) {
-      const o = plan.calleeObject;
+    if (calleeObject) {
+      const o = calleeObject;
       const k = await readJson(frame, 'Object.keys(Object(' + o + ')).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(Object(' + o + ')) || {}))');
       try { const v = 'json' in k ? JSON.parse(k.json) : null; if (Array.isArray(v)) calleeKeys = v.filter((x): x is string => typeof x === 'string').slice(0, 500); } catch { /* 读不到就不认 */ }
     }
+    const rk = calleeObject && calleeKeys && jsencryptLike(calleeKeys) ? await readJson(frame, jsencryptKeyExpression(calleeObject)) : null;
+    let own: Extract<CallValues, { ok: true }>['native'];
+    if (native && via) {
+      const self = plan.calleeObject && !called ? await readJson(frame, exactValues([plan.calleeObject])) : null;
+      own = { callee: via.expression, self: self && 'json' in self ? self.json : null };
+    }
+    const refused = 'json' in a && c && 'reason' in c, by = called && via ? { callee: called.expression, args: via.args } : undefined;
+    const promise = refused ? await promiseResult(s, target, plan, decoded, by) : null, stored = refused && !promise && !native ? await storedResult(s, target, plan, decoded) : null;
     return {
+      ...(own ? { native: own } : {}),
+      ...(composed && 'part' in composed ? { composed } : {}),
+      moment: callMoment(s.ast, target.source, plan.start, plan.end, s.framesAt.find((x) => x.index === plan.frameIndex)?.offset ?? null),
+      ...(at && via ? { via: { hops: via.hops } } : {}),
       page,
       calleeKeys,
+      rsaKey: rk && 'json' in rk ? rk.json : null,
       site: callSite(s.ast, plan.start, plan.end),
-      promise: 'json' in a && c && 'reason' in c ? await promiseResult(s, target, plan, decoded) : null,
+      promise,
+      ...(stored !== null ? { stored } : {}),
       ok: true,
-      callee: plan.callee,
-      argTexts: plan.args.map((x) => x.text),
+      callee: called ? target.source.slice(called.start, called.end) : plan.callee,
+      start: plan.start,
+      end: plan.end,
+      argTexts: given.map((x) => (via ? argText(x.text, x.expression) : x.text)),
       args: 'json' in a ? a.json : null,
       ...('reason' in a ? { argsReason: a.reason } : {}),
       expected: c && 'json' in c ? c.json : null,
@@ -2147,12 +2266,44 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     };
   }
 
+  /**
+   * 2026-12-25 用户（mashangpa 第 7 题）：选中的是 crypto-js 自己的函数，或者参数里有 V8 不让读的调用（encodeURIComponent(CryptoJS.SHA256(x))）：拆开来，读得到的读值。
+   * via：经代理函数转发的，它实际调用的是谁、传的是第几个参数
+   */
+  async function composeOf(ast: ReturnType<typeof parseCode>, source: string, frame: ManualFrameInfo, plan: Extract<CallPlan, { ok: true }>, decoded: DecodedSpan[], via: { args: number[] | null; callee: string | null; standard: string | null; native: boolean; refused: boolean }): Promise<NonNullable<Extract<CallValues, { ok: true }>['composed']> | { no: string; lib: boolean } | null> {
+    const node = callNodeAt(ast, plan.start, plan.end);
+    if (!node || (via.native && !via.refused)) return null;
+    const page: PageRead = {
+      sub: (x) => substitute(source, x.start, x.end, decoded).expression,
+      json: (expr) => readJson(frame, expr),
+      fn: async (expr) => {
+        const r = await evalInFrame(frame, expr), name = r.success && !r.functionLocation ? nativeName(r.functionSource) : null;
+        if (name !== null) return { standard: await standardIn(frame, expr, name), source: '' };
+        return r.success && r.functionSource ? { standard: null, source: r.functionSource, ...(r.functionLocation ? { at: r.functionLocation } : {}) } : null;
+      },
+    };
+    const args = via.args ? via.args.map((i) => node.arguments[i]) : [...node.arguments], span = { start: plan.start, end: plan.end };
+    const all = via.native && !via.standard ? null : await composeCall(page, { span, callee: via.callee ?? page.sub({ start: node.callee.start as number, end: node.callee.end as number }), args, standard: via.standard });
+    const r = all ?? (via.refused ? await composeArgs(page, args, span) : null);
+    if (!r || 'no' in r) return r;
+    const live = r.lib ? await readJson(frame, cjsTextOf(r.lib.root)) : null;
+    return { ...r, whole: !!all, live: live && 'json' in live ? JSON.parse(live.json) as string : null };
+  }
+  /** config.headers["m"] = OOOoOo(…), config.data = …，断点停在后面那一段上：结果已经存好了，读它（2026-12-25 mashangpa 第 8 题） */
+  async function storedResult(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { source: string }, plan: Extract<CallPlan, { ok: true }>, decoded: DecodedSpan[]): Promise<string | null> {
+    const f = keptIn(s.ast, target.source, { start: plan.start, end: plan.end }, decoded);
+    if (!f) return null;
+    const at = s.framesAt.find((x) => x.offset !== null && offsetDirectlyIn(s.ast as any, f.fn.start, f.fn.end, x.offset)), frame = at && s.fr.find((x) => x.index === at.index);
+    if (!frame || (at.offset as number) < plan.end) return null;
+    const v = await readJson(frame, f.read);
+    return 'json' in v ? v.json : null;
+  }
   /** 只读调用拿不到结果的：它返回的是不是 Promise（代码里等着它，或者它是 async 函数）；是的话，这次 await 得到的从哪读 */
-  async function promiseResult(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { source: string }, plan: Extract<CallPlan, { ok: true }>, decoded: DecodedSpan[]): Promise<PromiseResult | null> {
-    const r = planFinish(s.ast, target.source, { start: plan.start, end: plan.end }, decoded);
+  async function promiseResult(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { source: string }, plan: Extract<CallPlan, { ok: true }>, decoded: DecodedSpan[], called?: { callee: string; args: number[] }): Promise<PromiseResult | null> {
+    const r = planFinish(s.ast, target.source, { start: plan.start, end: plan.end, ...(called ? { given: called.args } : {}) }, decoded), callee = called?.callee ?? r.callee;
     if (!(r.ok ? r.plan.awaited : r.awaited)) {
       const frame = s.fr.find((f) => f.index === plan.frameIndex);
-      const kind = frame && r.callee && (await readJson(frame, 'Object.prototype.toString.call(' + r.callee + ')'));
+      const kind = frame && callee && (await readJson(frame, 'Object.prototype.toString.call(' + callee + ')'));
       if (!kind || !('json' in kind) || kind.json !== '"[object AsyncFunction]"') return null;
     }
     if (!r.ok) return { at: 'no', reason: r.reason };
@@ -2180,7 +2331,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         pauseId: frame.pauseId,
         spec: {
           ...finishPlaces(f, offset, (o) => placeIn(sc, o)),
-          scriptId: sc.scriptId, frame: frame.callFrameId, callers: callersOf(s.fr, s.fr.indexOf(frame) + 1), inputs, json: 'function () { return ' + pageJsonExpression('this') + '; }', timeoutMs: FINISH_TIMEOUT_MS,
+          scriptId: sc.scriptId, frame: frame.callFrameId, callers: callersOf(s.fr, s.fr.indexOf(frame) + 1), inputs, json: JSON_OF_THIS, timeoutMs: FINISH_TIMEOUT_MS,
         },
       },
     };
@@ -2193,22 +2344,25 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { lineNumber: lo + (sc.startLine ?? 0), columnNumber: offset - starts[lo] + (lo === 0 ? sc.startColumn ?? 0 : 0) };
   }
 
-  let finishing: { id: number; end: (o: FinishOutcome) => void } | null = null;
+  let finishing: { id: number; end: (o: any) => void } | null = null;
   let finishSeq = 0;
-  function endFinishing(outcome: FinishOutcome, id = finishing?.id): void {
+  function endFinishing(outcome: FinishOutcome | WatchOutcome, id = finishing?.id): void {
     if (!finishing || finishing.id !== id) return;
     const f = finishing;
     finishing = null;
     f.end(outcome);
   }
-  async function finishCall(ticket: FinishTicket): Promise<FinishOutcome> {
+  const finishCall = (ticket: FinishTicket): Promise<FinishOutcome> => askBackground('manual-capture-finish-call', { pauseId: ticket.pauseId }, ticket.spec);
+  const watchCall = (spec: Omit<WatchSpec, 'id' | 'json' | 'timeoutMs'>): Promise<WatchOutcome> => askBackground('manual-capture-watch-call', {}, { ...spec, json: JSON_OF_THIS, timeoutMs: WATCH_TIMEOUT_MS });
+  /** 请后台下临时断点、让页面继续；它的结果随后以 call-finished 事件来 */
+  async function askBackground<T extends FinishOutcome | WatchOutcome>(type: 'manual-capture-finish-call' | 'manual-capture-watch-call', more: object, spec: object): Promise<T> {
     endFinishing({ status: 'gone', reason: '又点了一次' });
     const id = ++finishSeq, port = ctx.getPort();
-    const answer = new Promise<FinishOutcome>((end) => { finishing = { id, end }; });
+    const answer = new Promise<T>((end) => { finishing = { id, end }; });
     // 和后台的连接断了（后台重新启动）：它下的断点也没有了，不会再有结果
     const watch = window.setInterval(() => { if (ctx.getPort() !== port) endFinishing({ status: 'gone', reason: '和后台的连接断开了' }, id); }, 1000);
     try {
-      const r = await request({ type: 'manual-capture-finish-call', pauseId: ticket.pauseId, spec: { ...ticket.spec, id } }, 'manual-capture-finish-call-response');
+      const r = await request({ type, ...more, spec: { ...spec, id } }, type + '-response');
       if (!r?.data?.ok) endFinishing({ status: 'gone', reason: r?.data?.reason ?? 'Background 没有返回结果' }, id);
     } catch (e: any) {
       endFinishing({ status: 'gone', reason: errText(e) }, id);
@@ -2221,11 +2375,61 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     endFinishing({ status: 'gone', reason: '已经取消了' });
   }
 
-  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null> {
+  /** followCall 找到的：expression 是执行的那个函数的写法，r 是在 frame 里读到的它；passed：它是当参数传进来的，直接调用的 null；args：传给它的依次是这次调用的第几个参数；hops：隔着几层代理函数 */
+  interface Followed { frame: ManualFrameInfo; expression: string; r: Awaited<ReturnType<typeof evalInFrame>>; passed: SourcePiece | null; args: number[]; hops: number }
+  /**
+   * 这次调用真正执行的是哪个函数。只读。
+   * 2026-12-24 用户（mashangpa 第 8 题，右栏里的 btoa(time)）：原文是 O["VQUpZ"](btoa, t)，O.VQUpZ 是混淆器的代理函数 function (f, a) { return f(a); }。
+   * 读页面里现在的那个函数，只是原样转发的就往里看（可以套几层），看到选中的那个参数、或者不再转发的函数为止。选中的参数不是被这样调用的（回调、多做了别的）null
+   */
+  async function followCall(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { url: string; source: string }, call: CallAt, decoded: DecodedSpan[]): Promise<Followed | null> {
+    const wanted = typeof call.picked === 'number' ? call.args[call.picked] : null;
+    let at: { start: number; end: number } = call.callee, passed: SourcePiece | null = null, args = call.args.map((_, i) => i);
+    for (let hops = 0; hops < 8; hops++) {
+      const p = planSelectionEval(s.ast, target.source, pieceRequest(target.source, at), s.framesAt, decoded), frame = p.ok ? s.fr.find((f) => f.index === p.frameIndex) : undefined;
+      if (!p.ok || !frame) return null;
+      const r = await evalInFrame(frame, p.expression), loc = r.functionLocation;
+      if (!r.success) return null;
+      const f: ReturnType<typeof forwardOf> = passed && passed === wanted ? null : loc && !loc.viaBind ? forwardOf(r.functionSource ?? '') : null;
+      if (!f) return wanted && passed !== wanted || (!passed && at !== call.callee) ? null : { frame, expression: p.expression, r, passed, args, hops };
+      if (f.args.some((i) => i >= args.length)) return null;
+      const given = args;
+      if (typeof f.callee === 'number') {
+        if (f.callee >= given.length) return null;
+        at = passed = call.args[given[f.callee]];
+      } else {
+        // 代理套着代理：里层那个写在这个函数的代码里，要在原文里找到它
+        const sc = ctx.getScript(loc!.scriptId), text = r.functionSource!;
+        if (!sc || sc.url !== target.url || sc.source !== target.source) return null;
+        const o = offsetIn(sc.scriptId + ':' + sc.source.length, sc.source, scriptPos({ location: loc! }, sc)), from = o < 0 ? -1 : sc.source.lastIndexOf(text, o);
+        if (from < 0 || o >= from + text.length) return null;
+        at = { start: from + f.callee.start, end: from + f.callee.end };
+        passed = null;
+      }
+      args = f.args.map((i) => given[i]);
+    }
+    return null;
+  }
+  /** 同名的不一定是同一个（CSS.escape 和 escape）：在页面里看它是不是那个标准函数 */
+  async function standardIn(frame: ManualFrameInfo, expr: string, name: string): Promise<string | null> {
+    const paths = standardsNamed(name), same = paths.length ? await readJson(frame, sameFunctionExpression(expr, paths)) : null;
+    return standardOf(name, paths, same && 'json' in same ? JSON.parse(same.json) : null);
+  }
+  /** 这次调用执行的是浏览器自带的函数（V8 给的说明是 [native code]，没有 [[FunctionLocation]]）时，是哪一个；不是自带的 null */
+  async function nativeTarget(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { url: string; source: string }, call: CallAt, decoded: DecodedSpan[]): Promise<(Followed & { fn: NativeFn }) | null> {
+    const to = await followCall(s, target, call, decoded), name = to && !to.r.functionLocation ? nativeName(to.r.functionSource) : null;
+    if (!to || name === null) return null;
+    const standard = await standardIn(to.frame, to.expression, name);
+    // 对象的方法经过转发就没有了 this，写成 a.b(x) 和页面里的不是一回事
+    return to.passed?.object && standard === null ? null : { ...to, fn: { name, standard } };
+  }
+
+  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string; nativeCall?: NativeFn } | null> {
     const s = await selectionScope(target);
     if (!s) return null;
     if ('reason' in s) return { ok: false, text: s.reason };
     const { fr, framesAt, ast } = s;
+    req = wholePiece(ast, target.source, req);
     const plan = planSelectionEval(ast, target.source, req, framesAt, decoded);
     if (!plan.ok) return { ok: false, text: plan.reason };
     const frame = fr.find((f) => f.index === plan.frameIndex);
@@ -2233,20 +2437,24 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const where = '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)');
     // 2026-12-02 用户：悬停时对象显示完整、不用省略号（full：按对象自己的属性拼出完整写法）
     const r = await evalInFrame(frame, plan.expression, true);
+    // 2026-12-24 用户：悬停选中浏览器自带函数的调用（btoa(time)，或者里面的 btoa）时也要「复现代码」
+    const maybe = r.functionLocation ? false : (r.success && nativeName(r.functionSource) !== null) || /\)[\s;,]*$/.test(req.text);
+    const call = maybe ? callAt(ast, target.source, req, decoded) : null, nativeFn = call && await nativeTarget(s, target, call, decoded), own = nativeFn ? { nativeCall: nativeFn.fn } : {};
     // 函数：带上定义位置，面板给出「跳到定义」
-    if (r.success) return { ok: true, text: r.result?.full ?? fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}), ...(r.functionSource ? { functionSource: r.functionSource } : {}) };
-    if (r.sideEffectBlocked) return { ok: false, text: '这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）', frame: where };
+    if (r.success) return { ok: true, text: r.result?.full ?? fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}), ...(r.functionSource ? { functionSource: r.functionSource } : {}), ...own };
+    if (r.sideEffectBlocked) return { ok: false, text: '这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）', frame: where, ...own };
     if ((r as any).stalePause) return { ok: false, text: '暂停已经变了，请重新选中' };
-    return { ok: false, text: '求值出错：' + (r.error ?? '未知错误'), frame: where };
+    return { ok: false, text: '求值出错：' + (r.error ?? '未知错误'), frame: where, ...own };
   }
 
   function onPaused(info: DebuggerPausedInfo): void {
     pauseGen++;
     paused = true;
+    ctx.analysing?.(true);
     renderState();
     setInfo('收到暂停（' + info.reason + '），正在读取调用栈…');
-    void showPauseEarly(pauseGen);
-    void drive();
+    // 先把值和分支显示出来，再做整轮分析：分析一开始要列全部调用点，第一次停在一个脚本里要占主线程 0.7 秒
+    void showPauseEarly(pauseGen).catch(() => undefined).then(() => drive());
   }
 
   /** 不下断点就解码过的脚本（脚本编号 + 源码长度）；页面刷新后清空 */
@@ -2403,7 +2611,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     ctx.log('info', '脚本 ' + scriptId + ' 分析完成，补上当前断点的自动解码');
     doneGen = -1;
     rerunPending = true; // 正在跑这次暂停的分析时，drive 的循环结束前会再跑一轮
-    void drive();
+    // 停下时源码还没到的，值和分支也还没显示
+    void showPauseEarly(pauseGen).catch(() => undefined).then(() => drive());
   }
 
   function onResumed(): void {
@@ -2477,10 +2686,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     evaluateSelection,
     evaluateCall,
     finishCall,
+    watchCall,
     cancelFinish,
     onCallFinished: (id, outcome) => endFinishing(outcome, id),
     exportProbe,
     checkHashVectors,
+    checkAliasPairs,
     tryDecrypt,
     closureEval,
     responseBody: async (requestId: string, url: string) => {

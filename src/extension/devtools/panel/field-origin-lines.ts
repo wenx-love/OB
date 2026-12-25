@@ -126,7 +126,7 @@ export async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, aliv
         if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
         return settled();
       }
-      out.push(provClick(provHead('ok', '加密方式', '页面没有算，是写死在脚本里的常量（' + spot.text + '，点这里定位）'), '在代码里定位这个值', spot.jump));
+      out.push(spot.follow(provClick(provHead('ok', '加密方式', '页面没有算，是写死在脚本里的常量（' + spot.text + '，点这里定位）'), '在代码里定位这个值', spot.jump)));
       return settled();
     }
     // 不在「文件」列表里的脚本：页面 HTML 里的内联脚本（服务器生成页面时写进去的值常在这里，例如 window.xxx = '…'）、运行时生成的脚本
@@ -265,20 +265,20 @@ async function hashedUuidLines(f: WireField, g: UuidGen, h: NonNullable<UuidSour
   const who = g.name || (g.how === 'randomUUID' ? 'crypto.randomUUID()' : '写入位置这里的代码');
   const out: HTMLElement[] = [
     provHead('ok', '加密方式', algo + '（输入是随机生成的 UUID）'),
-    provLink('info', '生成 UUID 的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump),
+    spot.follow(provLink('info', '生成 UUID 的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump)),
   ];
   if (h.fn) {
     const hs = codeSpot(hashAt.sc, hashAt.code, h.fn.start, hashAt.restored);
-    out.push(provLink('info', '取 ' + h.algo + ' 的是 ' + h.name + '（' + hs.text + '，点这里定位）'
-      + (cv ? '：在页面里用固定输入 "abc" 核对过，' + (cv.result === 'standard' ? '与标准 ' + cv.algo + ' 相同' : '结果与标准 ' + cv.algo + ' 不同') : ''), '在代码里定位这个函数', hs.jump));
+    out.push(hs.follow(provLink('info', '取 ' + h.algo + ' 的是 ' + h.name + '（' + hs.text + '，点这里定位）'
+      + (cv ? '：在页面里用固定输入 "abc" 核对过，' + (cv.result === 'standard' ? '与标准 ' + cv.algo + ' 相同' : '结果与标准 ' + cv.algo + ' 不同') : ''), '在代码里定位这个函数', hs.jump)));
   }
   if (s.cookieRead && f.where === 'cookie') {
     const rs = codeSpot(hashAt.sc, hashAt.code, s.cookieRead.start, hashAt.restored);
     // 条件原样写出来（d.IsEmpty(e)），不猜它是不是「为空」
     const cond = hashAt.code.slice(s.cookieRead.test.start, s.cookieRead.test.end).replace(/\s+/g, ' ');
     const test = cond.length <= 80 ? cond : cond.slice(0, 77) + '…';
-    out.push(provLink('info', '写这个 Cookie 之前先读了它（' + rs.text + '，点这里定位），只在 if (' + test + ') ' + (s.cookieRead.branch === 'then' ? '成立' : '不成立') + '时生成、写入；其余时候用读到的值',
-      '在代码里定位读它的地方', rs.jump));
+    out.push(rs.follow(provLink('info', '写这个 Cookie 之前先读了它（' + rs.text + '，点这里定位），只在 if (' + test + ') ' + (s.cookieRead.branch === 'then' ? '成立' : '不成立') + '时生成、写入；其余时候用读到的值',
+      '在代码里定位读它的地方', rs.jump)));
   }
   // 取摘要之前对 UUID 做过的处理（md5(uuid().replace(/-/g, ''))）：照实写，摘要的输入是处理后的
   const inner = (h.inner ?? []).map((x) => (x === 'strip-dashes' ? '去掉连字符' : x === 'upper' ? '转成大写' : '转成小写'));
@@ -324,7 +324,7 @@ function uuidLines(g: UuidGen, s: UuidSource, layout: UuidLayout, at: UuidAt, n:
   const tr = s.transforms.map((x) => (x === 'upper' ? '转成大写' : x === 'lower' ? '转成小写' : '去掉连字符'));
   return [
     provHead('ok', '加密方式', uuidTitle(g, s.transforms)),
-    provLink('info', '生成它的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump),
+    spot.follow(provLink('info', '生成它的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump)),
     // randomUUID、uuid 库的写法本身已经说了是第 4 版，不再重复
     provEvidence('依据：' + uuidHowText(g) + (g.how === 'randomUUID' || g.how === 'bytes' ? '' : '——' + uuidKindText(g)) + (tr.length ? '；生成之后又' + tr.join('、') : '') + '。'
       + (n > 1 ? '同一接口的 ' + n + ' 个值都符合' : '这个值符合') + '这个格式：' + uuidLayoutText(layout)),

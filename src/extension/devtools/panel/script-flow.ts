@@ -19,7 +19,7 @@ import { clearSemanticEvidence } from './inline-values.js';
 import { resolveSelectedRuntimeScript, tryDecodeWithoutPause } from './runtime-script.js';
 import { applyPauseMark, pauseScrolled } from './pause-rows.js';
 import { renderCodeWithLineNumbers } from './code-panes.js';
-import { RECOVERED_EMPTY, RECOVERED_PENDING, clearViewCache, refreshRestoredView, renderRestoredView, validateAndDryRun, viewInFlight } from './restored-view.js';
+import { RECOVERED_EMPTY, RECOVERED_PENDING, clearViewCache, refreshRestoredView, renderRestoredView, scheduleSemanticRefresh, validateAndDryRun, viewInFlight } from './restored-view.js';
 import { callRec, restoreRecordingDispatch, scanAheadSoon, wasmDataTokenCache, wasmMemTokens } from './recording-store.js';
 import { formatOriginal, scriptLi } from './jump.js';
 
@@ -73,8 +73,11 @@ export function bringAnalysisToFront(scriptId: string): boolean {
 // 2026-11-29 用户要求：同一个网站再打开插件时，自动选中上次分析的文件（不再总是第一个）。
 // 只记用户亲手点选的文件（自动选中的第一个不算），按网站（location.origin）分别记。
 let userPicked = false;
+/** 页面刷新之前正看着的脚本（用户在新页面里点选了别的就不再记着，见 carryOn） */
+let shownBefore: Script | null = null;
 function pickScript(script: Script, li?: HTMLElement): void {
   userPicked = true;
+  shownBefore = null;
   if (script.url) void rememberPick(script.url);
   selectScriptSoon(script, li);
 }
@@ -155,36 +158,71 @@ export async function loadScriptsFromCache(): Promise<boolean> {
   setStatus(`缓存加载: ${scripts.length} 个脚本`);
   return true;
 }
+/**
+ * DevTools 说页面换了文档。2026-12-25 用户（mashangpa 第 9 题，下好断点再刷新页面）：页面加载途中就停在断点上时，这个通知要到停下以后才来，
+ * 原来连新页面刚读到的值一起清掉（行尾的黄色值没了，之后也不补）。旧页面读到的值在调试器的「页面重置」时就清了（handlePageReset），那以后读到的留着
+ */
 export function resetForNewDocument(): void {
   // 新的一次页面加载：跨加载比较定值用新的编号（之前加载里记下的哈希保留在存储里）
   session.pageLoadId = randomId();
   ++session.pickSeq;
-  pauseTrail.length = 0;
-  clearSemanticEvidence();
+  if (!session.evidenceFresh) { pauseTrail.length = 0; clearSemanticEvidence(); }
+  session.evidenceFresh = false;
+  shownBefore = session.activeScript ?? shownBefore;
   scripts.length = 0;
   session.activeScript = null;
   userPicked = false;
   scriptListEl.innerHTML = '';
   scriptCountEl.textContent = '0';
   applyScriptFilter();
+  if (session.rtPausedScriptId && carryOn(session.rtPausedScriptId)) return;
   codeOriginal.textContent = '';
   codeRecovered.textContent = '';
   setStatus('页面已刷新，等待脚本...');
 }
-export function addScript(url: string, source: string, dynamicId?: string, labelText?: string): Script {
-  const script: Script = { url, source, size: source.length, ...(dynamicId ? { scriptId: dynamicId } : {}) };
-  scripts.push(script);
+/**
+ * 2026-12-25 用户（mashangpa 第 9 题，下好断点再刷新页面）：停下后「需要过几秒然后闪一下代码区域才出现」。刷新后列表清空，自动选中的是第一个收到的脚本，
+ * 断点所在的那个要等整轮分析做完才切过去，右栏再从头生成，共五秒多。新页面停在刷新前正看着的同一份代码里（地址、源码都相同）：
+ * 马上接着看它，格式化好的原始代码、还原后的代码都还用得上；还原后的代码里可能有上一次页面读到的值，等这一次的分析做完按新读到的更新。
+ * 先停下后收到「页面已跳转」、先收到再停下，都走这里。返回是否接着看了
+ */
+export function carryOn(scriptId: string): boolean {
+  const sc = shownBefore, at = discoveredScripts.get(scriptId);
+  if (!sc || !at?.url || at.url !== sc.url || at.source !== sc.source) return false;
+  shownBefore = null;
+  const i = scripts.findIndex((s) => s.url === sc.url && s.source === sc.source);
+  if (i >= 0 && scripts[i] === session.activeScript && typeof scripts[i].recovered === 'string') return false;
+  userPicked = true;
+  ++session.pickSeq;
+  sc.scriptId = at.scriptId;
+  sc.startLine = at.startLine;
+  sc.startColumn = at.startColumn;
+  let li = i >= 0 ? scriptLi(scripts[i]) : undefined;
+  if (i >= 0) scripts[i] = sc;
+  if (li) (li as any).__obScript = sc; else li = listScript(sc);
+  selectScript(sc, li);
+  scheduleSemanticRefresh(sc.url);
+  setStatus('页面已刷新，停在断点上');
+  return true;
+}
+/** 加进「文件」列表：列表里的一行 */
+function listScript(script: Script, labelText?: string): HTMLLIElement {
+  if (!scripts.includes(script)) scripts.push(script);
   scanAheadSoon();
   scriptCountEl.textContent = String(scripts.length);
-
   const li = document.createElement('li');
   // 2026-12-01 政采云：eval / new Function 动态执行的脚本没有地址，按 DevTools 的叫法显示成 VM 编号
-  const label = labelText ?? (url ? shortUrl(url) : 'VM' + (dynamicId ?? '?') + '（动态执行）');
-  li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(source.length)}</span>`;
-  li.title = url || label;
+  const label = labelText ?? (script.url ? shortUrl(script.url) : 'VM' + (script.scriptId ?? '?') + '（动态执行）');
+  li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(script.source.length)}</span>`;
+  li.title = script.url || label;
   (li as any).__obScript = script;
-  li.addEventListener('click', () => pickScript(script, li));
+  li.addEventListener('click', () => pickScript((li as any).__obScript, li));
   scriptListEl.appendChild(li);
+  return li;
+}
+export function addScript(url: string, source: string, dynamicId?: string, labelText?: string): Script {
+  const script: Script = { url, source, size: source.length, ...(dynamicId ? { scriptId: dynamicId } : {}) };
+  const li = listScript(script, labelText);
 
   // 第一个捕获到的脚本自动选中；大文件与手动点选一样先显示「正在加载」再渲染
   if (scripts.length === 1) selectScriptSoon(script, li);
@@ -331,6 +369,7 @@ export function selectScript(script: Script, li?: HTMLElement): void {
 let clearSiteArmed: ReturnType<typeof setTimeout> | null = null;
 async function clearSiteCache(): Promise<string> {
   fileHistory.clear();
+  shownBefore = null;
   applyScriptFilter();
   const keys = [await getCacheKey(), await lastPickKey(), await loadStoreKey()];
   await chrome.storage.local.remove(keys);

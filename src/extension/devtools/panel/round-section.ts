@@ -24,6 +24,7 @@ import { type ChallengePage, OPENED_WAIT_MS, challengePages, challengeScripts, c
 import { addScript, selectScript } from './script-flow.js';
 import { wireFieldsOf } from './field-origin.js';
 import { type CookieSetter, WHERE_LABEL, challengeBefore, cookieLifeText, cookieSetBy, cookieSetters, fieldHistory, reqCatOf, requests, riverAdded, riverPair } from './requests.js';
+import { collectAnalysis } from './analysis-export.js';
 import { hookedAs, matchHeader, matchQuery, scriptCookieNames } from './native-calls.js';
 
 /**
@@ -88,7 +89,7 @@ async function openedSample(r: NetworkRequestInfo): Promise<RoundSample | null> 
   // 面板自己存的正文最多 32 KB，二进制的还变了样：先用浏览器给的
   const body = !has ? null : post?.ok && typeof post.data?.postData === 'string' ? bytes(post.data.postData, !!post.data.base64Encoded) ?? undefined : r.postDataTruncated || isBinaryString(r.postData!) ? undefined : bytes(r.postData!, false)!;
   const sent = Number(r.sentHeaders?.find((h) => h.name.toLowerCase() === 'content-length')?.value);
-  return response === null ? null : sampleOf({ id: r.requestId, order: 0, method: r.method, type: r.type, url: r.url, headers: r.headers ?? [], body, ...(sent > 0 ? { sentLength: sent } : {}), status: r.status ?? 0, responseType: r.mimeType ?? '', response });
+  return response === null ? null : sampleOf({ id: r.requestId, order: 0, method: r.method, type: r.type, url: r.url, headers: r.headers ?? [], body, ...(sent > 0 ? { sentLength: sent } : {}), ...(r.sentHeaders?.length ? { sent: r.sentHeaders } : {}), status: r.status ?? 0, responseType: r.mimeType ?? '', response });
 }
 function readOpened(r: NetworkRequestInfo): Promise<RoundSample | null> {
   if (session.openedRead?.id === r.requestId) return session.openedRead.sample;
@@ -162,11 +163,17 @@ async function exportRound(rd: RiverRound<ChallengePage> | null, from: NetworkRe
       const headerApi = isXhr && from.type !== 'Script' && from.type !== 'Other';
       const clickedHeaders = headerApi && clicked && rawClickedHeaders.length
         ? rawClickedHeaders.map((h) => ({ name: h.name, value: h.value })) : null;
-      const had = [...riverOwn.values(), ...roundStage2.values()].flatMap((x) => x.samples ?? []);
-      const opened = !clicked || !isXhr || !had.length ? null : had.find((s) => s.id === from.requestId)
-        ?? await Promise.race([readOpened(from), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]);
+      const stored = (): RoundSample[] => [...riverOwn.values(), ...roundStage2.values()].flatMap((x) => x.samples ?? []);
+      const mine = (): RoundSample | undefined => stored().find((s) => s.id === from.requestId);
+      // 等的这一会儿里后台可能刚存好它：浏览器没答上来的，再找一次
+      const opened = !clicked || !isXhr || !stored().length ? null : mine()
+        ?? await Promise.race([readOpened(from), new Promise<null>((ok) => { setTimeout(() => ok(null), OPENED_WAIT_MS); })]) ?? mine() ?? null;
+      // 2026-12-24：点过的签名字段、加密的返回内容，写成函数一起带上；出错了照常导出别的
+      setStatus('导出这一轮：正在核对签名和解密…');
+      const { analysis, skipped } = await collectAnalysis(from, addedNames).catch((e) => ({ analysis: null, skipped: ['核对签名和解密时出错：' + (e instanceof Error ? e.message : String(e))] }));
       r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null, own }, [...roundBundles.values()], navigator.userAgent, stage2,
-        { cookiePair: riverPair(from, rd), addedParams: addedNames, clicked, opened: clicked && isXhr ? { id: from.requestId, loaderId: from.loaderId ?? '', sample: opened } : null, clickedHeaders });
+        { cookiePair: riverPair(from, rd), addedParams: addedNames, clicked, opened: clicked && isXhr ? { id: from.requestId, loaderId: from.loaderId ?? '', sample: opened } : null, clickedHeaders, analysis });
+      if (r.ok && r.round.analysis) r.round.analysis.skipped = skipped;
     }
   } catch (e) {
     r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };

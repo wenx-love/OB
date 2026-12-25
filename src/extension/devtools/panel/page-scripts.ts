@@ -10,8 +10,9 @@ import { session } from './session.js';
 import { TINY_FETCH_MAX, anonSourceFirst, applyScriptFilter, cdpHashOf, discoveredScripts, fileHistory, getFileContent, navLog, navPending, readDocumentIdentity, scripts, tinyParsed, tinySource, tinyTried, unlistedIdOf } from './script-store.js';
 import { retiredScriptIds, scheduleDecoderList } from './decoder-list.js';
 import { recordWireRequest } from './restored-view.js';
-import { addScript, analyzeAndMerge, pausedScriptListed, resetForNewDocument } from './script-flow.js';
+import { addScript, analyzeAndMerge, carryOn, pausedScriptListed, resetForNewDocument } from './script-flow.js';
 import { frameScriptOffset } from './field-origin.js';
+import { revealPause } from './jump.js';
 import { listChallengeScripts } from './requests.js';
 
 // ── 脚本捕获 ──
@@ -204,6 +205,9 @@ export function handleScriptDiscovered(script: DiscoveredScript): void {
     return;
   }
 
+  // 停下时还没收到源码的（断点在页面加载途中命中）：收到了马上接着看它、标出断点行
+  const top = session.rtPausedScriptId === script.scriptId ? session.rtPauseInfo?.callFrames?.[0]?.location : undefined;
+  if (top && carryOn(script.scriptId)) revealPause({ scriptId: script.scriptId, location: { lineNumber: top.lineNumber ?? 0, columnNumber: top.columnNumber ?? 0 } }, true);
   const selected = !!session.activeScript && session.activeScript.url === script.url;
   // Network 取不到正文时，用当前调试会话实际解析的外部脚本补齐。内联片段不冒充整个文件。
   if (!existingScript && scriptResource(script.url) && !script.startLine && !script.startColumn) {

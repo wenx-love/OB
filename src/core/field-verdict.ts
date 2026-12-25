@@ -204,7 +204,17 @@ export interface Atom {
   where?: string;
   fields?: string[];
   order?: 'sorted' | 'given';
+  /** 2026-12-24（导出签名函数，sign-export.ts）：whole、canon 是怎么从请求得到的，换一个请求照着再拼一次 */
+  how?: AtomHow;
 }
+/**
+ * list：参数拼成一串（join：'k=v&' 之间有 &，'k=v' 之间没有，'kv' 名字和值直接连，'v' 只有值；skipEmpty：去掉空值）；
+ * body、search：请求体、查询串的原文，without：去掉要算的这个字段；别的是整段的地址、路径、方法
+ */
+export type AtomHow =
+  | { k: 'list'; from: 'query' | 'body' | 'both'; order: 'sorted' | 'given'; join: 'k=v&' | 'k=v' | 'kv' | 'v'; skipEmpty?: true }
+  | { k: 'body' | 'search'; without?: true }
+  | { k: 'path' | 'path+search' | 'url' | 'method' };
 
 const SKIP_HEADERS = /^(user-agent|accept|accept-.*|content-type|content-length|referer|origin|host|connection|cache-control|pragma|sec-.*|upgrade-insecure-requests|x-requested-with|if-.*|range|dnt|priority)$/i;
 const WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体字段 ', form: '表单字段 ', header: '请求头 ', cookie: 'Cookie ' };
@@ -226,47 +236,48 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
   const isSelf = (f: WireField): boolean => f.where === self.where && f.path === self.path;
   const params = fields.filter((f) => (f.where === 'query' || f.where === 'body' || f.where === 'form') && !isSelf(f) && !/[.[]/.test(f.path));
   // 由参数拼出来的串：查询串的、正文的、两处合起来的
-  const sets: [string, WireField[]][] = [];
+  const sets: [string, WireField[], 'query' | 'body' | 'both'][] = [];
   const q = params.filter((f) => f.where === 'query'), b = params.filter((f) => f.where !== 'query');
-  if (q.length) sets.push(['query 参数', q]);
-  if (b.length) sets.push(['请求体字段', b]);
-  if (q.length && b.length) sets.push(['query 参数和请求体字段', params]);
+  if (q.length) sets.push(['query 参数', q, 'query']);
+  if (b.length) sets.push(['请求体字段', b, 'body']);
+  if (q.length && b.length) sets.push(['query 参数和请求体字段', params, 'both']);
   /** k=vk=v 的几种：等整段的值（正文原文、查询串、路径、地址）都加完再加 */
-  const joined: [string, string][] = [];
-  for (const [what, list] of sets) {
+  const joined: [string, string, AtomHow][] = [];
+  for (const [what, list, from] of sets) {
+    const how = (order: 'sorted' | 'given', join: 'k=v&' | 'k=v' | 'kv' | 'v', skipEmpty = false): { how: AtomHow } => ({ how: { k: 'list', from, order, join, ...(skipEmpty ? { skipEmpty: true as const } : {}) } });
     const sorted = [...list].sort((x, y) => (x.field < y.field ? -1 : x.field > y.field ? 1 : 0));
     const nonEmpty = sorted.filter((f) => f.value !== '');
-    add(what + '按名字排序拼成 k=v&k=v', sorted.map((f) => f.field + '=' + f.value).join('&'), 'canon');
-    if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=v&k=v', nonEmpty.map((f) => f.field + '=' + f.value).join('&'), 'canon');
-    add(what + '按名字排序、名字和值直接连起来', sorted.map((f) => f.field + f.value).join(''), 'canon');
-    add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon', { fields: sorted.map((f) => f.path), order: 'sorted' });
-    add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon');
-    add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon', { fields: list.map((f) => f.path), order: 'given' });
-    joined.push([what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join('')]);
-    if (nonEmpty.length !== sorted.length) joined.push([what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join('')]);
-    joined.push([what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join('')]);
+    add(what + '按名字排序拼成 k=v&k=v', sorted.map((f) => f.field + '=' + f.value).join('&'), 'canon', how('sorted', 'k=v&'));
+    if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=v&k=v', nonEmpty.map((f) => f.field + '=' + f.value).join('&'), 'canon', how('sorted', 'k=v&', true));
+    add(what + '按名字排序、名字和值直接连起来', sorted.map((f) => f.field + f.value).join(''), 'canon', how('sorted', 'kv'));
+    add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon', { fields: sorted.map((f) => f.path), order: 'sorted', ...how('sorted', 'v') });
+    add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon', how('given', 'k=v&'));
+    add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon', { fields: list.map((f) => f.path), order: 'given', ...how('given', 'v') });
+    joined.push([what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join(''), how('sorted', 'k=v').how]);
+    if (nonEmpty.length !== sorted.length) joined.push([what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join(''), how('sorted', 'k=v', true).how]);
+    joined.push([what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join(''), how('given', 'k=v').how]);
   }
   let u: URL | null = null;
   try { u = new URL(req.url); } catch { u = null; }
   if (req.postData) {
-    add('请求体原文', req.postData, 'whole');
+    add('请求体原文', req.postData, 'whole', { how: { k: 'body' } });
     // 正文是 JSON、这个字段在正文里：去掉它之后的 JSON
     if (self.where === 'body' && !/[.[]/.test(self.path)) {
-      try { const o = JSON.parse(req.postData); if (o && typeof o === 'object' && !Array.isArray(o) && self.field in o) { delete o[self.field]; add('请求体（JSON）去掉 ' + self.field + ' 之后', JSON.stringify(o), 'canon'); } } catch { /* 不是 JSON */ }
+      try { const o = JSON.parse(req.postData); if (o && typeof o === 'object' && !Array.isArray(o) && self.field in o) { delete o[self.field]; add('请求体（JSON）去掉 ' + self.field + ' 之后', JSON.stringify(o), 'canon', { how: { k: 'body', without: true } }); } } catch { /* 不是 JSON */ }
     }
   }
   if (u) {
     if (u.search.length > 1) {
-      add('查询串原文', u.search.slice(1), 'whole');
-      if (self.where === 'query') add('查询串去掉 ' + self.field + ' 之后', u.search.slice(1).split('&').filter((p) => p.split('=')[0] !== self.field).join('&'), 'canon');
+      add('查询串原文', u.search.slice(1), 'whole', { how: { k: 'search' } });
+      if (self.where === 'query') add('查询串去掉 ' + self.field + ' 之后', u.search.slice(1).split('&').filter((p) => p.split('=')[0] !== self.field).join('&'), 'canon', { how: { k: 'search', without: true } });
     }
-    add('路径', u.pathname, 'whole');
-    add('路径加查询串', u.pathname + u.search, 'whole');
-    add('完整地址', req.url, 'whole');
+    add('路径', u.pathname, 'whole', { how: { k: 'path' } });
+    add('路径加查询串', u.pathname + u.search, 'whole', { how: { k: 'path+search' } });
+    add('完整地址', req.url, 'whole', { how: { k: 'url' } });
   }
   // 排在整段的值后面、各个字段的值前面：recomputeDigest 的 HMAC、三段的拼法只用前 6 个不是字段的值（wholes），这 6 个与原来相同
   // （审查：放在拼好的参数串后面时，没有空值的请求里第 6 个原来是请求体原文或路径，MD5(请求体 + 时间戳 + 密钥) 就算不出了）
-  for (const [label, text] of joined) add(label, text, 'canon');
+  for (const [label, text, how] of joined) add(label, text, 'canon', { how });
   // 各个字段的值：参数在前，自己加的请求头其次，Cookie 最后
   const rest = fields.filter((f) => !isSelf(f) && f.value !== '' && f.where !== 'raw-body');
   const rank = (f: WireField): number => (f.where === 'header' ? (SKIP_HEADERS.test(f.field) ? 9 : 1) : f.where === 'cookie' ? 2 : 0);
@@ -276,7 +287,7 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
     if (f.value.length > 4096) continue;
     add((WHERE[f.where] ?? '') + f.path, f.value, 'field', { name: f.path, where: f.where });
   }
-  add('请求方法', req.method.toUpperCase(), 'whole');
+  add('请求方法', req.method.toUpperCase(), 'whole', { how: { k: 'method' } });
   return out;
 }
 
@@ -354,12 +365,13 @@ function orderedSubsets<T>(items: T[], maxLen: number): T[][] {
  * 用 atoms（请求里的值、参数拼出来的串、脚本里的字面量）按常见的拼法重算，找出与 value 完全相同的一种。
  * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试
  */
-export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], opts: { maxMs?: number } = {}): DigestSearch {
-  const t0 = Date.now();
+export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], opts: { maxMs?: number; shapes?: readonly string[][] } = {}): DigestSearch {
+  let t0 = Date.now();
+  const began = t0;
   const maxMs = opts.maxMs ?? 1500;
   const shape = valueShape(value);
   const res: DigestSearch = { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
-  const done = (m: DigestMatch | null): DigestSearch => { res.match = m; res.ms = Date.now() - t0; return res; };
+  const done = (m: DigestMatch | null): DigestSearch => { res.match = m; res.ms = Date.now() - began; return res; };
   if (!shape.bytes || !shape.enc) return done(null);
   const want = shape.bytes, n = want.length;
   // 输出正好这么长的；十六进制且只有 8 个字节（16 个字符）时，也可能是 MD5 的十六进制里取的一段
@@ -446,10 +458,38 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
     }
     return null;
   };
+  /**
+   * 2026-12-25（zfcg 的 sign = MD5(SHA1(`${时间戳}_${路径}_字面量`) 的十六进制)）：照代码里读出的拼接（core/string-shapes.ts）填空位：
+   * 字面量、分隔符都照代码，空位里填这次请求里的值，一层、两层都试。空位越多，拿来填的值越少。自己限时 700 毫秒，不占后面的时间
+   */
+  const tryShapes = (shapes: readonly string[][]): DigestMatch | null => {
+    const deadline = Date.now() + 700, rest = fields.filter((a) => !stamped.includes(a) && a.text.length <= 8192);
+    const main = rest.filter((a) => a.kind === 'whole' && a.how && ['path', 'body', 'search'].includes(a.how.k) && !('without' in a.how)), short = small.filter((a) => !stamped.includes(a));
+    const uniq = (l: Atom[], max: number): Atom[] => [...new Set(l)].slice(0, max);
+    const fill = [[], uniq([...stamped, ...rest], 60), uniq([...stamped, ...main, ...rest], 40), uniq([...stamped, ...main, ...short, ...rest], 14), uniq([...stamped, ...main, ...short], 7), uniq([...stamped, ...main, ...short], 5)];
+    const litOf = (x: string): (Atom | { sep: string })[] => (!x ? [] : x.replace(/[^\p{L}\p{N}]/gu, '').length >= 3 ? [salts.find((a) => a.text === x) ?? { label: '字面量 ' + JSON.stringify(x), text: x, kind: 'salt' }] : [{ sep: x }]);
+    for (const texts of shapes) {
+      const lits = texts.map(litOf), from = fill[texts.length - 1] ?? [], holes = texts.length - 1;
+      if (!holes || !from.length) continue;
+      for (let i = 0, all = from.length ** holes; i < all; i++) {
+        const parts = [...lits[0]];
+        for (let h = 0, k = i; h < holes; h++, k = Math.floor(k / from.length)) parts.push(from[k % from.length], ...lits[h + 1]);
+        const hit = tryParts(parts) ?? tryDouble(parts);
+        if (hit) return hit;
+        if ((i & 63) === 0 && Date.now() > deadline) return null;
+      }
+    }
+    return null;
+  };
   // ① 单个值
   for (const a of fields) { if ((m = tryParts([a]))) return done(m); }
   // 请求里有像时间戳的短值（10、13 位数字）时，按行拼的签名串先试：它限时，后面加盐、两段、HMAC 的组合多，放在后面可能等不到
   if (stamped.length && (m = tryLines())) return done(m);
+  if (opts.shapes?.length) {
+    const at = Date.now();
+    if ((m = tryShapes(opts.shapes))) return done(m);
+    t0 += Date.now() - at;
+  }
   // ② 值加盐：盐在前、在后、两头；常见的 &key=盐
   for (const a of fields) for (const s of salts) {
     for (const sep of SALT_SEPS) {

@@ -115,7 +115,10 @@ function render(): void {
   line(!is412 && s2.state === 'missing' ? '看到的请求' : '第 2 段看到的请求', j.observedRequests.length + ' 个（只有名字）');
   if (j.clickedRequest) line('点开的请求', j.clickedRequest.method + ' ' + j.clickedRequest.host + j.clickedRequest.path);
   const n = round.samples;
-  if (n) line('接口样例', n.count ? n.count + ' 条请求体、响应体原文，在 ' + ROUND_FILE.secret + ' 里' + (n.cut ? '，' + n.cut + ' 条没存全' : '') + (n.total > n.count ? '（返回 JSON 的接口共 ' + n.total + ' 个）' : '') : '没有');
+  if (n) line('接口样例', n.count ? n.count + ' 条请求体、响应体原文' + (n.count > n.first ? '（' + n.first + ' 个接口，' + (n.count - n.first) + ' 个有两条）' : '') + '，在 ' + ROUND_FILE.secret + ' 里' + (n.cut ? '，' + n.cut + ' 条没存全' : '') + (n.total > n.first ? '（返回 JSON 的接口共 ' + n.total + ' 个）' : '') : '没有');
+  const a = round.analysis;
+  if (a) line('签名和解密', a.signers || a.decrypts ? [a.signers ? a.signers + ' 个签名函数' : '', a.decrypts ? a.decrypts + ' 个解密函数' : ''].filter(Boolean).join('、') + '，在 ' + ROUND_FILE.secret + ' 里（含密钥）' : a.skipped?.length ? '没有带' : '没有带：先在面板里点开签名字段、加密的返回内容，再导出');
+  for (const x of a?.skipped ?? []) line('没带的', x);
   line('入口', j.entry ?? (is412 ? '（没有，iv8 会跳过入口调用）' : '（没有，保护脚本自己启动）'));
   line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : is412 ? '取自 412 的 Set-Cookie' : '取自 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
   const notes = $('notes');

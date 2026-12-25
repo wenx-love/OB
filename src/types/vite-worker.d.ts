@@ -3,3 +3,8 @@ declare module '*?worker&url' {
   const url: string;
   export default url;
 }
+// ?raw：文件原来的文字（复现代码在沙箱里用 npm 的 crypto-js 核对）
+declare module '*?raw' {
+  const text: string;
+  export default text;
+}

@@ -10,7 +10,10 @@
  * 接受的形状：
  *   1. 直接调用：标识符的绑定就是被捕获的函数（函数声明或 var f = function），且只在函数自身内部被重新赋值。
  *   2. 别名链：标识符经 `var X = Y`（每一层都在函数作用域内、没有被重新赋值或重复声明）解析到形状 1 或 3 的根绑定。
- *      全局（Program 作用域）别名不接受：其他脚本可以改写同名的 window 属性。
+ *      全局（Program 作用域）的 var / let 别名静态上不接受：其他脚本可以改写同名的 window 属性。
+ *      2026-12-25 mashangpa 第 10 题：obfuscator.io 给整份脚本用一个顶层别名（var a0_0xc92b52 = a0_0x554b），几乎每个函数都经它解码。
+ *      调用方传 runtimeIdentity 时返回 ok，并在 runtimeNames 里列出这些别名：在页面里只读地取它们此刻指向的函数，
+ *      [[FunctionLocation]] 就是这个解码函数才放行（与下面 eval 那一条同一个办法）；不传时仍按原规则拒绝。
  *   3. 自替换包装（jsjiami / OB 常见）：被捕获的是函数表达式 F，根绑定是函数声明 R，且
  *        - R 的唯一一次重新赋值就是 `R = F`，位于 R 自身体内；
  *        - R 的函数体以 `return R = F, R(p1, …, pn)` 结束，p1…pn 是 R 的全部形参、顺序不变；
@@ -49,6 +52,8 @@ export type CalleeIdentity =
     ok: true; via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing'; chain: string[];
     /** 只靠静态证明不了、要在断点处核对绑定此刻指向的函数：原因（内容无法读取的 eval 可能给绑定重新赋值） */
     runtimeIdentity?: string;
+    /** 要核对的名字（有 runtimeIdentity 时）：内容无法读取的 eval 时是根名字，经典脚本顶层的 var / let 别名时是那几个别名 */
+    runtimeNames?: string[];
   }
   | { ok: false; code: string; message: string };
 
@@ -592,6 +597,8 @@ export function resolveCalleeIdentity(
   const chain = [callee.name];
   const seen = new Set<Binding>();
   let runtime: string | null = null;
+  /** 链上声明在经典脚本顶层的 var / let 别名：别的脚本能改写，在页面里核对 */
+  const globals: string[] = [];
   for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
     const name = chain[chain.length - 1];
     const direct = functionOfBinding(binding);
@@ -608,7 +615,9 @@ export function resolveCalleeIdentity(
     if (m && typeof m === 'object') return { ok: false, ...m };
     if (m) {
       const via = chain.length === 1 ? m : m === 'direct' ? 'alias' : 'alias+self-replacing';
-      return { ok: true, via, chain, ...(runtime ? { runtimeIdentity: runtime } : {}) };
+      if (runtime) return { ok: true, via, chain, runtimeIdentity: runtime, runtimeNames: [name] };
+      if (globals.length) return { ok: true, via, chain, runtimeIdentity: `${globals.join('、')} 是经典脚本顶层的别名，其他脚本可以改写它`, runtimeNames: globals };
+      return { ok: true, via, chain };
     }
     // 调用点的名字是别名：eval 可能改写的是它，断点处按根名字核对看不到
     if (runtime) return { ok: false, code: 'callee-dynamic-scope', message: dyn.problem?.message ?? runtime };
@@ -622,7 +631,8 @@ export function resolveCalleeIdentity(
       const kind = (p.parentPath?.node as t.VariableDeclaration | undefined)?.kind ?? 'var';
       const isModule = (binding.scope.path.node as t.Program).sourceType === 'module';
       if (!isModule && kind !== 'const') {
-        return { ok: false, code: 'callee-alias-global', message: `别名 ${name} 用 ${kind} 声明在经典脚本的全局作用域：其他脚本可以改写它（var 是 window 属性，let 是各脚本共享的全局绑定），无法确认它指向被捕获的函数` };
+        if (opts?.runtimeIdentity) globals.push(name);
+        else return { ok: false, code: 'callee-alias-global', message: `别名 ${name} 用 ${kind} 声明在经典脚本的全局作用域：其他脚本可以改写它（var 是 window 属性，let 是各脚本共享的全局绑定），无法确认它指向被捕获的函数` };
       }
     }
     if (!p.isVariableDeclarator() || !t.isIdentifier(p.node.init)) {
@@ -740,7 +750,7 @@ function wrapperFunctionOf(callPath: NodePath<t.CallExpression>): { fn: NodePath
  * 每一层都要能证明：包装函数的绑定没被改写、不在 with / 直接 eval 能改写它的作用域里、函数体只有 return F(算术…)；
  * 最内层的 F 由 resolveCalleeIdentity 证明指向 fn。证明不了返回原因
  */
-export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>): WrappedCall {
+export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>, opts?: { runtimeIdentity?: boolean }): WrappedCall {
   let call = callPath;
   const first = callArgValues(call);
   if (!first) return { ok: false, code: 'wrapper-dynamic-arguments', message: '包装函数的调用实参不全是字面量（或只读常量对象的属性）' };
@@ -764,7 +774,7 @@ export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: Nod
       next.push(v);
     }
     values = next;
-    const id = resolveCalleeIdentity(inner, fn);
+    const id = resolveCalleeIdentity(inner, fn, opts);
     if (id.ok) return { ok: true, args: values, chain: [...chain, ...id.chain], root: id };
     call = inner;
   }

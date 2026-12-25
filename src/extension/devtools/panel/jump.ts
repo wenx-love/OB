@@ -3,6 +3,7 @@
  */
 import { revealLine, paneLineAt, paneRow } from '../code-reading.js';
 import { lineStartOffsets } from '../../../core/generator.js';
+import type { ViewSpot } from '../../../core/pos-map.js';
 import type { Script } from './types.js';
 import { codeOriginal, codeRecovered, scriptListEl, statsOriginal } from './dom.js';
 import { formatBytes, shortUrl } from './text.js';
@@ -15,7 +16,10 @@ import { clearLocate, ensurePaneVisible, markLocate } from './locate.js';
 import { formattedPosOf, originalRangeInPane, selectionOriginalRange } from './selection.js';
 import { applyPauseMark, clearPauseRows, isPauseScript, pauseLog, scrollRowToCenter } from './pause-rows.js';
 import { renderCodeWithLineNumbers } from './code-panes.js';
+import { lineNow } from './view-spots.js';
 
+/** 定位到的那一行亮多久 */
+const FLASH_MS = 2500;
 let fmtUrgentSeq = 0;
 /**
  * 格式化原始代码，结果记在脚本上（_formatted、_formattedOrigins、formattedPosOf）；这个脚本正显示着就换上格式化结果。
@@ -75,13 +79,27 @@ export function scriptLi(sc: Script): HTMLElement | undefined {
   const kids = Array.from(scriptListEl.children) as HTMLElement[];
   return kids.find((el) => (el as any).__obScript === sc) ?? (sc.url ? kids.find((el) => el.title === sc.url) : undefined);
 }
-/** 把原文偏移在两栏里对应的行滚到中间，闪一下 */
-export function revealOffset(sc: Script, offset: number): { left: boolean; right: boolean } {
+function rightLineOf(sc: Script, offset: number, spot?: ViewSpot): number {
+  if (typeof sc.recovered !== 'string') return -1;
+  const line = spot ? lineNow(sc, spot) - 1 : -1;
+  return line >= 0 ? line : lineForOffset((sc as any)._recoveredOrigins, offset);
+}
+/** 右栏重新生成的时候，刚定位的那一行还亮着：在新的一版里接着标出来 */
+export function rejumpAfterView(sc: Script): void {
+  const j = session.lastJump;
+  if (!j?.shown || j.sc !== sc || j.seq !== session.jumpSeq || Date.now() - j.shown > FLASH_MS) return;
+  flashRow(codeRecovered, rightLineOf(sc, j.offset, j.spot));
+}
+/** 把原文偏移在两栏里对应的行滚到中间，闪一下。spot：在还原后代码里是哪一处（不给就按原文位置找） */
+export function revealOffset(sc: Script, offset: number, spot?: ViewSpot): { left: boolean; right: boolean } {
   const s: any = sc;
   const leftLine = s._formatted ? lineForOffset(s._formattedOrigins, offset) : lineForOffset(lineStartOffsets(sc.source), offset);
-  const rightLine = typeof sc.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
+  const rightLine = rightLineOf(sc, offset, spot);
+  if (session.lastJump?.sc === sc) session.lastJump.shown = Date.now();
   return { left: flashRow(codeOriginal, leftLine), right: flashRow(codeRecovered, rightLine) };
 }
+/** 正亮着的行 → 到时熄灭的计时器。同一行连着点两次，从最后一次算起 */
+const flashing = new WeakMap<Element, ReturnType<typeof setTimeout>>();
 export function flashRow(pre: HTMLPreElement, line: number, sticky = false): boolean {
   if (line < 0) return false;
   revealLine(pre, line);
@@ -91,7 +109,8 @@ export function flashRow(pre: HTMLPreElement, line: number, sticky = false): boo
   row.classList.add('jump-line');
   scrollRowToCenter(pre, row);
   // sticky：一直高亮，直到在这一栏里点一下（两栏互相定位用）；否则闪 2.5 秒
-  if (!sticky) setTimeout(() => row.classList.remove('jump-line'), 2500);
+  clearTimeout(flashing.get(row));
+  if (!sticky) flashing.set(row, setTimeout(() => row.classList.remove('jump-line'), FLASH_MS));
   return true;
 }
 /**

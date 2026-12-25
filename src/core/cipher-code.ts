@@ -19,6 +19,8 @@ export interface CipherCodeCall {
   expected: string | null;
   /** 这个结果是页面 await 得到的（函数返回 Promise） */
   awaited?: boolean;
+  /** 结果不是页面这次算出的：怎么来的（同 repro-code.ts 的 ReproCall） */
+  from?: string;
   /** 没能核对出是断点时这一次调用的 */
   doubt?: boolean;
   fnAt: string;
@@ -250,7 +252,7 @@ export function cipherCallCode(m: CipherCall, c: CipherCodeCall, want: 'crypto' 
   if (ivParam) L.push('const ' + ivName + ' = ' + (lib === 'crypto' ? "Buffer.from('" + m.ivHex + "', 'hex')" : lib === 'crypto-js' ? "CryptoJS.enc.Hex.parse('" + m.ivHex + "')" : "'" + m.ivHex + "'") + '; // 页面每次随机取，这是这一次的');
   L.push('');
   L.push(printLine(name + '(' + [...names, ...(ivParam ? [ivName] : [])].join(', ') + ')', m.shape));
-  if (c.expected !== null) L.push('// 页面' + (c.awaited ? ' await 得到的' : '算出的') + (c.doubt ? DOUBT : '') + '：' + pageText(c.expected, m.shape));
+  if (c.expected !== null) L.push('// ' + (c.from ?? '页面' + (c.awaited ? ' await 得到的' : '算出的')) + (c.doubt ? DOUBT : '') + '：' + pageText(c.expected, m.shape));
   return { code: L.join('\n') + '\n', lib };
 }
 

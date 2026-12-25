@@ -299,10 +299,11 @@ function checkSingleObservation(
       // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装；
       // 2026-12-01：还有经包装函数的调用（实参按包装函数算出）
       // 2026-12-04 易盾：这条手动记录在断点处核对过解码函数此刻的绑定时，内容无法读取、遮蔽不到这个调用点的 eval 不再拦截
-      const identity = resolveCalleeIdentity(hits[0].path, fns[0], rec.runtimeIdentity ? { runtimeIdentity: true } : undefined);
+      const idOpts = rec.runtimeIdentity ? { runtimeIdentity: true } : undefined;
+      let identity = resolveCalleeIdentity(hits[0].path, fns[0], idOpts);
       if (!identity.ok) {
-        const w = resolveWrappedCall(hits[0].path, fns[0]);
-        if (w.ok) wrappedArgs = w.args;
+        const w = resolveWrappedCall(hits[0].path, fns[0], idOpts);
+        if (w.ok) { wrappedArgs = w.args; identity = w.root; }
         else bad('call-site', identity.message);
       } else {
         // 2026-12-06 同花顺 chameleon：解码函数读不到的位置上的陪衬实参按 undefined 算（与求值计划相同）

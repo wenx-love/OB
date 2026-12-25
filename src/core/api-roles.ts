@@ -42,6 +42,10 @@ const KEY_PARTS: [string, string][] = [['modulus', '模 n'], ['publicExponent', 
 const CRYPT_METH = new Set(['encrypt', 'decrypt', 'encryptLong', 'decryptLong']);
 /** 构造函数名看得出是别的非对称算法（new lib.SM2Cipher()、new ECIES()）：不按 RSA 的 setPublic(n, e) 起名，实例也不叫 rsa（2026-12-18 a0 复核） */
 const OTHER_ALGO = /sm2|sm3|sm4|ecc|ecies|ecdsa|ecdh|eddsa|ed25519|x25519|secp|elgamal|paillier/i;
+/** 只换编码、不改变它是什么的函数（按名字认）：btoa、encodeURIComponent、hex2b64、arrayBufferToBase64、JSON.parse、String.fromCharCode、forge.util.encode64…… */
+const CONVERT = /^(?:String|btoa|atob|escape|unescape|(?:en|de)codeURI(?:Component)?|fromCharCode|stringify|parse|(?:en|de)code(?:64|Utf8|Base64)|base64_?(?:en|de)code|linebrk)$|(?:2|to)_?(?:b64|base64|hex|str|string|utf_?8|text)$/i;
+/** 结果自己的方法，得到的还是它：r.toString()、r.toUpperCase()、p.catch(…) */
+const SAME_VALUE = new Set(['toString', 'toUpperCase', 'toLowerCase', 'trim', 'replace', 'catch', 'finally']);
 const otherAlgo = (made: string[] | null): boolean => !!made && OTHER_ALGO.test(made[made.length - 1] ?? '');
 
 /** 成员链的文本：CryptoJS.enc.Utf8.parse；计算属性只接受字符串字面量 */
@@ -333,19 +337,24 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     if (b) record(b, name, fact);
   };
 
-  /** 只包着一次加解密、并返回它结果的函数：aesDecrypt 之类 */
-  const nameFunction = (call: NodePath, fname: string, fact: string) => {
+  /**
+   * 返回一次加解密结果的函数：aesDecrypt、rsaEncrypt 之类。
+   * 2026-12-25 用户（网易云 core.js 的 return setMaxDigits(131), d = new RSAKeyPair(b, "", c), e = encryptedString(d, a)）：「RSA加密，函数名没有变成rsaEncrypt」。
+   * 返回的写法不限于 return r、return r.toString()：逗号表达式、赋值、三元、分段拼接、换编码、await、.then 都沿着值看，
+   * 每一处来源都看得清（这次的结果，或没有调用的普通值）才算；掺了别的调用的（两种密文拼在一起）不起名
+   */
+  const nameFunction = (call: NodePath, fname: string, fact: string, depth = 0): void => {
     const fn = call.getFunctionParent();
-    if (!fn) return;
-    const body = fn.node.body;
-    if (!t.isBlockStatement(body)) return;
-    const ret = body.body[body.body.length - 1];
-    if (!t.isReturnStatement(ret) || !ret.argument) return;
-    let r: t.Node = ret.argument;
-    if (t.isCallExpression(r) && t.isMemberExpression(r.callee) && t.isIdentifier(r.callee.property, { name: 'toString' })) r = r.callee.object;
+    if (!fn || depth > 3) return;
     const tgt = resultTarget(call);
-    const returnsIt = r === call.node || (tgt && t.isIdentifier(r) && t.isIdentifier(tgt.node) && r.name === tgt.node.name);
-    if (!returnsIt) return;
+    const result = tgt ? tgt.scope.getBinding((tgt.node as t.Identifier).name) : undefined;
+    const rets = returnsOf(fn);
+    const kinds = rets.map((r) => valueKind(r, { call: call.node, given: new Set(result ? [result] : []), seen: new Set() }));
+    // 函数体最后一句返回的就是它：前面提前返回的不看
+    const body = fn.node.body;
+    const last = t.isBlockStatement(body) ? body.body[body.body.length - 1] : null;
+    const atEnd = t.isReturnStatement(last) && rets.some((r, i) => r.node === last.argument && kinds[i] === 'result');
+    if (!atEnd && together(kinds) !== 'result') return;
     let b: Binding | undefined;
     const p = fn.parentPath;
     if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
@@ -355,7 +364,78 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       if (bb && definition(bb)?.node === fn.node) b = bb;
     }
     if (b) record(b, fname, fact);
+    // importKey(…).then(function (k) { return subtle.encrypt(…) })：结果从 .then 出来，看外面那个函数返不返回它
+    else if (p?.isCallExpression() && p.node.arguments[0] === fn.node && lastName(p.node.callee) === 'then') nameFunction(p, fname, fact, depth + 1);
   };
+
+  /** result：就是这次加解密的结果（或它换了编码）；plain：没有调用的普通值；other：掺了别的 */
+  type ValueKind = 'result' | 'plain' | 'other';
+  type Trace = { call: t.Node; given: Set<Binding>; seen: Set<Binding> };
+  /** 几个来源放在一起：有一个看不清就不算 */
+  function together(ks: ValueKind[]): ValueKind {
+    return ks.includes('other') ? 'other' : ks.includes('result') ? 'result' : 'plain';
+  }
+  /** 函数自己的（不含里层函数的）返回值；箭头函数直接写值的就是那个值 */
+  function returnsOf(fn: NodePath): NodePath[] {
+    const body = fn.get('body') as unknown as NodePath;
+    if (!body.isBlockStatement()) return [body];
+    const out: NodePath[] = [];
+    body.traverse({ Function(q: NodePath) { q.skip(); }, ReturnStatement(q: NodePath) { if ((q.node as t.ReturnStatement).argument) out.push(q.get('argument') as unknown as NodePath); } } as any);
+    return out;
+  }
+  function lastName(n: t.Node): string | null {
+    if (t.isIdentifier(n)) return n.name;
+    if (!t.isMemberExpression(n) && !t.isOptionalMemberExpression(n)) return null;
+    return !n.computed && t.isIdentifier(n.property) ? n.property.name : t.isStringLiteral(n.property) ? n.property.value : null;
+  }
+  function valueKind(p: NodePath, tr: Trace): ValueKind {
+    const n = p.node as t.Node | null | undefined;
+    if (!n) return 'plain';
+    if (n === tr.call) return 'result';
+    const at = (k: string): ValueKind => valueKind(p.get(k) as unknown as NodePath, tr);
+    if (t.isIdentifier(n)) {
+      const b = p.scope.getBinding(n.name);
+      if (!b) return 'plain';
+      if (tr.given.has(b)) return 'result';
+      if (tr.seen.has(b) || !b.path.isVariableDeclarator() || b.scope.getFunctionParent() !== p.scope.getFunctionParent()) return 'plain';
+      // 本函数里的变量：初值和每一次赋值都是它的来源
+      tr.seen.add(b);
+      const from = [valueKind(b.path.get('init') as unknown as NodePath, tr)];
+      for (const v of b.constantViolations) from.push(v.isAssignmentExpression() && t.isIdentifier(v.node.left) ? valueKind(v.get('right') as unknown as NodePath, tr) : 'other');
+      tr.seen.delete(b);
+      return together(from);
+    }
+    if (t.isSequenceExpression(n)) return at('expressions.' + (n.expressions.length - 1));
+    if (t.isAssignmentExpression(n)) return n.operator === '=' || n.operator === '+=' ? at('right') : 'other';
+    if (t.isAwaitExpression(n) || t.isSpreadElement(n)) return at('argument');
+    if (t.isConditionalExpression(n)) return together([at('consequent'), at('alternate')]);
+    // a && b 走到左边时左边是假值，值看右边
+    if (t.isLogicalExpression(n)) return n.operator === '&&' ? at('right') : together([at('left'), at('right')]);
+    if (t.isBinaryExpression(n, { operator: '+' })) return together([at('left'), at('right')]);
+    if (t.isTemplateLiteral(n)) return together(n.expressions.map((_, i) => at('expressions.' + i)));
+    // CryptoJS 的结果对象里的密文
+    if (t.isMemberExpression(n) && lastName(n) === 'ciphertext') return at('object');
+    if (t.isNewExpression(n) && t.isIdentifier(n.callee, { name: 'Uint8Array' })) return at('arguments.0');
+    if (t.isCallExpression(n) || t.isOptionalCallExpression(n)) {
+      const name = lastName(n.callee) ?? '';
+      if (t.isMemberExpression(n.callee) || t.isOptionalMemberExpression(n.callee)) {
+        const recv = (): ValueKind => at('callee.object');
+        if (SAME_VALUE.has(name) && recv() === 'result') return 'result';
+        // String.fromCharCode.apply(null, new Uint8Array(r))
+        if (name === 'apply' && CONVERT.test(lastName(n.callee.object) ?? '')) return at('arguments.1');
+        if (name === 'then') {
+          const f = p.get('arguments.0') as unknown as NodePath, param = f?.isFunction() ? (f.get('params.0') as unknown as NodePath) : null;
+          const pb = param?.isIdentifier() ? f.scope.getBinding(param.node.name) : undefined;
+          if (!pb || recv() !== 'result') return 'other';
+          return together(returnsOf(f).map((r) => valueKind(r, { ...tr, given: new Set([...tr.given, pb]) })));
+        }
+      }
+      return CONVERT.test(name) && n.arguments.length ? at('arguments.0') : 'other';
+    }
+    return someNode(n, (x) => x.type === 'CallExpression' || x.type === 'OptionalCallExpression' || x.type === 'NewExpression' || x.type === 'TaggedTemplateExpression') ? 'other' : 'plain';
+  }
+  /** RSA 的一次加解密：函数叫 rsaEncrypt / rsaDecrypt */
+  const nameRsa = (call: NodePath, enc: boolean, what: string): void => nameFunction(call, enc ? 'rsaEncrypt' : 'rsaDecrypt', '函数体里用 ' + what + ' 做 RSA ' + (enc ? '加密' : '解密') + '并返回它的结果');
 
   const jsencrypt = someNode(ast, (n) => n.type === 'Identifier' && n.name === 'JSEncrypt');
   traverseWhere(ast, (n) => n.type === 'CallExpression' && t.isMemberExpression(n.callee) && (jsencrypt || rootOf(n.callee)?.name === 'CryptoJS'), {
@@ -405,8 +485,12 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         if (ib) record(ib, 'rsa', 'new JSEncrypt() 的实例');
         if (meth === 'setPublicKey' && args[0]) give(args[0], 'publicKey', 'JSEncrypt.setPublicKey 的公钥');
         if (meth === 'setPrivateKey' && args[0]) give(args[0], 'privateKey', 'JSEncrypt.setPrivateKey 的私钥');
-        if (meth === 'encrypt') { if (args[0]) give(args[0], 'plaintext', 'JSEncrypt.encrypt 的明文'); giveResult(q, 'encrypted', 'JSEncrypt.encrypt 的结果（RSA 密文）'); }
-        if (meth === 'decrypt') { if (args[0]) give(args[0], 'ciphertext', 'JSEncrypt.decrypt 的密文'); giveResult(q, 'decrypted', 'JSEncrypt.decrypt 的结果'); }
+        if (CRYPT_METH.has(meth)) {
+          const enc = meth.startsWith('encrypt'), what = 'JSEncrypt.' + meth;
+          if (args[0]) give(args[0], enc ? 'plaintext' : 'ciphertext', what + ' 的' + (enc ? '明文' : '密文'));
+          giveResult(q, enc ? 'encrypted' : 'decrypted', what + ' 的结果' + (enc ? '（RSA 密文）' : ''));
+          nameRsa(q, enc, what);
+        }
       }
     },
   } as any);
@@ -422,7 +506,8 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
    *     KJUR.crypto.Signature 的 init(密钥) 之后 sign() / verify()；
    *   - node-forge：pki.publicKeyFromPem / privateKeyFromPem、setRsaPublicKey / setRsaPrivateKey（pki.rsa.setPublicKey / setPrivateKey）；
    *   - crypto.subtle：importKey("spki") 公钥、"pkcs8" 私钥、"jwk" 按用途；encrypt / decrypt（RSA-OAEP）、sign / verify（RSA、ECDSA）里密钥的位置。
-   * 同一个变量得到两个名字（既当公钥又当私钥）时照旧不起名
+   * 同一个变量得到两个名字（既当公钥又当私钥）时照旧不起名。
+   * 返回加解密结果的函数叫 rsaEncrypt / rsaDecrypt（nameRsa）
    */
   function rsaRoles(): void {
     /** 调用结果交给的变量：var x = C、x = C、var x = await C、C.then(function (x) { … }) */
@@ -443,10 +528,12 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       if (b) record(b, name, fact);
     };
     const parts = (args: NodePath[], n: number, what: string): void => args.slice(0, n).forEach((a, i) => give(a, KEY_PARTS[i][0], what + ' 的第 ' + (i + 1) + ' 个参数（' + KEY_PARTS[i][1] + '）'));
-    const crypt = (u: { q: NodePath<t.CallExpression>; meth: string; args: NodePath[] }, what: string): void => {
+    /** rsa：看得出是 RSA（构造函数看不到、或是别的算法的，参数照常起名，函数不叫 rsaEncrypt） */
+    const crypt = (u: { q: NodePath<t.CallExpression>; meth: string; args: NodePath[] }, what: string, rsa: boolean): void => {
       const enc = u.meth.startsWith('encrypt');
       if (u.args[0]) give(u.args[0], enc ? 'plaintext' : 'ciphertext', what + '.' + u.meth + ' 的' + (enc ? '明文' : '密文'));
       giveTo(u.q, enc ? 'encrypted' : 'decrypted', what + '.' + u.meth + ' 的结果');
+      if (rsa) nameRsa(u.q, enc, what + '.' + u.meth);
     };
     const ids = new Map<Binding, number>();
     const idOf = (b: Binding): number => { let id = ids.get(b); if (id === undefined) { id = ids.size; ids.set(b, id); } return id; };
@@ -508,6 +595,8 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     type Use = { q: NodePath<t.CallExpression>; meth: string; args: NodePath[] };
     const groups = new Map<string, { recv: NodePath; uses: Use[] }>();
     const singles: (Use & { ns: string[] })[] = [];
+    /** 解析出密钥接着就用、没有放进变量的：forge.pki.publicKeyFromPem(pem).encrypt(s) */
+    const chained: { recv: NodePath; u: Use }[] = [];
     /** RSA.js：全局函数 encryptedString(key, s) / decryptedString(key, s)、new RSAKeyPair(e, d, n) */
     const RSAJS_FN = new Set(['encryptedString', 'decryptedString']);
     const rsaJs: { q: NodePath; kind: 'pair' | 'encryptedString' | 'decryptedString'; args: NodePath[]; what: string }[] = [];
@@ -530,6 +619,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         if (GROUP.has(meth)) {
           const recv = q.get('callee.object') as unknown as NodePath;
           const k = recvKey(recv);
+          if (!k && CRYPT_METH.has(meth) && recv.isCallExpression()) chained.push({ recv, u: { q, meth, args } });
           if (k) { let g = groups.get(k); if (!g) { g = { recv, uses: [] }; groups.set(k, g); } g.uses.push({ q, meth, args }); }
         }
         if (SINGLE.has(meth)) { const ns = namesOf(q, q.node.callee); if (ns && ns.length >= 2) singles.push({ q, meth, args, ns }); }
@@ -540,8 +630,10 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       const { q, args, ns } = s;
       const is = (...tail: string[]): boolean => endsWith(ns, tail);
       const m = s.meth;
-      if (is('RSAUtils', 'getKeyPair')) rsaJs.push({ q, kind: 'pair', args, what: 'RSAUtils.getKeyPair' });
-      else if (is('RSAUtils', 'encryptedString') || is('RSAUtils', 'decryptedString')) rsaJs.push({ q, kind: m as 'encryptedString' | 'decryptedString', args, what: 'RSAUtils.' + m });
+      // 2026-12-25：打包进 webpack 的（o.encryptedString(key, s)、o.default.getKeyPair(e, "", n)）前面不叫 RSAUtils，按方法名和参数认
+      const lib = is('RSAUtils', m) ? 'RSAUtils.' : '';
+      if (m === 'getKeyPair' && (lib || (args.length >= 3 && t.isStringLiteral(args[1].node, { value: '' })))) rsaJs.push({ q, kind: 'pair', args, what: lib + m });
+      else if (RSAJS_FN.has(m) && (lib || args.length >= 2)) rsaJs.push({ q, kind: m as 'encryptedString' | 'decryptedString', args, what: lib + m });
       else if (is('crypto', 'Cipher', 'encrypt') || is('crypto', 'Cipher', 'decrypt')) {
         // jsrsasign：KJUR.crypto.Cipher.encrypt(明文, 公钥, 算法) / decrypt(密文, 私钥, 算法)
         const enc = m === 'encrypt';
@@ -549,6 +641,9 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         if (args[0]) give(args[0], enc ? 'plaintext' : 'ciphertext', w + ' 的' + (enc ? '明文' : '密文') + '（第 1 个参数）');
         if (args[1]) give(args[1], enc ? 'publicKey' : 'privateKey', w + ' 的' + (enc ? '公钥' : '私钥') + '（第 2 个参数）');
         giveTo(q, enc ? 'encrypted' : 'decrypted', w + ' 的结果');
+        // 第 3 个参数是算法：RSA、RSAOAEP……；新版也收 aes256-CBC
+        const alg = q.node.arguments[2];
+        if (!t.isStringLiteral(alg) || /^RSA/i.test(alg.value)) nameRsa(q, enc, w);
       } else if (is('pki', 'publicKeyFromPem') || is('pki', 'privateKeyFromPem')) {
         const role: KeyRole = m === 'publicKeyFromPem' ? 'publicKey' : 'privateKey';
         if (!keyOk(args[0], role)) continue;
@@ -574,6 +669,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
           if (args[1]) give(args[1], enc ? 'publicKey' : 'privateKey', w + ' 的' + (enc ? '公钥' : '私钥') + '（第 2 个参数）');
           if (args[2]) give(args[2], enc ? 'plaintext' : 'ciphertext', w + ' 的' + (enc ? '明文' : '密文') + '（第 3 个参数）');
           giveTo(q, enc ? 'encrypted' : 'decrypted', w + ' 的结果');
+          nameRsa(q, enc, w);
         } else if ((m === 'sign' || m === 'verify') && /^(RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i.test(alg)) {
           if (m === 'sign') {
             if (args[1]) give(args[1], 'privateKey', w + ' 的私钥（第 2 个参数）');
@@ -603,7 +699,15 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         if (args[0]) give(args[0], enc ? 'publicKey' : 'privateKey', what + ' 的第 1 个参数（' + (enc ? '公钥' : '私钥') + '）');
         if (args[1]) give(args[1], enc ? 'plaintext' : 'ciphertext', what + ' 的第 2 个参数（' + (enc ? '明文' : '密文') + '）');
         giveTo(q, enc ? 'encrypted' : 'decrypted', what + ' 的结果');
+        nameRsa(q, enc, what);
       }
+    }
+
+    for (const { recv, u } of chained) {
+      const ks = keySource(recv), role: KeyRole = u.meth.startsWith('encrypt') ? 'publicKey' : 'privateKey';
+      if (!ks || (ks.role !== null && ks.role !== role) || !keyOk(recv, role, true)) continue;
+      give(recv, role, ks.what + ' 解析出的' + KEY_ZH[role]);
+      crypt(u, KEY_ZH[role] + '对象', true);
     }
 
     for (const { recv, uses } of groups.values()) {
@@ -618,7 +722,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         const why = '（同一个实例上设了密钥又加解密，JSEncrypt 的用法）';
         for (const u of uses) {
           if ((u.meth === 'setPublicKey' || u.meth === 'setPrivateKey') && u.args[0]) give(u.args[0], u.meth === 'setPublicKey' ? 'publicKey' : 'privateKey', u.meth + ' 的' + (u.meth === 'setPublicKey' ? '公钥' : '私钥') + why);
-          if (CRYPT_METH.has(u.meth)) crypt(u, 'JSEncrypt');
+          if (CRYPT_METH.has(u.meth)) crypt(u, 'JSEncrypt', !!made && !otherAlgo(made));
         }
         if (rb && made && !otherAlgo(made)) record(rb, 'rsa', 'new 出来的实例' + why);
         continue;
@@ -628,7 +732,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
           if (u.meth === 'setPublic') parts(u.args, 2, 'RSAKey.setPublic');
           if (u.meth === 'setPrivate') parts(u.args, 3, 'RSAKey.setPrivate');
           if (u.meth === 'setPrivateEx') parts(u.args, 8, 'RSAKey.setPrivateEx');
-          if (u.meth === 'encrypt' || u.meth === 'decrypt') crypt(u, 'RSAKey');
+          if (u.meth === 'encrypt' || u.meth === 'decrypt') crypt(u, 'RSAKey', true);
         }
         if (rb && made) record(rb, 'rsa', made[made.length - 1] === 'RSAKey' ? 'new RSAKey() 的实例' : 'new 出来的实例（同一个实例上 setPublic(n, e) 又 encrypt，RSAKey 的用法）');
         continue;
@@ -644,7 +748,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
         // 解析函数自己定了是公钥还是私钥的，上面按那次调用起过名；KEYUTIL.getKey 这样看不出的，按这里的用法起名（连解析前的文本）
         if (ks.role === null) give(recv, role, ks.what + ' 解析出的' + KEY_ZH[role] + '（之后用它' + (pub ? '加密或验签' : '解密或签名') + '）');
         else if (ks.suffix === 'Hex') give(recv, role, ks.what + ' 解析出的' + KEY_ZH[role] + '（第 3 个参数写明了）');
-        for (const u of uses) if (u.meth === 'encrypt' || u.meth === 'decrypt') crypt(u, KEY_ZH[role] + '对象');
+        for (const u of uses) if (u.meth === 'encrypt' || u.meth === 'decrypt') crypt(u, KEY_ZH[role] + '对象', true);
         continue;
       }
       // jsrsasign 的签名对象：new KJUR.crypto.Signature(…)，init(密钥) 之后 sign() → 私钥，verify(…) → 公钥

@@ -92,9 +92,10 @@ export interface ManualPlan {
   /**
    * 2026-12-04 易盾：脚本里有内容无法读取、可能给解码函数的绑定重新赋值的 eval（见 callee-identity.ts「动态作用域」）。
    * 有这一项时，断点处还要只读地取根名字此刻指向的函数，[[FunctionLocation]] 落在 starts 里的某个函数上（解码函数本身，
-   * 自替换包装时也可以是另一层）才组装记录。reason 写进记录，验证与预检据此对这个位置放行同一条 eval
+   * 自替换包装时也可以是另一层）才组装记录。reason 写进记录，验证与预检据此对这个位置放行同一条 eval。
+   * 2026-12-25：经典脚本顶层的 var / let 别名（别的脚本能改写）也这样核对。names 是要核对的名字，每一个都要通过
    */
-  runtimeIdentity?: { reason: string; starts: number[] };
+  runtimeIdentity?: { reason: string; starts: number[]; names: string[] };
 }
 
 export interface ManualEvalOutcome {
@@ -191,10 +192,11 @@ export function runtimeIdentityProblem(
   script: ValidationScript,
   plan: ManualPlan,
   loc: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean } | null | undefined,
+  /** 核对的是哪个名字（plan.runtimeIdentity.names 之一） */
+  name = plan.runtimeIdentity?.names[0] ?? '',
 ): string | null {
   const ri = plan.runtimeIdentity;
   if (!ri) return null;
-  const name = plan.expression.slice(0, plan.expression.indexOf('('));
   if (!loc) return `读不到 ${name} 此刻指向的函数的定义位置`;
   if (loc.viaBind) return `${name} 此刻是 bind 出来的函数，不是解码函数本身`;
   if (plan.scriptId !== script.scriptId) return '计划与脚本不是同一个';
@@ -250,6 +252,7 @@ export function planManualCapture(
   let via: ManualPlan['via'] = 'direct';
   let evalName = functionName;
   let runtimeIdentity: ManualPlan['runtimeIdentity'];
+  const toCheck = (id: CalleeIdentity): void => { if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn), names: id.runtimeNames ?? [] }; };
   /** 调用直接或经别名进入 fn（不是自替换）：fn 读不到的实参位置按 undefined 算 */
   let argsFn: NodePath<t.Function> | undefined;
   if (call.callee.name === functionName) {
@@ -259,17 +262,18 @@ export function planManualCapture(
     }
     // 2026-12-04 易盾：内容无法读取的 eval 可能给它重新赋值时，断点处还要核对它此刻指向的函数
     const id = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
-    if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn) };
+    toCheck(id);
     argsFn = argsCallee(id, fn);
   } else {
     let identity: CalleeIdentity = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
-    if (identity.ok && identity.runtimeIdentity) runtimeIdentity = { reason: identity.runtimeIdentity, starts: identityStarts(fn) };
+    toCheck(identity);
     // 2026-12-01 chinabgao：经包装函数（function sU(a,b,d,e){return j(a- -0xb8,b);}）调用解码函数：按根名字和算出的实参求值
     let wrapped: WrapperArg[] | null = null;
     if (!identity.ok) {
-      const w = resolveWrappedCall(hit.path as any, fn);
+      const w = resolveWrappedCall(hit.path as any, fn, { runtimeIdentity: true });
       if (!w.ok) return reject('callee-identity', `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}；按包装函数也不成立：${w.message}`);
       identity = w.root;
+      toCheck(identity);
       wrapped = w.args;
     }
     if (!identity.ok) return reject('callee-identity', identity.message);
@@ -281,7 +285,10 @@ export function planManualCapture(
     if (!rootBinding) return reject('root-not-global', `别名链的根 ${rootName} 在解码函数所在的作用域里找不到`);
     via = wrapped ? 'wrapper' : identity.via;
     evalName = rootName;
-    if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+    if (wrapped) {
+      const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+      return plan.ok && runtimeIdentity ? { ...plan, runtimeIdentity } : plan;
+    }
     argsFn = argsCallee(identity, fn);
   }
   // 实参里有只读常量对象的属性：按根名字和算出的值求值（暂停帧不一定看得见那个对象）
@@ -552,14 +559,15 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
       const plain = call.arguments.every((x) => literal(x)) || !!callArgValues(par as any);
       if (!plain && !callArgValues(par as any, fn)) continue;
       let via: ManualPlan['via'];
-      const identity = resolveCalleeIdentity(par as any, fn, { runtimeIdentity: true });
+      let identity = resolveCalleeIdentity(par as any, fn, { runtimeIdentity: true });
       if (identity.ok) {
         if (!plain && !argsCallee(identity, fn)) continue;
         via = identity.via;
       } else {
         if (!plain) continue;
-        const w = resolveWrappedCall(par as any, fn);
+        const w = resolveWrappedCall(par as any, fn, { runtimeIdentity: true });
         if (!w.ok) continue;
+        identity = w.root;
         via = 'wrapper';
       }
       if (call.loc == null || call.start == null || call.end == null) continue;

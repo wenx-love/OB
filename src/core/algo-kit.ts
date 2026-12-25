@@ -539,6 +539,10 @@ function sm4(key: Bytes): BlockCipher {
   return { blockSize: 16, encryptBlock: (s, so, t, o) => crypt(s, so, t, o, false), decryptBlock: (s, so, t, o) => crypt(s, so, t, o, true) };
 }
 
+/** 导出的代码要自己带着这些表（sign-runtime.ts） */
+export const DES_TABLES = { ip: DES_IP, fp: DES_FP, p: DES_P, pc1: DES_PC1, pc2: DES_PC2, s: DES_S };
+export { SM4_SBOX, SM4_FK };
+
 export type CipherName = 'AES' | 'DES' | '3DES' | 'SM4';
 /** 这个算法能用的密钥长度（字节） */
 export const KEY_SIZES: Record<CipherName, number[]> = { AES: [16, 24, 32], DES: [8], '3DES': [16, 24], SM4: [16] };

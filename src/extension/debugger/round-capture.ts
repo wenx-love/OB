@@ -58,6 +58,9 @@ const MAX_REQUESTS = 300;
 const MAX_SAMPLE_PATHS = 60;
 const MAX_SAMPLE_CHARS = 16_000_000;
 const MAX_SAMPLE_TRIES = 5;
+/** 2026-12-24（一个接口留两条样例）：同一个路径后面再发的（翻页、搜索）也交，最多这么多次；只用总量的一半，剩下的留给还没有样例的路径 */
+const MAX_SAMPLE_MORE = 6;
+const MAX_MORE_CHARS = MAX_SAMPLE_CHARS / 2;
 /** 类型不是 JSON、也不是文字的（视频分片这种），超过这么大就不取来看了 */
 const MAX_SAMPLE_BLOB = 1_000_000;
 /** 取返回内容最多等这么久：保护脚本在算的时候，页面的主线程顾不上回答 */
@@ -104,7 +107,7 @@ interface Load {
   seen: Set<string>;
   /** 接口请求（XHR、Fetch）：发过几个；每个路径做了样例的是第几个（还没做成的是 Infinity）、看过几次；做成了几个路径的样例、合起来几个字符 */
   calls: number;
-  sampled: Map<string, { order: number; tries: number }>;
+  sampled: Map<string, { order: number; tries: number; more: number }>;
   samples: number;
   sampleChars: number;
 }
@@ -160,6 +163,8 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
   const calls = new Map<string, Call>();
   /** 带表单字段的请求实际发出的 Content-Length（用户选的文件有多长，浏览器只在这里说） */
   const lengths = new Map<string, number>();
+  /** 2026-12-24：接口请求实际发出的请求头（没有 Cookie），做成样例就删 */
+  const heads = new Map<string, { name: string; value: string }[]>();
   /**
    * 2026-12-07 指令 B：按 标签页|requestId 暂存，收完正文、看过就删（Cookie 的原值不留在后台）。
    * extras：原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全），blocked：浏览器拒收的 Set-Cookie；
@@ -337,7 +342,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     // 重定向：同一个请求，样例的请求体、地址是一开始那个的
     if ((p.type === 'XHR' || p.type === 'Fetch') && (l.first !== false || l.from) && !calls.has(k)) {
       const o = observedRequest({ method: '', type: '', url, headers: [], body: null });
-      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ''), type: p.type, url, headers: [{ name: 'content-type', value: headerOf(p.request.headers, 'content-type') }], body: bodyBytes(p.request), status: 0, responseType: '' } });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ''), type: p.type, url, headers: Object.entries((p.request.headers ?? {}) as Record<string, unknown>).map(([name, value]) => ({ name, value: String(value) })), body: bodyBytes(p.request), status: 0, responseType: '' } });
       trim(calls, 500);
     }
     if (p.type !== 'Script' || !/^https?:/i.test(url)) return;
@@ -388,20 +393,26 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
 
   /** 一个接口请求收完了：返回 JSON 的做成样例交给面板。size：传了几个字节 */
   function callFinished(c: Call, requestId: string, size: number): void {
-    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k);
-    lengths.delete(k);
+    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k), sent = heads.get(k);
+    lengths.delete(k); heads.delete(k);
     if (size > MAX_SAMPLE_BLOB && !isJsonType(x.responseType) && !/^text\//i.test(x.responseType)) return;
     // 还没定是不是瑞数的页面，等定了再取：它要是马上重新打开自己，样例用的是后面那次加载的，这一次的取不到也不要紧
     route(l, () => {
-      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0 };
-      if (at.order < x.order || at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || (!at.tries && l.sampled.size >= MAX_REQUESTS)) return;
-      at.tries++;
-      l.sampled.set(c.path, at);
+      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0, more: 0 };
+      // 这个路径已经有更早的一条：这是翻页、搜索那样后面再发的
+      const later = (): boolean => at.order < x.order;
+      const again = later();
+      if (again) {
+        if (at.more >= MAX_SAMPLE_MORE || l.sampleChars > MAX_MORE_CHARS) return;
+        at.more++;
+      } else if (at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || (!at.tries && l.sampled.size >= MAX_REQUESTS)) return;
+      else { at.tries++; l.sampled.set(c.path, at); }
       void Promise.all([text(l.tabId, requestId), x.body === undefined ? lateBody(l.tabId, requestId) : x.body]).then(([response, body]) => {
-        const sample = sampleOf({ ...x, body, response, ...(sentLength !== undefined ? { sentLength } : {}) });
-        if (!sample || at.order < x.order) return;
-        if (at.order === Infinity) l.samples++;
-        at.order = x.order;
+        const sample = sampleOf({ ...x, body, response, ...(sentLength !== undefined ? { sentLength } : {}), ...(sent ? { sent } : {}) });
+        if (!sample) return;
+        // 取的时候还没有、取回来时有了更早的一条：也是后面再发的
+        if (later()) { if (!again && at.more++ >= MAX_SAMPLE_MORE) return; }
+        else { if (at.order === Infinity) l.samples++; at.order = x.order; }
         l.sampleChars += sample.response.length + (sample.body?.length ?? 0);
         say(l.tabId, { ...(l.from ? { kind: 'round-stage2-sample', from: l.from.loaderId } : { kind: 'round-page-sample' }), loaderId: l.loaderId, sample });
       }).catch(() => undefined);
@@ -421,6 +432,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
       if (p.type !== 'Document') {
         // 先到的 ExtraInfo 还不知道是什么请求，先留下了：不是文档的删掉
         reqCookies.delete(k); extras.delete(k);
+        if (p.type !== 'XHR' && p.type !== 'Fetch') heads.delete(k);
         const l = p.loaderId ? loads.get(key(tabId, String(p.loaderId))) : undefined;
         if (l) note(l, p);
         return;
@@ -452,6 +464,8 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     requestExtra(tabId: number, p: any, type: string | undefined): void {
       const k = key(tabId, String(p?.requestId ?? '')), h = p?.headers ?? {};
       if (p?.requestId && /^multipart\//i.test(headerOf(h, 'content-type')) && headerOf(h, 'content-length')) { lengths.set(k, Number(headerOf(h, 'content-length'))); trim(lengths, 60); }
+      // 2026-12-24（样例带请求头）：接口请求实际发出的请求头；Cookie 那一行不留
+      if (p?.requestId && (!type || type === 'XHR' || type === 'Fetch')) { heads.set(k, Object.entries(h as Record<string, unknown>).filter(([n]) => n.toLowerCase() !== 'cookie').map(([name, value]) => ({ name, value: String(value) }))); trim(heads, 200); }
       if (!p?.requestId || (type && type !== 'Document') || done.has(k)) return;
       reqCookies.delete(k);
       reqCookies.set(k, {
@@ -484,7 +498,7 @@ export function createRoundCapture(deps: RoundCaptureDeps) {
     failed(tabId: number, requestId: string, errorText: string): void {
       const k = key(tabId, requestId), l = docs.get(k), why = errorText ? '（' + errorText + '）' : '';
       const s = subs.get(k);
-      calls.delete(k); lengths.delete(k);
+      calls.delete(k); lengths.delete(k); heads.delete(k);
       if (s) { subs.delete(k); route(s.load, () => s.say?.({ dropped: '加载失败' + why })); }
       // 2026-12-07 用户（cf 复核新发现 3）：取消的导航、下载这些加载失败的，暂存（含 HttpOnly Cookie 的值）当场删，晚到的也不再存
       if (l || extras.has(k) || reqCookies.has(k)) drop(k);

@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, C as CallFinisher, x as exportedFunctions, y as wasmBytesKey } from "./chunks/wasm-code-D9NXfBOj.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, x as samePlace$1, y as readText, z as readJsonOf, A as callersOf$1, C as CallFinisher, B as exportedFunctions, D as wasmBytesKey } from "./chunks/wasm-code-f1WF05Mt.js";
 import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
@@ -5206,6 +5206,8 @@ const MAX_REQUESTS = 300;
 const MAX_SAMPLE_PATHS = 60;
 const MAX_SAMPLE_CHARS = 16e6;
 const MAX_SAMPLE_TRIES = 5;
+const MAX_SAMPLE_MORE = 6;
+const MAX_MORE_CHARS = MAX_SAMPLE_CHARS / 2;
 const MAX_SAMPLE_BLOB = 1e6;
 const BODY_WAIT_MS = 15e3;
 const HTML_MIME = /^(text\/html|application\/xhtml\+xml)$/i;
@@ -5250,6 +5252,7 @@ function createRoundCapture(deps) {
   const subs = /* @__PURE__ */ new Map();
   const calls = /* @__PURE__ */ new Map();
   const lengths = /* @__PURE__ */ new Map();
+  const heads = /* @__PURE__ */ new Map();
   const extras = /* @__PURE__ */ new Map();
   const reqCookies = /* @__PURE__ */ new Map();
   const uas = /* @__PURE__ */ new Map();
@@ -5447,7 +5450,7 @@ function createRoundCapture(deps) {
     const url = String(p.request.url || ""), k = key(l.tabId, String(p.requestId));
     if ((p.type === "XHR" || p.type === "Fetch") && (l.first !== false || l.from) && !calls.has(k)) {
       const o = observedRequest({ method: "", type: "", url, headers: [], body: null });
-      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ""), type: p.type, url, headers: [{ name: "content-type", value: headerOf(p.request.headers, "content-type") }], body: bodyBytes(p.request), status: 0, responseType: "" } });
+      if (o) calls.set(k, { load: l, path: o.host + o.path, what: { id: String(p.requestId), order: ++l.calls, method: String(p.request.method || ""), type: p.type, url, headers: Object.entries(p.request.headers ?? {}).map(([name, value]) => ({ name, value: String(value) })), body: bodyBytes(p.request), status: 0, responseType: "" } });
       trim(calls, 500);
     }
     if (p.type !== "Script" || !/^https?:/i.test(url)) return;
@@ -5507,19 +5510,31 @@ function createRoundCapture(deps) {
     });
   }
   function callFinished(c, requestId, size) {
-    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k);
+    const l = c.load, x = c.what, k = key(l.tabId, requestId), sentLength = lengths.get(k), sent = heads.get(k);
     lengths.delete(k);
+    heads.delete(k);
     if (size > MAX_SAMPLE_BLOB && !isJsonType(x.responseType) && !/^text\//i.test(x.responseType)) return;
     route(l, () => {
-      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0 };
-      if (at.order < x.order || at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || !at.tries && l.sampled.size >= MAX_REQUESTS) return;
-      at.tries++;
-      l.sampled.set(c.path, at);
+      const at = l.sampled.get(c.path) ?? { order: Infinity, tries: 0, more: 0 };
+      const later2 = () => at.order < x.order;
+      const again = later2();
+      if (again) {
+        if (at.more >= MAX_SAMPLE_MORE || l.sampleChars > MAX_MORE_CHARS) return;
+        at.more++;
+      } else if (at.tries >= MAX_SAMPLE_TRIES || l.samples >= MAX_SAMPLE_PATHS || l.sampleChars > MAX_SAMPLE_CHARS || !at.tries && l.sampled.size >= MAX_REQUESTS) return;
+      else {
+        at.tries++;
+        l.sampled.set(c.path, at);
+      }
       void Promise.all([text(l.tabId, requestId), x.body === void 0 ? lateBody(l.tabId, requestId) : x.body]).then(([response, body]) => {
-        const sample = sampleOf({ ...x, body, response, ...sentLength !== void 0 ? { sentLength } : {} });
-        if (!sample || at.order < x.order) return;
-        if (at.order === Infinity) l.samples++;
-        at.order = x.order;
+        const sample = sampleOf({ ...x, body, response, ...sentLength !== void 0 ? { sentLength } : {}, ...sent ? { sent } : {} });
+        if (!sample) return;
+        if (later2()) {
+          if (!again && at.more++ >= MAX_SAMPLE_MORE) return;
+        } else {
+          if (at.order === Infinity) l.samples++;
+          at.order = x.order;
+        }
         l.sampleChars += sample.response.length + (sample.body?.length ?? 0);
         say(l.tabId, { ...l.from ? { kind: "round-stage2-sample", from: l.from.loaderId } : { kind: "round-page-sample" }, loaderId: l.loaderId, sample });
       }).catch(() => void 0);
@@ -5536,6 +5551,7 @@ function createRoundCapture(deps) {
       if (p.type !== "Document") {
         reqCookies.delete(k);
         extras.delete(k);
+        if (p.type !== "XHR" && p.type !== "Fetch") heads.delete(k);
         const l2 = p.loaderId ? loads.get(key(tabId, String(p.loaderId))) : void 0;
         if (l2) note(l2, p);
         return;
@@ -5576,6 +5592,10 @@ function createRoundCapture(deps) {
       if (p?.requestId && /^multipart\//i.test(headerOf(h, "content-type")) && headerOf(h, "content-length")) {
         lengths.set(k, Number(headerOf(h, "content-length")));
         trim(lengths, 60);
+      }
+      if (p?.requestId && (!type || type === "XHR" || type === "Fetch")) {
+        heads.set(k, Object.entries(h).filter(([n]) => n.toLowerCase() !== "cookie").map(([name, value]) => ({ name, value: String(value) })));
+        trim(heads, 200);
       }
       if (!p?.requestId || type && type !== "Document" || done.has(k)) return;
       reqCookies.delete(k);
@@ -5618,6 +5638,7 @@ function createRoundCapture(deps) {
       const s = subs.get(k);
       calls.delete(k);
       lengths.delete(k);
+      heads.delete(k);
       if (s) {
         subs.delete(k);
         route(s.load, () => s.say?.({ dropped: "加载失败" + why }));
@@ -7940,6 +7961,168 @@ class VmTracer {
     this.hooks.emit({ kind: "vm-trace-stopped", reason, total: this.seq, skipped: this.skipped });
   }
 }
+const NESTED = 200;
+class CallWatcher {
+  constructor(send, hooks2) {
+    this.send = send;
+    this.hooks = hooks2;
+  }
+  job = null;
+  /** 现在停着的是第几次；页面继续了、换了就不是了 */
+  reading = 0;
+  /** 正在撤的断点：这时停在上面的照样放行，不能留给用户 */
+  leaving = /* @__PURE__ */ new Set();
+  /** 下好断点；页面停着的，让它继续 */
+  async start(spec) {
+    await this.cancel();
+    const job = { spec, marks: /* @__PURE__ */ new Map(), open: /* @__PURE__ */ new Map(), nested: 0, timer: null, ended: false, heldOnce: false };
+    this.job = job;
+    const fail = async (reason) => {
+      await this.close(job);
+      return { ok: false, reason };
+    };
+    let places = [];
+    try {
+      places = (await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: spec.scriptId, ...spec.start }, end: { scriptId: spec.scriptId, lineNumber: spec.end.lineNumber, columnNumber: spec.end.columnNumber + 1 }, restrictToFunction: true }))?.locations ?? [];
+    } catch {
+    }
+    if (!places.length) return fail("这个函数里放不下断点");
+    const exits = places.filter((p) => p.type === "return").slice(-24), whole = places[0].type === "return";
+    if (!whole) await this.put(job, places[0], "enter");
+    for (const p of exits) await this.put(job, p, whole && p === places[0] ? "both" : "exit");
+    if (job.ended) return { ok: false, reason: "已经取消了" };
+    const roles = [...job.marks.values()];
+    if (!roles.some((r) => r !== "exit") || !roles.some((r) => r !== "enter")) return fail("这个函数里放不下断点");
+    this.arm(job, spec.timeoutMs);
+    if (this.hooks.held()) {
+      try {
+        await this.hooks.resume();
+      } catch (e) {
+        return fail("没能让页面继续运行：" + String(e?.message ?? e));
+      }
+    }
+    return { ok: true };
+  }
+  /** 这次停是不是这里等的。是的话先拿着（返回 true），读完自己放行 */
+  onPaused(params) {
+    const job = this.job, hits = (params?.hitBreakpoints ?? []).map(String);
+    const role = hits.map((h) => job?.marks.get(h)).find((r) => r);
+    if (!job || !role) {
+      if (!hits.some((h) => this.leaving.has(h))) return false;
+      void this.letGo(params, this.leaving);
+      return true;
+    }
+    const stop = ++this.reading;
+    void this.atStop(job, params, role, stop).catch(() => {
+      if (stop === this.reading) void this.letGo(params, job.marks);
+    });
+    return true;
+  }
+  /** 页面继续了（不是这里放行的） */
+  onResumed() {
+    this.reading++;
+  }
+  reset(reason) {
+    this.reading++;
+    if (this.job) this.finish(this.job, { status: "gone", reason });
+  }
+  async cancel(id) {
+    const job = this.job;
+    if (job && (id === void 0 || job.spec.id === id)) await this.close(job);
+  }
+  async put(job, p, role) {
+    const { scriptId } = job.spec, at = { lineNumber: p.lineNumber, columnNumber: p.columnNumber };
+    for (const column of job.spec.bare && role !== "enter" && at.columnNumber > 0 ? [at.columnNumber - 1, at.columnNumber] : [at.columnNumber]) {
+      if (job.ended) return;
+      const b = await this.send("Debugger.setBreakpoint", { location: { scriptId, lineNumber: at.lineNumber, columnNumber: column } }).catch(() => null);
+      if (!b) continue;
+      if (!job.ended && samePlace$1(b.actualLocation, at)) {
+        job.marks.set(String(b.breakpointId), role);
+        return;
+      }
+      await this.send("Debugger.removeBreakpoint", { breakpointId: b.breakpointId }).catch(() => void 0);
+    }
+  }
+  async atStop(job, params, role, stop) {
+    const { spec } = job, over = () => stop !== this.reading, [frame] = params.callFrames;
+    if (!job.ended && samePlace$1(frame.functionLocation ?? spec.fn, spec.fn)) {
+      const frames = params.callFrames, keyAt = (i) => frames.length - i + " " + callersOf$1(frames, i + 1), key = keyAt(0);
+      if (job.nested < NESTED && job.open.size && frames.some((f, i) => i > 0 && f.functionLocation && samePlace$1(f.functionLocation, spec.fn) && job.open.has(keyAt(i)))) {
+        job.nested++;
+        await this.letGo(params, job.marks);
+        return;
+      }
+      let done = null;
+      if (role !== "exit") {
+        const args2 = await readText(this.send, frame.callFrameId, spec.args);
+        if (over()) return;
+        job.open.delete(key);
+        if (args2 === null) {
+          if (spec.want === null) done = { status: "unreadable", reason: "这次调用的参数不是纯数据" };
+        } else if (spec.want === null || args2 === spec.want) job.open.set(key, args2);
+      }
+      const args = role === "enter" ? void 0 : job.open.get(key);
+      if (args !== void 0) {
+        job.open.delete(key);
+        const r = await readJsonOf(this.send, spec.json, frame.returnValue);
+        if (over()) return;
+        done = "json" in r ? { status: "called", args, json: r.json } : { status: "unreadable", reason: r.unreadable };
+      }
+      if (done && !job.ended) {
+        await this.unmark(job);
+        if (over()) return;
+        this.finish(job, done);
+      }
+    }
+    await this.letGo(params, job.marks);
+  }
+  /** 别的断点也停在这里的交给它们，没有的继续运行。mine：这里下的断点 */
+  async letGo(params, mine) {
+    const p = { ...params, hitBreakpoints: (params?.hitBreakpoints ?? []).filter((h) => !mine.has(String(h))) };
+    this.reading++;
+    if (p.hitBreakpoints.length) this.hooks.deliver(p);
+    else await this.hooks.quiet(params?.obStop).catch(() => void 0);
+  }
+  arm(job, ms) {
+    job.timer = setTimeout(() => {
+      if (job.ended) return;
+      if (this.hooks.held()) {
+        job.heldOnce = true;
+        this.arm(job, 1e3);
+        return;
+      }
+      if (job.heldOnce) {
+        job.heldOnce = false;
+        this.arm(job, job.spec.timeoutMs);
+        return;
+      }
+      this.finish(job, { status: "timeout" });
+      void this.unmark(job);
+    }, ms);
+  }
+  finish(job, outcome) {
+    if (job.ended) return;
+    this.end(job);
+    this.hooks.emit({ kind: "call-finished", id: job.spec.id, outcome });
+  }
+  end(job) {
+    job.ended = true;
+    if (job.timer) clearTimeout(job.timer);
+    if (this.job === job) this.job = null;
+  }
+  async close(job) {
+    this.end(job);
+    await this.unmark(job);
+  }
+  /** 撤掉断点。编号留着：正在读的那次停放行时要认得哪几个是这里的 */
+  async unmark(job) {
+    await Promise.all([...job.marks.keys()].map(async (breakpointId) => {
+      this.leaving.add(breakpointId);
+      await this.send("Debugger.removeBreakpoint", { breakpointId }).catch(() => void 0);
+      this.leaving.delete(breakpointId);
+    }));
+  }
+}
 const panelPorts = /* @__PURE__ */ new Map();
 const scriptCollectors = /* @__PURE__ */ new Map();
 const tinyScripts = /* @__PURE__ */ new Map();
@@ -8028,19 +8211,28 @@ function getOrCreateRecorder(tabId) {
   return cr;
 }
 const callFinishers = /* @__PURE__ */ new Map();
+const finishHooks = (tabId) => ({
+  resume: () => resume(tabId),
+  quiet: (stop) => sendQuiet(tabId, "Debugger.resume", stop),
+  deliver: (params) => redeliver(tabId, params),
+  held: () => manualCaptures.get(tabId)?.isPaused() ?? false
+});
 function getOrCreateFinisher(tabId) {
   let cf = callFinishers.get(tabId);
   if (!cf) {
-    cf = new CallFinisher((method, params, timeoutMs) => sendCommand(tabId, method, params, timeoutMs), {
-      emit: (event) => postPanel(tabId, { type: "debugger-event", event }),
-      resume: () => resume(tabId),
-      quiet: (stop) => sendQuiet(tabId, "Debugger.resume", stop),
-      deliver: (params) => redeliver(tabId, params),
-      held: () => manualCaptures.get(tabId)?.isPaused() ?? false
-    });
+    cf = new CallFinisher((method, params, timeoutMs) => sendCommand(tabId, method, params, timeoutMs), { ...finishHooks(tabId), emit: (event) => postPanel(tabId, { type: "debugger-event", event }) });
     callFinishers.set(tabId, cf);
   }
   return cf;
+}
+const callWatchers = /* @__PURE__ */ new Map();
+function getOrCreateWatcher(tabId) {
+  let cw = callWatchers.get(tabId);
+  if (!cw) {
+    cw = new CallWatcher((method, params, timeoutMs) => sendCommand(tabId, method, params, timeoutMs), { ...finishHooks(tabId), emit: (event) => postPanel(tabId, { type: "debugger-event", event }) });
+    callWatchers.set(tabId, cw);
+  }
+  return cw;
 }
 function wasmScriptReported(tabId, scriptId) {
   try {
@@ -8069,7 +8261,7 @@ function postPanel(tabId, msg) {
 }
 setHooks({
   onPaused: (tabId, params) => {
-    if (callFinishers.get(tabId)?.onPaused(params)) return true;
+    if (callFinishers.get(tabId)?.onPaused(params) || callWatchers.get(tabId)?.onPaused(params)) return true;
     if (vmTracers.get(tabId)?.onPaused(params)) return true;
     if (callRecorders.get(tabId)?.onPaused(params)) return true;
     if (isFirstStatementPause(params)) {
@@ -8094,6 +8286,7 @@ setHooks({
   onResumed: (tabId) => {
     manualCaptures.get(tabId)?.onResumed();
     callFinishers.get(tabId)?.onResumed();
+    callWatchers.get(tabId)?.onResumed();
     callRecorders.get(tabId)?.onResumed();
   },
   onReset: (tabId, reason) => {
@@ -8102,7 +8295,7 @@ setHooks({
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转，记录结束" : "调试器断开，记录结束");
     callRecorders.get(tabId)?.reset(reason);
-    callFinishers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转了" : "调试器断开了");
+    for (const w of [callFinishers.get(tabId), callWatchers.get(tabId)]) w?.reset(reason.startsWith("page") ? "页面刷新或跳转了" : "调试器断开了");
     wasmMods.delete(tabId);
     postPanel(tabId, { type: "debugger-event", event: { kind: "page-reset", reason } });
   },
@@ -8113,6 +8306,7 @@ setHooks({
     await callRecorders.get(tabId)?.stop(why).catch(() => void 0);
     await vmTracers.get(tabId)?.stop(why).catch(() => void 0);
     callFinishers.get(tabId)?.reset(why);
+    callWatchers.get(tabId)?.reset(why);
     manualCaptures.get(tabId)?.onReset();
   }
 });
@@ -8127,6 +8321,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   callRecorders.delete(tabId);
   callFinishers.get(tabId)?.reset("标签页已关闭");
   callFinishers.delete(tabId);
+  callWatchers.get(tabId)?.reset("标签页已关闭");
+  callWatchers.delete(tabId);
   wasmMods.delete(tabId);
 });
 addEventListener((tabId, msg) => {
@@ -8363,8 +8559,14 @@ async function handlePanelCommand(msg, port) {
         port.postMessage({ type: "manual-capture-finish-call-response", ok: true, data });
         break;
       }
+      case "manual-capture-watch-call": {
+        const data = await getOrCreateWatcher(msg.tabId).start(msg.spec);
+        port.postMessage({ type: "manual-capture-watch-call-response", ok: true, data });
+        break;
+      }
       case "manual-capture-finish-cancel": {
         await callFinishers.get(msg.tabId)?.cancel(msg.id);
+        await callWatchers.get(msg.tabId)?.cancel(msg.id);
         break;
       }
       // 2026-12-02 不下断点也能解码：解码函数和字符串数组声明在脚本顶层时，在脚本所在的执行上下文里只读求值

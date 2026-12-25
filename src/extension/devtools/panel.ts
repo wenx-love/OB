@@ -39,7 +39,7 @@ import { clearPauseRows, pauseDebug, pauseLog, pauseResizeObserver, pendingPause
 import { alignPaneTo, alignToSearch, clearSearch, closeSearchBox, doSearch, navigateSearch, openSearchWithSelection, originsOf, paneAnchor, renderCodeWithLineNumbers, rowOrigin, searchStates, searchedQuery, watchWordSelection, trackOriginalFocus, trackRecoveredFocus } from './panel/code-panes.js';
 import { respDone } from './panel/decrypt-sites.js';
 import { copyRequestAs, ctxBpLine, ctxBpRemoveMode, ctxPane, handleContextMenu } from './panel/context-menu.js';
-import { noteLoadValues, openSearch, recordGlobalValues, recordPauseValues, refreshRestoredView, scheduleSemanticRefresh, validateAndDryRun, viewCache, viewCacheBytes, viewCacheStats } from './panel/restored-view.js';
+import { holdRefresh, noteLoadValues, openSearch, recordGlobalValues, recordPauseValues, refreshRestoredView, scheduleSemanticRefresh, validateAndDryRun, viewCache, viewCacheBytes, viewCacheStats } from './panel/restored-view.js';
 import { setupResize } from './panel/resize.js';
 import { callRec, cryptoCalls, nativeCalls, primCalls, recChannel, recPoints, stopCallRecording } from './panel/recording-store.js';
 import { locateInOtherPane, manBack, revealPause, updateBackToPause } from './panel/jump.js';
@@ -404,26 +404,18 @@ ctxToOriginal.addEventListener('click', () => {
 });
 document.getElementById('export-close')!.addEventListener('click', closeExport);
 exportDialog.addEventListener('mousedown', (e) => { if (e.target === exportDialog) closeExport(); });
-document.getElementById('export-copy')!.addEventListener('click', () => {
+// 2026-12-25 用户：「点了“复制”按钮变成“已复制”，“下载JS”按钮去掉」。换了一份代码时改回「复制」（showExport）
+document.getElementById('export-copy')!.addEventListener('click', (e) => {
   if (!exportFile) return;
-  void navigator.clipboard.writeText(exportFile.text).then(() => setStatus('已复制导出的文件'), () => {
+  const done = (): void => { (e.target as HTMLElement).textContent = '已复制'; setStatus('已复制导出的文件'); };
+  void navigator.clipboard.writeText(exportFile.text).then(done, () => {
     const r = document.createRange();
     r.selectNodeContents(exportCode);
     const s = window.getSelection();
     s?.removeAllRanges();
     s?.addRange(r);
-    document.execCommand('copy');
-    setStatus('已复制导出的文件');
+    if (document.execCommand('copy')) done();
   });
-});
-document.getElementById('export-download')!.addEventListener('click', () => {
-  if (!exportFile) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([exportFile.text], { type: 'text/javascript' }));
-  a.download = exportFile.name;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 });
 ctxCopy.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
@@ -513,6 +505,7 @@ session.manualPanel = initManualPanel({
   revealPause: (frame) => revealPause(frame),
   clearPause: () => { session.pauseMark = null; updateBackToPause(); pendingPauseScroll.clear(); clearPauseRows(); session.inlinePause = null; session.branchPause = null; decorateInline(); },
   // Phase 6：这次走了哪些分支
+  analysing: (on) => holdRefresh(on),
   showBranches: (url, info) => { session.branchPause = { url, ...info }; decorateInline(); },
   getConditionTexts: (url) => { const sc: any = scripts.find((x) => x.url === url && (x as any)._conditionTexts); return new Map(Object.entries(sc?._conditionTexts ?? {})); },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上

@@ -88,11 +88,28 @@ const EXPORT_BUILTINS = new Set([
 const inside = (n: t.Node, outer: t.Node): boolean =>
   typeof n.start === 'number' && typeof n.end === 'number' && typeof outer.start === 'number' && typeof outer.end === 'number' && n.start >= outer.start && n.end <= outer.end;
 
+/** 写死的条件的真假（true、!1、"a" === "b"）；看不出的 null */
+function fixedTest(n: t.Node | null | undefined): boolean | null {
+  if (t.isBooleanLiteral(n)) return n.value;
+  if (t.isUnaryExpression(n, { operator: '!' }) && t.isNumericLiteral(n.argument)) return !n.argument.value;
+  if (t.isBinaryExpression(n) && /^[!=]==?$/.test(n.operator) && ((t.isStringLiteral(n.left) && t.isStringLiteral(n.right)) || (t.isNumericLiteral(n.left) && t.isNumericLiteral(n.right)))) return (n.left.value === n.right.value) === (n.operator[0] === '=');
+  return null;
+}
+/**
+ * 2026-12-24 mashangpa 第 8 题的 OOOoOo：混淆器塞的死代码（if (false) { … new _0x4fb763(…) }）里用到页面上根本没有的名字，
+ * 原来算「还缺页面里的 _0x4fb763」，能跑的代码也说不能单独运行、没有核对。写死的条件走不到的那一段不执行，里面用到的不算依赖
+ */
+function neverRuns(p: NodePath): boolean {
+  const up = p.parent;
+  if (t.isIfStatement(up) || t.isConditionalExpression(up)) return p.key !== 'test' && fixedTest(up.test) === (p.key === 'alternate');
+  return t.isLogicalExpression(up) && p.key === 'right' && up.operator !== '??' && fixedTest(up.left) === (up.operator === '||');
+}
 /** 函数里属于它自己的 this（不算嵌套的普通函数里的；箭头函数里的算） */
 function ownThis(fn: FnPath): NodePath<t.ThisExpression>[] {
   const out: NodePath<t.ThisExpression>[] = [];
   fn.traverse({
     ThisExpression(p: NodePath<t.ThisExpression>) { out.push(p); },
+    enter(p: NodePath) { if (neverRuns(p)) p.skip(); },
     Function(p: NodePath<t.Function>) { if (!p.isArrowFunctionExpression()) p.skip(); },
   } as any);
   return out;
@@ -116,7 +133,8 @@ function staticMember(ref: NodePath): string | null {
 }
 
 /** 选中位置所在、能按名字调用的最内层函数，以及它的定义方式 */
-function findTarget(ast: t.File, at: number): { fn: FnPath; form: ExportForm; name: string; owner?: NodePath<t.VariableDeclarator>; key?: string } | ExportReject {
+/** as：at 所在的那个函数自己没有名字时（工厂函数返回的），就用这个名字切它，不往外找。given：名字是这样来的 */
+function findTarget(ast: t.File, at: number, as?: string): { fn: FnPath; form: ExportForm; name: string; owner?: NodePath<t.VariableDeclarator>; key?: string; given?: true } | ExportReject {
   const hits: FnPath[] = [];
   traverse(ast, {
     Function(p: FnPath) {
@@ -146,6 +164,12 @@ function findTarget(ast: t.File, at: number): { fn: FnPath; form: ExportForm; na
       const key = !parent.node.left.computed && t.isIdentifier(parent.node.left.property) ? parent.node.left.property.name : t.isStringLiteral(parent.node.left.property) ? parent.node.left.property.value : null;
       if (key && t.isValidIdentifier(key)) return { fn, form: 'method', name: key, key };
     }
+    if (as && (fn.isFunctionExpression() || fn.isArrowFunctionExpression())) {
+      // 它里面用到了同名的页面全局：换一个，不能盖住
+      let clash = false;
+      fn.traverse({ ReferencedIdentifier(p: NodePath<t.Identifier>) { if (p.node.name === as && !p.scope.getBinding(as)) clash = true; } } as any);
+      return { fn, form: 'variable', name: clash ? as + '_' : as, given: true };
+    }
   }
   return { ok: false, message: '选中位置所在的函数都没有名字（例如回调），导出后没法按名字调用：在有名字的函数（声明、赋给变量或对象成员的函数）里点右键' };
 }
@@ -169,15 +193,15 @@ const MAX_PIECES = 400;
 /**
  * 切出 at 所在的函数与它的依赖（code 是右栏的还原后代码）。不碰页面：页面里的值、输入输出由面板在断点时读，再交给 buildExportFile / buildExportCheck
  */
-export function planFunctionExport(code: string, at: number): ExportPlan | ExportReject {
+export function planFunctionExport(code: string, at: number, as?: string): ExportPlan | ExportReject {
   let ast: t.File;
   try { ast = parseCode(code) as t.File; } catch (e: any) { return { ok: false, message: '还原后的代码解析失败：' + String(e?.message ?? e) }; }
-  const found = findTarget(ast, at);
+  const found = findTarget(ast, at, as);
   if ('ok' in found) return found;
   const { fn, form } = found;
   const usesThis = ownThis(fn).length > 0 && !fn.isArrowFunctionExpression();
   // 声明、赋给变量、赋给名字的函数：这个名字的绑定就是导出的函数本身
-  const targetBinding = form === 'method' ? undefined : (fn.parentPath?.scope ?? fn.scope).getBinding(found.name);
+  const targetBinding = form === 'method' || found.given ? undefined : (fn.parentPath?.scope ?? fn.scope).getBinding(found.name);
 
   const pieces = new Map<t.Node, Piece>();
   const externals = new Map<Binding | string, ExportExternal>();
@@ -278,6 +302,7 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
     };
     if (root.isIdentifier()) { visit(root, root.node.name); return; }
     root.traverse({
+      enter(p: NodePath) { if (neverRuns(p)) p.skip(); },
       ReferencedIdentifier(p: NodePath<t.Identifier>) { if (p.isIdentifier()) visit(p, p.node.name); },
       AssignmentExpression(p: NodePath<t.AssignmentExpression>) { if (t.isIdentifier(p.node.left)) visit(p.get('left') as unknown as NodePath, p.node.left.name); },
       UpdateExpression(p: NodePath<t.UpdateExpression>) { if (t.isIdentifier(p.node.argument)) visit(p.get('argument') as unknown as NodePath, p.node.argument.name); },
@@ -423,6 +448,9 @@ export function exportFileName(plan: ExportPlan): string {
   return plan.target.label.replace(/[^\w$.-]+/g, '_') + '.js';
 }
 
+/** 调用导出的函数（2026-12-25 用户：「所有函数通用：不需要用apply写法」）。要绑 this 的，callee 就写在它的对象上（api.make） */
+export const callWith = (plan: ExportPlan, args: string): string => plan.target.callee + '(' + args + ')';
+
 const CASES_VAR = '__obRecoverCases';
 
 /**
@@ -455,14 +483,13 @@ export function buildExportFile(plan: ExportPlan, values: ExportValues, cases: E
   for (const c of cases) L.push('  { args: ' + valueCode(c.args) + (c.expected !== undefined ? ', expected: ' + valueCode(c.expected) : '') + ' },');
   L.push('];');
   L.push('');
-  const call = plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', c.args)';
   L.push("if (typeof module !== 'undefined') module.exports = { " + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ': ' + plan.target.callee + ' };');
   L.push("if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {");
   L.push('  var failed = 0;');
   // 比较、打印时字节写成数组（JSON.stringify 把 ArrayBuffer 写成 {}，两个不同的 ArrayBuffer 也会「相同」）
   L.push("  var show = function (v) { return JSON.stringify(v, function (k, x) { var tg = Object.prototype.toString.call(x); if (tg === '[object ArrayBuffer]') x = new Uint8Array(x); else if (tg === '[object Array]' || !/Array\\]$/.test(tg)) return x; return { bytes: Array.prototype.slice.call(x) }; }); };");
   L.push('  ' + CASES_VAR + '.forEach(function (c, i) {');
-  L.push('    var got = ' + call + ';');
+  L.push('    var got = ' + callWith(plan, '...c.args') + ';');
   L.push("    if (!('expected' in c)) { console.log('#' + (i + 1) + ' ' + show(got)); return; }");
   L.push('    var same = show(got) === show(c.expected);');
   L.push('    if (!same) failed++;');
@@ -496,15 +523,14 @@ export function buildExportCheck(plan: ExportPlan, values: ExportValues, args: s
   body.push('var __ob_out = [], __ob_cases = [' + args.map(valueCode).join(',') + '];');
   // 结果是字节（ArrayBuffer、类型化数组）：写成与 pageJsonExpression 相同的 BYTES_KEY 对象（JSON.stringify 会把它写成 {} 或一串下标）
   body.push('function __ob_bytes(k, v) { var tg = Object.prototype.toString.call(v); if (tg === "[object ArrayBuffer]") v = new Uint8Array(v); else if (!' + JSON.stringify(Object.fromEntries(TYPED_NAMES.map((n) => ['[object ' + n + ']', 1]))) + '[tg]) return v; var o = {}; o[' + JSON.stringify(BYTES_KEY) + '] = tg.slice(8, -1); o.v = Array.prototype.slice.call(v); return o; }');
-  const thisArg = plan.target.thisArg ?? 'undefined';
   if (opts.later) {
     body.push('return Promise.all(__ob_cases.map(function (__ob_a) {');
-    body.push('  return Promise.resolve().then(function () { return ' + plan.target.callee + '.apply(' + thisArg + ', __ob_a); }).then(function (v) { var j = JSON.stringify(v, __ob_bytes); return { ok: true, value: j === undefined ? null : j }; },');
+    body.push('  return Promise.resolve().then(function () { return ' + callWith(plan, '...__ob_a') + '; }).then(function (v) { var j = JSON.stringify(v, __ob_bytes); return { ok: true, value: j === undefined ? null : j }; },');
     body.push('    function (e) { return { ok: false, error: String(e && e.message || e) }; });');
     body.push('})).then(function (r) { return JSON.stringify(r); });');
   } else {
   body.push('for (var __ob_i = 0; __ob_i < __ob_cases.length; __ob_i++) {');
-  body.push('  try { var __ob_v = ' + plan.target.callee + '.apply(' + thisArg + ', __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v, __ob_bytes); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
+  body.push('  try { var __ob_v = ' + callWith(plan, '...__ob_cases[__ob_i]') + '; var __ob_j = JSON.stringify(__ob_v, __ob_bytes); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
   body.push('  catch (__ob_e) { __ob_out.push({ ok: false, error: String(__ob_e && __ob_e.message || __ob_e) }); }');
   body.push('}');
   body.push('return JSON.stringify(__ob_out);');

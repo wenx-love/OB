@@ -5,7 +5,7 @@ import { paneSelection, paneCodeText } from '../code-reading.js';
 import { parseCode } from '../../../core/parser.js';
 import { FN_SOURCE_MAX } from '../../debugger/capture-types.js';
 import { lineStartOffsets } from '../../../core/generator.js';
-import { mapRange } from '../../../core/pos-map.js';
+import { mapRange, pickedSpots, type PickedSpots } from '../../../core/pos-map.js';
 import type { Script } from './types.js';
 import { codeOriginal, codeRecovered, tipPosSel } from './dom.js';
 import { session } from './session.js';
@@ -19,6 +19,8 @@ export const restoredPosOf = new WeakMap<Script, Int32Array>();
 export const formattedPosOf = new WeakMap<Script, Int32Array>();
 /** 还原视图里代入的值在原文里换掉的整段 [起点, 终点, …] */
 export const restoredExtendOf = new WeakMap<Script, Int32Array>();
+/** 还原视图里整段删掉的代码在原文里的范围 [起点, 终点, …] */
+export const restoredRemovedOf = new WeakMap<Script, Int32Array>();
 /** 原文里解码调用的起点 → 终点（右栏的解码值对回整个调用） */
 const decodedExtendCache = new WeakMap<object, Map<number, number>>();
 function decodedExtendOf(sc: Script): Map<number, number> | undefined {
@@ -122,7 +124,7 @@ export function hideSelTip(): void {
  * 2026-12-01：选区在原文里的范围 [s, e)。左栏显示原文：就是选区；格式化后的原文、右栏：按位置映射（posMap）对回原文——
  * 选区里每个有位置的记号对回原文，取最前到最后一个记号的末尾、补齐括号；右栏的解码值对回整个解码调用。没有映射时退回按文字比对
  */
-export function selectionOriginalRange(pre: HTMLPreElement): { sc: Script; s: number; e: number; exact: boolean } | null {
+export function selectionOriginalRange(pre: HTMLPreElement): { sc: Script; s: number; e: number; exact: boolean; spots?: PickedSpots } | null {
   const sc = session.activeScript;
   if (!sc) return null;
   const sel = paneSelection(pre);
@@ -136,7 +138,7 @@ export function selectionOriginalRange(pre: HTMLPreElement): { sc: Script; s: nu
   const current = pre === codeOriginal ? sel.code === (sc as any)._formatted : sel.code === sc.recovered;
   if (pm && current) {
     const r = mapRange(pm, 'gen-to-input', fs0, fe0, sc.source, pre === codeRecovered ? decodedExtendOf(sc) : undefined);
-    if (r) return { sc, s: r.start, e: r.end, exact: r.exact };
+    if (r) return { sc, s: r.start, e: r.end, exact: r.exact, ...(pre === codeRecovered && r.exact ? { spots: pickedSpots(pm, fs0, fe0, sc.source) ?? undefined } : {}) };
   }
   const o = selectionToOriginal(pre);
   return o ? { sc, s: o.offset, e: o.offset + Math.max(1, fe0 - fs0), exact: false } : null;

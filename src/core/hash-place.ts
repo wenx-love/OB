@@ -64,6 +64,8 @@ export function hashCallSites(ast: File, code: string, offset: number): HashCall
     const target = p && t.isAssignmentExpression(p) && p.right === at.call && p.left.start != null && p.left.end != null ? code.slice(p.left.start, p.left.end)
       : p && t.isVariableDeclarator(p) && p.init === at.call && t.isIdentifier(p.id) ? p.id.name : null;
     if (literalOnly(at.call) && target === null) continue;
+    // 把整个摘要库包起来的 !function () { … }()：没有实参、结果也没写进哪里，不是把消息交给它（2026-12-25 mashangpa 第 10 题）
+    if (!at.call.arguments.length && target === null && t.isFunction(at.call.callee)) continue;
     // 一句写得太长（压缩成一行的）：只取赋值、声明这一段
     const whole = at.stmt && at.stmt.start != null && at.stmt.end != null && at.stmt.end - at.stmt.start <= 160 ? at.stmt
       : p && (t.isAssignmentExpression(p) || t.isVariableDeclarator(p)) ? p : at.call;

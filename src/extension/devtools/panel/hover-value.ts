@@ -4,12 +4,13 @@
 import { paneSelection } from '../code-reading.js';
 import { structLines } from '../object-preview.js';
 import type { SelectionRequest } from '../../../core/selection-eval.js';
+import type { NativeFn } from '../../../core/native-repro.js';
 import { codeOriginal, codeRecovered } from './dom.js';
 import { rtLog } from './log.js';
 import { session } from './session.js';
 import { type FnLoc, decodedSpansOf, fnFormatCache, hideSelTip, mouseOnSelection, restoredFunctionText, selTip, selectionOriginalRange, tipPos } from './selection.js';
 import { showCodeValue } from './inline-values.js';
-import { reproduceAt } from './function-export.js';
+import { reproduceAt, reproduceNativeAt } from './function-export.js';
 import { jumpToFunction } from './code-links.js';
 
 // ── 左栏选中表达式，鼠标停在上面显示此刻的值（2026-12-01 用户：「左边源代码选中后鼠标悬停在上面就能显示值，
@@ -17,8 +18,8 @@ import { jumpToFunction } from './code-links.js';
 // 已解码的调用先换成值；求什么、在哪一帧求见 selection-eval.ts。没暂停时不显示 ──
 /** 暂停或继续一次加一：换了暂停，之前的结果作废 */
 let selPauseGen = 0;
-/** req：选区在原文里的查找范围；shown：选区在那一栏里的文字（右栏是还原后的名字）。「复现代码」据此找到这次调用 */
-let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc; fnSource?: string; req?: SelectionRequest; shown?: string } | null = null;
+/** req：选区在原文里的查找范围；shown：选区在那一栏里的文字（右栏是还原后的名字）。「复现代码」据此找到这次调用。native：选中的是浏览器自带函数的一次调用 */
+let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc; native?: NativeFn; fnSource?: string; req?: SelectionRequest; shown?: string } | null = null;
 /** 提示框的锚点（选区第一段与最后一段的位置）：内容变了（函数代码格式化完）重新摆放时用 */
 let selAnchor: { first: DOMRect; last: DOMRect } | null = null;
 let selEvalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -34,7 +35,7 @@ let selDoneAt: { x: number; y: number } | null = null;
  * 2026-12-01 用户：「在还原后的代码这里选中后悬停也要和原始代码那里一样」。右栏（解码、改过名）：按位置映射对回原文的那一段
  * （"post" → _0x37c213.method、config → _0x37c213），在暂停帧里求的是原文
  */
-function selectionRequest(): { key: string; req: { text: string; approxStart: number; windowStart: number; windowEnd: number } } | null {
+function selectionRequest(): { key: string; req: SelectionRequest } | null {
   const sc = session.activeScript;
   if (!sc) return null;
   if (!paneSelection(codeOriginal)) {
@@ -42,7 +43,7 @@ function selectionRequest(): { key: string; req: { text: string; approxStart: nu
     if (!rs || rs.text.trim() === '' || rs.text.length > 4000) return null;
     const r = selectionOriginalRange(codeRecovered);
     if (!r || r.e <= r.s || r.e - r.s > 4000) return null;
-    const req = { text: sc.source.slice(r.s, r.e), approxStart: r.s, windowStart: r.s, windowEnd: r.e };
+    const req = { text: sc.source.slice(r.s, r.e), approxStart: r.s, windowStart: r.s, windowEnd: r.e, restored: true, ...(r.spots ? { spots: r.spots } : {}) };
     return { key: 'R|' + sc.url + '|' + selPauseGen + '|' + r.s + '|' + r.e, req };
   }
   const sel = paneSelection(codeOriginal);
@@ -79,17 +80,18 @@ async function runSelEval(): Promise<void> {
   if (!sc || !r || !session.manualPanel) { hideSelTip(); return; }
   if (selEval && selEval.key === r.key) { maybeShowSelTip(); return; }
   hideSelTip();
+  // 2026-12-25 用户：「选中如果求不出的话，就不要显示“求值中...”，这里我根本没下断点怎么可能求得出」。有了结果才显示提示框，等的时候什么都不显示
   const mine = { key: r.key, done: false, ok: false, text: '', req: r.req, shown: (paneSelection(r.key.startsWith('R|') ? codeRecovered : codeOriginal)?.text ?? '').trim() } as NonNullable<typeof selEval>;
   selEval = mine;
-  maybeShowSelTip();
-  let res: { ok: boolean; text: string; functionLocation?: FnLoc; functionSource?: string } | null = null;
+  let res: { ok: boolean; text: string; functionLocation?: FnLoc; functionSource?: string; nativeCall?: NativeFn } | null = null;
   try {
     res = await session.manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
   } catch (e: any) {
     res = { ok: false, text: '求值失败：' + String(e?.message ?? e) };
   }
   if (selEval !== mine) return;
-  if (!res) { hideSelTip(); return; }
+  // 没有断点（或读不到调用栈）：这次不算数，鼠标再动也不显示；之后停到断点上会重新求（selEvalPauseChanged）
+  if (!res) { selEval = null; return; }
   mine.done = true;
   mine.ok = res.ok;
   mine.text = res.text;
@@ -100,6 +102,7 @@ async function runSelEval(): Promise<void> {
     if (shown && shown !== orig && /^[A-Za-z_$][\w$]*$/.test(shown)) mine.text = mine.text.replace('变量 ' + orig + ' ', '变量 ' + orig + '（右栏里写作 ' + shown + '）');
   }
   mine.fn = res.functionLocation;
+  mine.native = res.nativeCall;
   mine.fnSource = (res as any).functionSource;
   // 2026-12-01 用户：在还原后的代码里选中 J.rsaDecrypt 悬停，显示的却是没还原的函数（跳到定义看到的是还原后的）。
   // 右栏的选区：换成右栏里还原后的同一个函数；对不上时仍显示页面给的原文
@@ -110,16 +113,16 @@ async function runSelEval(): Promise<void> {
       fnFormatCache.set(restored, restored); // 已是右栏的排版（带「原名」注释），不再送去重新格式化
     }
   }
-  // 已经显示着「求值中…」就原地换成结果（位置不动）；还没显示就等鼠标停到选区上
-  if (!selTip.hidden) { renderSelTip(); positionSelTip(); } else maybeShowSelTip();
+  // 鼠标已经停在选区上就显示，没有就等它停上来
+  maybeShowSelTip();
 }
-/** 提示框里的内容：只有值（不能求值时是原因）、复制、函数的「跳到定义」 */
+/** 提示框里的内容：只有值（不能求值时是原因）、复制、函数的「跳到定义」「复现代码」；浏览器自带函数的调用，值求不出来时也有「复现代码」 */
 function renderSelTip(): void {
-  if (!selEval) return;
+  if (!selEval?.done) return;
   let body: HTMLElement;
-  const fnSrc = selEval.done && selEval.ok ? selEval.fnSource : undefined;
+  const fnSrc = selEval.ok ? selEval.fnSource : undefined;
   // 2026-12-01：数组、对象（(7) ["0", …]、{url: …}）也按代码配色
-  const isStruct = !fnSrc && selEval.done && selEval.ok && /^(\(\d+\) \[|\[|\{|[A-Za-z_$][\w$]* \{)/.test(selEval.text);
+  const isStruct = !fnSrc && selEval.ok && /^(\(\d+\) \[|\[|\{|[A-Za-z_$][\w$]* \{)/.test(selEval.text);
   if (isStruct) {
     body = document.createElement('pre');
     body.className = 'sel-eval-code sel-eval-struct';
@@ -131,12 +134,13 @@ function renderSelTip(): void {
     showCodeValue(body, fnSrc, positionSelTip);
   } else {
     body = document.createElement('div');
-    body.className = 'sel-eval-body' + (selEval.done && !selEval.ok ? ' sel-eval-err' : '');
-    const t = selEval.done ? selEval.text : '求值中…';
+    body.className = 'sel-eval-body' + (selEval.ok ? '' : ' sel-eval-err');
+    const t = selEval.text;
     body.textContent = t.length > 4000 ? t.slice(0, 4000) + '…' : t;
   }
   const kids: HTMLElement[] = [body];
-  if (selEval.done && selEval.ok) {
+  const native = !selEval.fn ? selEval.native : undefined;
+  if (selEval.ok || native) {
     const bar = document.createElement('div');
     bar.className = 'sel-eval-actions';
     const copy = document.createElement('button');
@@ -145,7 +149,7 @@ function renderSelTip(): void {
     // 对象：复制与看到的一样，一行一个键
     const text = fnSrc ?? structLines(selEval.text);
     copy.addEventListener('click', () => { void navigator.clipboard.writeText(text).then(() => { copy.textContent = '已复制'; }, () => { copy.textContent = '复制失败'; }); });
-    bar.appendChild(copy);
+    if (selEval.ok) bar.appendChild(copy);
     const fn = selEval.fn;
     if (fn) {
       const go = document.createElement('button');
@@ -156,13 +160,15 @@ function renderSelTip(): void {
       const fromRight = !!selEval && selEval.key.startsWith('R|');
       go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn, fromRight).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
       bar.appendChild(go);
+    }
+    if (fn || native) {
       // 2026-12-09 用户（知网登录，选中 md5(signatureold) 里的 md5 悬停）：「像这种对加密参数加密的函数这里能不能加个复现代码？」
       const rep = document.createElement('button');
       rep.className = 'btn btn-sm';
       rep.textContent = '复现代码';
       rep.title = '用断点时这次调用的输入，写出能在本地运行的代码';
-      const snap = { fn, req: selEval.req, shown: selEval.shown ?? '', sc: session.activeScript };
-      rep.addEventListener('click', () => { hideSelTip(); void reproduceAt(snap); });
+      const snap = { req: selEval.req, shown: selEval.shown ?? '', sc: session.activeScript };
+      rep.addEventListener('click', () => { hideSelTip(); void (fn ? reproduceAt({ ...snap, fn }) : reproduceNativeAt({ ...snap, native: native! })); });
       bar.appendChild(rep);
     }
     kids.push(bar);
@@ -176,7 +182,7 @@ function renderSelTip(): void {
  */
 function maybeShowSelTip(): void {
   const m = selMouse;
-  if (!selEval || !selTip.hidden || !selArmed || !m || !mouseOnSelection(m.x, m.y)) return;
+  if (!selEval?.done || !selTip.hidden || !selArmed || !m || !mouseOnSelection(m.x, m.y)) return;
   renderSelTip();
   const sel = window.getSelection();
   const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];

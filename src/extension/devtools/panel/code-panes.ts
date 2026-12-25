@@ -1,7 +1,7 @@
 /**
  * 两栏代码：分块渲染、高亮、选词、搜索、对齐
  */
-import { codeRendered, refreshBraceHighlight, revealLine, paneSelection, paneCodeText, chunkFilled, paneRow } from '../code-reading.js';
+import { codeRendered, refreshBraceHighlight, revealLine, paneSelection, paneCodeText, paneShows, chunkFilled, paneRow } from '../code-reading.js';
 import { lineStartOffsets } from '../../../core/generator.js';
 import { highlightLines, highlightLinesFrom, unpackState, CODE_CHUNK_ROWS, HIGHLIGHT_MAX_LINES, HIGHLIGHT_START } from '../highlight.js';
 import { codeOriginal, codeRecovered } from './dom.js';
@@ -10,7 +10,7 @@ import { session } from './session.js';
 import { lineForOffset, markSandboxValues } from './semantic-store.js';
 import { hideSelTip } from './selection.js';
 import { inlineDecorators, placeInlineMarker } from './inline-values.js';
-import { CHUNK_WATCH_MIN_ROWS, type ChunkFiller, HIGHLIGHT_MAX_CHARS, PROGRESSIVE_MIN_ROWS, chunkWatchers, codeRowHtml, fillers, paneName, pauseLog, pendingPauseScroll, renderSeqOf, runInBackground } from './pause-rows.js';
+import { CHUNK_WATCH_MIN_ROWS, type ChunkFiller, HIGHLIGHT_MAX_CHARS, PROGRESSIVE_MIN_ROWS, chunkWatchers, codeRowHtml, fillers, openVisible, paneName, pauseLog, pendingPauseScroll, renderSeqOf, runInBackground } from './pause-rows.js';
 
 /**
  * 大文件后台分批上色（2026-11-30）：先按块（CODE_CHUNK_ROWS 行）从头到尾算出带颜色的 HTML（高亮有跨行状态，必须按顺序算），
@@ -151,6 +151,8 @@ function fillChunk(pre: HTMLPreElement, f: ChunkFiller, ci: number): void {
   addWordMarks(chunk);
 }
 export function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }, hl?: Uint8Array): void {
+  // 重新生成出来的和正显示着的一字不差（断点停下时常见：新读到的值没有改变代码）：不重画，滚动位置、选区、折叠、搜索结果都不动
+  if (paneShows(pre, code, fold)) { pauseLog(paneName(pre) + ' render: same'); return; }
   // 重新渲染后旧的搜索高亮已不在页面上
   try { for (const st of Object.values(searchStates)) if (st.pre === pre) { st.matches = []; st.marks = []; st.current = -1; } } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
   pauseLog(paneName(pre) + ' render: h=' + pre.clientHeight + ' top=' + Math.round(pre.scrollTop));
@@ -212,6 +214,7 @@ export function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fol
     codeRendered(pre, code, fold);
   }
   if (!small) highlightLater(pre, lines, hlSeq);
+  openVisible(pre);
   // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。
   // 这一栏的搜索框还开着时，按原来的搜索词在后台重新标出（不跳到第一个匹配，不打断正在看的位置）
   try {
@@ -229,7 +232,7 @@ const WORD_HL = 'ob-word';
  * 现在标着的词。2026-12-05：大文件渐进渲染之后才填上的块、后台上色换掉文字的块，只给这一块补上标记（addWordMarks）；
  * 不在上色结束时整栏重标（qcc 两栏各 10.6 万行，整栏重标一次要 0.4～0.6 秒）
  */
-let wordShown: string | null = null;
+let wordShown: MarkedWord | null = null;
 /** 大文件里已经标过这个词的块。屏幕外的块（cv-off）先不标，靠近可见区时再标：单个字母在一栏里可能有几万处 */
 let wordChunks = new WeakSet<Element>();
 function clearSelHighlights(): void {
@@ -237,10 +240,25 @@ function clearSelHighlights(): void {
   wordChunks = new WeakSet();
   (globalThis as any).CSS?.highlights?.delete(WORD_HL);
 }
-/** root 里 word 的每一处（前后不是标识符字符） */
-function wordRangesIn(root: Node, word: string, out: AbstractRange[]): void {
+/**
+ * part：选中的是一个词的一部分（headers 里的 hea），别的词里的 hea 也标（2026-12-25 用户：「我选中hea，其它hea就不出现阴影了，这个我要求也要出现阴影」）。
+ * 选中的是整个词时照旧只标整个的（选中 u，不标 url 里的 u）
+ */
+export interface MarkedWord { word: string; part: boolean }
+/** 前一个、后一个字符：选区边上还连着标识符字符的，选中的就是词的一部分。只有一个字符的不标：到处都是 */
+export function markedWord(text: string, before: string, after: string): MarkedWord | null {
+  const word = text.trim(), id = /[a-zA-Z0-9_$]/;
+  if (!markableWord(word)) return null;
+  const part = (!/^\s/.test(text) && id.test(before) && id.test(word[0])) || (!/\s$/.test(text) && id.test(after) && id.test(word[word.length - 1]));
+  return part && word.length < 2 ? null : { word, part };
+}
+export function wordPattern({ word, part }: MarkedWord): RegExp {
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
+  return new RegExp(part ? escaped : `(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
+}
+/** root 里 word 的每一处 */
+function wordRangesIn(root: Node, marked: MarkedWord, out: AbstractRange[]): void {
+  const { word } = marked, re = wordPattern(marked);
   // 同上：一个常见名字在两栏里可能出现上万次，用 StaticRange，不让之后每次 DOM 变动都去调整它们
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
@@ -250,7 +268,7 @@ function wordRangesIn(root: Node, word: string, out: AbstractRange[]): void {
     for (let m = re.exec(text); m; m = re.exec(text)) out.push(new StaticRange({ startContainer: tn, startOffset: m.index, endContainer: tn, endOffset: m.index + m[0].length }));
   }
 }
-function highlightWordInPre(pres: HTMLPreElement[], word: string): void {
+function highlightWordInPre(pres: HTMLPreElement[], word: MarkedWord): void {
   const reg = (globalThis as any).CSS?.highlights;
   const HighlightCtor = (globalThis as any).Highlight;
   if (!reg || !HighlightCtor) return;
@@ -291,8 +309,10 @@ export function watchWordSelection(): void {
       clearSelHighlights();
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) return;
-      const word = sel.toString().trim();
-      if (!markableWord(word)) return;
+      // 选区两边紧挨着的字符：同一个词在一个文本节点里
+      const r = sel.getRangeAt(0), beside = (n: Node, i: number): string => (n.nodeType === Node.TEXT_NODE ? (n as Text).data[i] ?? '' : '');
+      const word = markedWord(sel.toString(), beside(r.startContainer, r.startOffset - 1), beside(r.endContainer, r.endOffset));
+      if (!word) return;
       // 在搜索框等输入框里选字不触发代码高亮（否则每次输入都要遍历两栏全部代码）
       const ae = document.activeElement as HTMLElement | null;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
@@ -478,6 +498,7 @@ export function alignPaneTo(to: HTMLPreElement, origin: number, dy: number): boo
   if (panels) panels.dataset.syncHold = '1';
   const pr = to.getBoundingClientRect();
   to.scrollTop += (row.getBoundingClientRect().top - pr.top) - dy;
+  openVisible(to);
   // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
   if (panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
   return true;

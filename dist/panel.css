@@ -15,6 +15,9 @@ body {
   overflow: hidden;
 }
 
+/* 2026-12-25 用户（截图 _0x26218e.low ^= _0x2ba16c）：「这个是什么？有点重叠了」。Cascadia Code 会把 ^=、===、!= 画成一个连在一起的字形，看不出是哪几个字符 */
+body, button, input, select, textarea { font-variant-ligatures: none; }
+
 #app {
   display: flex;
   height: 100vh;

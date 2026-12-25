@@ -16,7 +16,7 @@ import { ONE_SCRIPT_MAX, type RecPoint, cryptoCalls, mixedUp, nestedIn, recPoint
 import { riverRound } from './rounds.js';
 import { cryptoOf, frameScriptOffset } from './field-origin.js';
 import { cookieLifeText, cookieSetBy } from './requests.js';
-import { type StackMark, WATCH_TEXT, holderBeyond, hookedAs, matchCookie, matchHeader, matchQuery, nativeFrameText, outermostHolder, sameParam, vmBelow, vmText } from './native-calls.js';
+import { type StackMark, WATCH_TEXT, frameShown, holderBeyond, hookedAs, matchCookie, matchHeader, matchQuery, nativeFrameText, outermostHolder, sameParam, stackFrames, vmBelow, vmText } from './native-calls.js';
 import { callFrameRow, jumpToFunction, nativeFrameRow } from './code-links.js';
 import { riverMarkers } from './round-section.js';
 
@@ -144,8 +144,9 @@ export async function callStackRows(c: CallRecordRow, marks: { what: string; ver
   if (!first) return { rows: out, place: null };
   if (at) {
     out.push(provHead('info', at.title, '', { hint: '点一行在代码里定位' }));
-    c.frames.slice(0, Math.max(10, at.index + 2)).forEach((fr, i) => out.push(callFrameRow(fr, i === at.index ? at.name + '：' + at.here : i === 0 ? at.self : i < at.index ? at.self.replace(/函数$/, '') + '库里的外层' : '再往上 #' + i, i === at.index)));
-    return { rows: out, place: c.frames[at.index] ?? null };
+    const mark = at.index > 0 ? frameShown(c.frames, at.index) : at.index;
+    for (const { fr, i, no } of stackFrames(c.frames, Math.max(10, at.index + 2), mark)) out.push(callFrameRow(fr, i === mark ? at.name + '：' + at.here : i === 0 ? at.self : i < mark ? at.self.replace(/函数$/, '') + '库里的外层' : '再往上 #' + no, i === mark));
+    return { rows: out, place: c.frames[mark] ?? null };
   }
   const made: { what: string; verb: string; frame: number; inside: boolean }[] = [];
   for (const m of marks) {
@@ -220,14 +221,17 @@ export async function callStackRows(c: CallRecordRow, marks: { what: string; ver
     }
   }
   if (biz < 0) biz = c.frames.length > 1 ? 1 : 0;
+  // 落在代理函数上的：那一句在右栏写在调用它的那一行（2026-12-25）
+  if (biz > 0) biz = frameShown(c.frames, biz);
+  for (const x of made) if (x.frame > 0) { const k = frameShown(c.frames, x.frame); if (k !== x.frame) { x.frame = k; x.inside = false; } }
   const top = made.length ? Math.max(...made.map((x) => x.frame)) : biz;
   out.push(provHead('info', '这次' + word + '调用的调用栈', '', { hint: '点一行在代码里定位；' + word + '位置标在行上' }));
-  c.frames.slice(0, Math.max(10, top + 2)).forEach((fr, i) => {
+  for (const { fr, i, no } of stackFrames(c.frames, Math.max(10, top + 2), top)) {
     const here = made.filter((x) => x.frame === i);
     const tag = here.length ? word + '位置：' + here.map((x) => x.what + (x.inside ? '在这个函数里' : '在这一行') + x.verb).join('，')
-      : !made.length && i === biz ? (produced ? word + '位置：这里调用了它' : word + '位置：这里调用了' + word) : i === 0 ? (produced ? '算出这个值的函数' : word + '函数') : i < top ? (i < biz ? word + '库里的外层' : '原样传下去') : '再往上 #' + i;
+      : !made.length && i === biz ? (produced ? word + '位置：这里调用了它' : word + '位置：这里调用了' + word) : i === 0 ? (produced ? '算出这个值的函数' : word + '函数') : i < top ? (i < biz ? word + '库里的外层' : '原样传下去') : '再往上 #' + no;
     out.push(callFrameRow(fr, tag, here.length > 0 || (!made.length && i === biz)));
-  });
+  }
   return { rows: out, place: c.frames[made.length ? made[0].frame : biz] ?? null };
 }
 /**

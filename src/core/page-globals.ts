@@ -166,6 +166,15 @@ const MAX_CHARS = 4000;
  * 只读地读这些全局变量的表达式（断点处 evaluateOnCallFrame / 不暂停时 Runtime.evaluate，都带 throwOnSideEffect）：
  * 只取全局对象自己的、可写的数据属性，值是字符串、有限数字或布尔；不调用 getter
  */
+/** 要在页面里核对的两边（顶层名字的成员读取、它指向的名字），例如 dd.a 与 CryptoJS */
+export interface AliasPair { left: string; right: string; /** 日志里怎么说这一对；没有时写两边 */ label?: string }
+export const aliasPairKey = (p: AliasPair): string => p.left + ' === ' + p.right;
+/** 每一对各得一个字符：1 相等，0 不相等，? 现在读不到（脚本还没执行到、名字不在全局上、两边都还没有值） */
+export function aliasPairsExpression(pairs: AliasPair[]): string {
+  return '(function(t){return ""' + pairs.map((p) => '+t(function(){return ' + p.left + '},function(){return ' + p.right + '})').join('')
+    + '})(function(a,b){try{var x=a(),y=b();return x===undefined||y===undefined?"?":x===y?"1":"0"}catch(e){return "?"}})';
+}
+
 export function globalValuesExpression(names: string[]): string {
   const safe = names.filter((n) => /^[A-Za-z_$][\w$]*$/.test(n));
   return '(function(n){var g=globalThis,o={};for(var i=0;i<n.length;i++){var d=Object.getOwnPropertyDescriptor(g,n[i]);'

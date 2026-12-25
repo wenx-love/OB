@@ -17,7 +17,7 @@ import { unlistedScripts } from './decoder-list.js';
 import { actionLink, provLine, whyUnsure } from './detail-lines.js';
 import { type LocalOwner, localLanes, localTry, stopLocalWorker } from './local-worker.js';
 import { cdpPosOf, runtimeOf } from './breakpoints.js';
-import { CALL_POINTS_MAX, CRYPTO_CALLS_MAX, type CallRecordEvent, EVAL_PLAN_MAX, NATIVE_CALLS_MAX, ONE_SCRIPT_MAX, PRIM_CALLS_MAX, SHAPE_PER_SCRIPT, SHAPE_POINTS_MAX, TRACE_DEPTH_MAX, TRACE_POINTS_MAX, addWasmMem, callRec, cryptoCalls, inRequests, moveBack, nativeCalls, nativeSeedAsked, pauseNotice, pauseWhyText, pointWhere, primCalls, recAdds, recChannel, recKey, recKeyTo, recPoints, restoreRecordingDispatch, scanBy, scanForRecord, scanWants, stopCallRecording, tracedPoint } from './recording-store.js';
+import { CALL_POINTS_MAX, CRYPTO_CALLS_MAX, type CallRecordEvent, EVAL_PLAN_MAX, NATIVE_CALLS_MAX, ONE_SCRIPT_MAX, PRIM_CALLS_MAX, SHAPE_PER_SCRIPT, SHAPE_POINTS_MAX, TRACE_DEPTH_MAX, TRACE_POINTS_MAX, addWasmMem, askedFns, callRec, cryptoCalls, inRequests, moveBack, nativeCalls, nativeSeedAsked, pauseNotice, pauseWhyText, pointWhere, primCalls, recAdds, recChannel, recKey, recKeyTo, recPoints, restoreRecordingDispatch, scanBy, scanForRecord, scanWants, stopCallRecording, tracedPoint } from './recording-store.js';
 import { frameScriptOffset, modifiedFindings } from './field-origin.js';
 import { recentRequestValues, requests } from './requests.js';
 import { listFrameScripts } from './page-scripts.js';
@@ -322,7 +322,7 @@ export async function startCallRecording(): Promise<void> {
   callRec.note = '';
   updateCallRecBar();
   try {
-    interface Planned { point: CallRecordPoint; key: string; depth: number; pre?: CallRecordFound[]; chain?: ChainArm[]; score?: number; sc?: Script }
+    interface Planned { point: CallRecordPoint; key: string; depth: number; pre?: CallRecordFound[]; chain?: ChainArm[]; score?: number; sc?: Script; asked?: true }
     const say = (text: string): void => { callRec.note = text; updateCallRecBar(); };
     // ① 往里追的起点：写这个字段的函数
     const sf = session.traceSeedsFor;
@@ -395,6 +395,14 @@ export async function startCallRecording(): Promise<void> {
         points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, sc, point: { label: e.label + '（' + scriptLabel(sc) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
       }
     }
+    // 2026-12-25 用户（mashangpa 第 8 题的 OOOoOo）：「我重新记录加密调用还是显示这句话」。点过「复现代码」的，名字和写法认不出是加密函数也记
+    for (const a of askedFns) {
+      const sc = scripts.find((x) => x.url === a.url && x.source === a.source), d = sc && runtimeOf(sc);
+      const fn = sc && d ? (await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: [{ offset: a.offset, mode: 'loc' }] }, 'rec', '记录加密调用：看 ' + shortUrl(sc.url) + ' 里的函数出错'))?.[0] : null;
+      const tp = sc && d && fn ? tracedPoint(sc, d, fn, '函数 ' + (fn.name || '(匿名函数)') + '（' + scriptLabel(sc) + '）') : null, had = tp && points.find((x) => x.key === tp.key);
+      if (had) had.asked = true;
+      else if (tp) { const { resolve: _callees, ...point } = tp.point; points.push({ key: tp.key, depth: -1, sc, asked: true, point: { ...point, kind: 'named' } }); }
+    }
     // ②b 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（不看名字）。停在它们里面时后台往上找调用者（call-recorder.ts 的 climb）
     const shapes: Planned[] = [];
     const knownKeys = new Set(points.map((x) => x.key));
@@ -430,7 +438,7 @@ export async function startCallRecording(): Promise<void> {
     }
     // 写字段的函数在最前；CryptoJS 的入口、名字像的其次，算法内部的函数在后；太多时只留前面的
     const rank: Record<CallRecordPoint['kind'], number> = { traced: 0, helper: 1, named: 2, core: 3, shape: 4 };
-    points.sort((a, b) => rank[a.point.kind] - rank[b.point.kind]);
+    points.sort((a, b) => Number(!!b.asked) - Number(!!a.asked) || rank[a.point.kind] - rank[b.point.kind]);
     const seedKeys = new Set(seeds.map((x) => x.key));
     // 2026-12-14：按写法挑出的函数最多占 SHAPE_POINTS_MAX 个；认出的加密函数少时，空出来的位置给它们
     const entryList = points.filter((x) => !seedKeys.has(x.key));

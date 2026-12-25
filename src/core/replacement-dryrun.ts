@@ -242,9 +242,10 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       // 静态上还要证明 loc 的被调用者在任何一次执行中都只能指向它：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装（见 callee-identity.ts）
       // 2026-12-04 易盾：这个位置的手动记录在断点处核对过解码函数此刻的绑定（GroupValidation.runtimeIdentityLocations）
       const rtChecked = !!g.runtimeIdentityLocations?.some((p) => p.lineNumber === loc.lineNumber && p.columnNumber === loc.columnNumber);
-      const identity = resolveCalleeIdentity(path, fnPath, rtChecked ? { runtimeIdentity: true } : undefined);
+      const idOpts = rtChecked ? { runtimeIdentity: true } : undefined;
+      const identity = resolveCalleeIdentity(path, fnPath, idOpts);
       // 2026-12-01：经包装函数的调用——身份由 resolveWrappedCall 证明，实参按包装函数算出后与记录比较
-      const wrapped = identity.ok ? null : resolveWrappedCall(path, fnPath);
+      const wrapped = identity.ok ? null : resolveWrappedCall(path, fnPath, idOpts);
       if (!identity.ok && !(wrapped && wrapped.ok)) {
         reject(g, loc, [{ code: identity.code, message: identity.message }]);
         continue;
@@ -297,7 +298,8 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       if (feats.notes.some((f) => f.category === 'self-memoization')) notes.push({ code: 'removes-self-memoization', message: '函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认' });
       if (!identity.ok && wrapped && wrapped.ok) notes.push({ code: 'callee-wrapper', message: `被调用者经包装函数 ${wrapped.chain.join(' → ')} 调用被捕获的函数，实参按包装函数算出后与记录一致` });
       else if (identity.ok && identity.via !== 'direct') notes.push({ code: 'callee-' + identity.via, message: `被调用者经 ${identity.chain.join(' → ')} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
-      if (identity.ok && identity.runtimeIdentity) notes.push({ code: 'callee-runtime-identity', message: `${identity.runtimeIdentity}：断点处已核对 ${identity.chain[0]} 此刻指向的就是这个解码函数（定义位置相同）` });
+      const checked = identity.ok ? identity : wrapped && wrapped.ok ? wrapped.root : null;
+      if (checked?.runtimeIdentity) notes.push({ code: 'callee-runtime-identity', message: `${checked.runtimeIdentity}：已在页面里核对 ${(checked.runtimeNames ?? []).join('、')} 此刻指向的就是这个解码函数（定义位置相同）` });
 
       candidates.push({
         groupId: g.id,

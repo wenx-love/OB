@@ -3,7 +3,7 @@
  */
 import { paneCodeText } from '../code-reading.js';
 import { lineStartOffsets } from '../../../core/generator.js';
-import { mapRange } from '../../../core/pos-map.js';
+import { mapRange, type ViewSpot } from '../../../core/pos-map.js';
 import type { ChainResult, ChainRow } from '../../../core/call-chain.js';
 import type { CallRecordFrame } from '../../debugger/types.js';
 import type { Script } from './types.js';
@@ -18,6 +18,7 @@ import { type LocalOwner, localTry } from './local-worker.js';
 import { cdpPosOf, runtimeOf } from './breakpoints.js';
 import { ensurePaneVisible } from './locate.js';
 import { type FnLoc, restoredPosOf } from './selection.js';
+import { followView, lineNow, spotIn, swapText } from './view-spots.js';
 import { type CodeSrc, liveScriptId } from './decrypt-sites.js';
 import { RECOVERED_EMPTY, RECOVERED_PENDING, ensureRestoredView, prefetchRowView } from './restored-view.js';
 import { ONE_SCRIPT_MAX } from './recording-store.js';
@@ -28,7 +29,8 @@ import { listFrameScripts } from './page-scripts.js';
 import { frameSpot, nativeFrameText, scriptLabel } from './native-calls.js';
 
 // ── 跳到函数定义、回到断点（2026-12-01 用户：「悬停发现是个函数，点击一下就定位到那个函数那边，然后通过点击手动断点来回到断点的位置」）──
-export async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
+/** spot：这一处在还原后代码里是哪里（列出来的行写着行号的）：右栏就标那一行 */
+export async function jumpToFunction(loc: FnLoc, fromRight = false, spot?: ViewSpot): Promise<string> {
   const seq = ++session.jumpSeq;
   let ds = discoveredScripts.get(loc.scriptId);
   let sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds!.url && x.source === ds!.source) : scripts.find((x) => x.scriptId === loc.scriptId);
@@ -47,7 +49,7 @@ export async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<str
   const starts = lineStartOffsets(sc.source);
   if (line < 0 || line >= starts.length || col < 0) return '位置不在这个脚本里';
   const offset = starts[line] + col;
-  session.lastJump = { sc, offset, seq, at: Date.now() };
+  session.lastJump = { sc, offset, seq, at: Date.now(), ...(spot ? { spot } : {}) };
   if (session.activeScript !== sc) {
     selectScriptSoon(sc, scriptLi(sc));
     const ok = await waitUntil(() => session.activeScript === sc && paneCodeText(codeOriginal) === ((sc as any)._formatted ?? sc.source), 20000);
@@ -81,7 +83,7 @@ export async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<str
   }
   const showRight = fromRight && typeof sc.recovered === 'string';
   await ensurePaneVisible(showRight ? codeRecovered : codeOriginal);
-  const r = revealOffset(sc, offset);
+  const r = revealOffset(sc, offset, spot);
   return (showRight ? r.right : r.left || r.right) ? '' : '没能在' + (showRight ? '还原后代码' : '两栏') + '里找到这一行';
 }
 export function hookJump(sc: Script, off: number): void {
@@ -105,9 +107,31 @@ export function nativeFrameRow(fr: CallRecordFrame, tag: string, strong: boolean
   row.addEventListener('click', () => jumpToFrame(fr));
   return row;
 }
-export const jumpToFrame = (fr: CallRecordFrame): void => {
-  void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); });
+export const jumpToFrame = (fr: CallRecordFrame, spot?: ViewSpot): void => {
+  void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true, spot).then((why) => { if (why) setStatus('定位：' + why); });
 };
+/** 脚本 sc 原文里的 offset：在代码里定位（scriptId 不给时按现在页面里的那个脚本） */
+function jumpToSource(sc: Script, offset: number, spot?: ViewSpot, what = '', scriptId = liveScriptId(sc) ?? ''): void {
+  const starts = lineStartOffsets(sc.source);
+  let ln = 0;
+  while (ln + 1 < starts.length && starts[ln + 1] <= offset) ln++;
+  const ds = discoveredScripts.get(scriptId);
+  const col = offset - starts[ln] + (ln === 0 ? (ds?.startColumn ?? sc.startColumn ?? 0) : 0);
+  void jumpToFunction({ scriptId, lineNumber: ln + (ds?.startLine ?? sc.startLine ?? 0), columnNumber: col }, true, spot).then((why) => { if (why) setStatus('定位' + what + '：' + why); });
+}
+/**
+ * 原文里的一处在右栏写成什么：位置、那一行的代码、那里的名字（new fn9(…) 的 fn9）、结果写进的地方（x = new fn9(…) 的 x）；没有还原视图、对不到准确位置的给 null。
+ * 2026-12-25 用户（mashangpa 第 10 题）：「哈希计算位置」列的是混淆原文，「好像还是没有完全解混淆」
+ */
+export function placeInView(sc: Script, offset: number): { view: string; at: number; code: string; name: string | null; target: string | null } | null {
+  const pm = restoredPosOf.get(sc), rec = sc.recovered;
+  const m = typeof rec === 'string' && pm ? mapRange(pm, 'input-to-gen', offset, offset + 1, rec) : null;
+  if (!m?.exact || typeof rec !== 'string') return null;
+  const ls = rec.lastIndexOf('\n', m.start - 1) + 1, le = rec.indexOf('\n', m.start);
+  return { view: rec, at: m.start, code: rec.slice(ls, le < 0 ? rec.length : le).trim().slice(0, 240),
+    target: /([\w$]+(?:\.[\w$]+)*)\s*=\s*$/.exec(rec.slice(ls, m.start))?.[1] ?? null,
+    name: /^(?:new\s+|(?:async\s+)?function\s*\*?\s*)?([\w$]+(?:\.[\w$]+)*)\s*\(/.exec(rec.slice(m.start, m.start + 200))?.[1] ?? null };
+}
 /** 记录到的一帧：在哪、那一行的代码；点了在代码里定位 */
 export function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean): HTMLElement {
   const row = document.createElement('div');
@@ -129,27 +153,36 @@ export function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean):
   code.textContent = spot.code;
   row.append(tg, loc, code);
   row.title = '在代码里定位这一行';
-  row.addEventListener('click', () => jumpToFrame(fr));
+  row.addEventListener('click', () => jumpToFrame(fr, spot.view?.spot));
+  // 右栏换了一版（行数、名字变了）：行号和那一行的代码跟着改
+  const v = spot.view;
+  if (v) followView(row, v.sc, [v.spot], ([at], view, line) => { const now = v.inView(view, at, line(at)); loc.textContent = now.text; code.textContent = now.code; });
   const at = frameScriptOffset(fr);
   if (at) { prefetchFormat([at.sc]); prefetchRowView(at.sc, strong); }
   return row;
 }
-/** 代码里一个位置的说明与定位：脚本名、第几行；点了在代码栏里定位（restored：位置是还原后代码里的） */
-export function codeSpot(sc: Script, code: string, offset: number, restored: boolean): { text: string; jump: () => void } {
-  const line = code.slice(0, offset).split('\n').length;
+/** 代码里的一个位置：说明（在哪个脚本第几行）、点了怎么定位；follow：写着这句说明的元素，右栏重新生成以后行号跟着改 */
+export interface CodeSpot { text: string; jump: () => void; follow: <T extends HTMLElement>(el: T) => T }
+/**
+ * 代码里一个位置的说明与定位（restored：位置是还原后代码 code 里的）。what、scriptId：见 jumpToSource。
+ * 位置在这里就认下来：code 是分析开始时的那一版，之后右栏随时会重新生成，点的时候再换算就对不上了
+ */
+export function codeSpot(sc: Script, code: string, offset: number, restored: boolean, what?: string, scriptId?: string): CodeSpot {
+  const spot = restored ? spotIn(sc, code, offset) : null;
+  const name = sc.url && !isInlineScript(sc) ? shortUrl(sc.url) : scriptLabel(sc);
+  const textAt = (line: number): string => name + ' 还原后第 ' + line + ' 行';
+  const text = restored ? textAt((code !== sc.recovered && spot && lineNow(sc, spot)) || code.slice(0, offset).split('\n').length)
+    : name + ' 第 ' + pageLine(sc, code.slice(0, offset).split('\n').length) + ' 行';
   return {
-    text: (sc.url && !isInlineScript(sc) ? shortUrl(sc.url) : scriptLabel(sc)) + (restored ? ' 还原后第 ' + line : ' 第 ' + pageLine(sc, line)) + ' 行',
+    text,
     jump: () => {
-      const pm = restoredPosOf.get(sc);
-      const o = restored && pm ? mapRange(pm, 'gen-to-input', offset, offset + 1, sc.source)?.start ?? -1 : offset;
-      if (o < 0) { setStatus('这一处对不回原文'); return; }
-      const starts = lineStartOffsets(sc.source);
-      let ln = 0;
-      while (ln + 1 < starts.length && starts[ln + 1] <= o) ln++;
-      const scriptId = liveScriptId(sc) ?? '';
-      const ds = discoveredScripts.get(scriptId);
-      const col = o - starts[ln] + (ln === 0 ? (ds?.startColumn ?? sc.startColumn ?? 0) : 0);
-      void jumpToFunction({ scriptId, lineNumber: ln + (ds?.startLine ?? sc.startLine ?? 0), columnNumber: col }, true).then((why) => { if (why) setStatus('定位：' + why); });
+      if (restored && !spot) { setStatus('这一处对不回原文'); return; }
+      jumpToSource(sc, spot ? spot.input : offset, spot ?? undefined, what, scriptId);
+    },
+    follow: (el) => {
+      let shown = text;
+      if (spot) followView(el, sc, [spot], ([at], _code, line) => { const now = textAt(line(at)); if (now !== shown && swapText(el, shown, now)) shown = now; });
+      return el;
     },
   };
 }
@@ -171,6 +204,10 @@ export function codeRow(src: CodeSrc, start: number, end: number, tag: string, w
   row.append(tg, loc, code);
   row.title = '在代码里定位这一行';
   row.addEventListener('click', spot.jump);
+  spot.follow(loc);
+  // 那一段代码也跟着改（右栏给变量改了名）：头尾两处都还在才改
+  const from = src.restored ? spotIn(src.sc, src.code, start) : null, to = src.restored ? spotIn(src.sc, src.code, end - 1) : null;
+  if (from && to) followView(row, src.sc, [from, to], ([a, b], view) => { if (b >= a && b - a < 20_000) code.textContent = view.slice(a, Math.min(b + 1, a + 200)).replace(/\s+/g, ' '); });
   return row;
 }
 /**

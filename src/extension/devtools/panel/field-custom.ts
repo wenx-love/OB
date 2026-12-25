@@ -1,7 +1,6 @@
 /**
  * 自定义算法：搜出来的步骤、循环异或、网站规则
  */
-import { mapRange } from '../../../core/pos-map.js';
 import { requestLabel, type WireField } from '../../../core/semantic-names.js';
 import { type FieldWriter, type RelatedWriter } from '../../../core/field-writers.js';
 import { type CryptoFinding } from '../../../core/crypto-detect.js';
@@ -27,12 +26,12 @@ import { discoveredScripts, isInlineScript, pageLine, scripts } from './script-s
 import { unlistedScripts } from './decoder-list.js';
 import { provClick, provEvidence, provHead, provLine, provLink, stepsBox } from './detail-lines.js';
 import { type LocalOwner, localTry } from './local-worker.js';
-import { restoredPosOf } from './selection.js';
 import { cryptoCalls, nativeCalls, primCalls } from './recording-store.js';
-import { HASH_CALL, frameScriptOffset, lineStartsOfScript, wireFieldsOf } from './field-origin.js';
+import { HASH_CALL, frameScriptOffset, wireFieldsOf } from './field-origin.js';
 import { requests, sameFieldIn } from './requests.js';
 import { scriptLabel } from './native-calls.js';
-import { codeSpot, jumpToFunction } from './code-links.js';
+import { type CodeSpot, codeSpot } from './code-links.js';
+import { notePipe } from './analysis-store.js';
 
 // ── 自定义编码的信封：分段明文 → 循环密钥逐字符异或 → Base64 ──
 /**
@@ -163,22 +162,23 @@ export async function digestPipe(r: NetworkRequestInfo, f: WireField, std: Diges
   const formula = pipelineFormula(root);
   // 有对不上的请求就不用管线：照原来的写法（只说这一个请求重算对上的拼法），别的站点的显示不变
   if (!formula || v.exact < v.n) return null;
+  if (!v.unknown) notePipe(r, f, root, samples);
   const inputs: HTMLElement[] = [];
   if (code) {
     const { call, p } = code;
     const spot = (at: number) => codeSpot(p.sc, p.code, at, p.restored);
     const where = (call.fn?.name ? call.fn.name + ' 里' : '');
     const c0 = spot(call.at);
-    inputs.push(provLink('info', '摘要调用：' + call.callee + '(…) 写在 ' + c0.text + (where ? '（' + where + '）' : '') + '（点这里定位）', '在代码里定位这次摘要调用', c0.jump));
+    inputs.push(c0.follow(provLink('info', '摘要调用：' + call.callee + '(…) 写在 ' + c0.text + (where ? '（' + where + '）' : '') + '（点这里定位）', '在代码里定位这次摘要调用', c0.jump)));
     for (const part of call.parts) {
-      if (part.kind === 'lit') { if (part.text) { const sp = spot(part.at); inputs.push(provLink('info', JSON.stringify(part.text) + '：字面量，写在 ' + sp.text + '（点这里定位）', '在代码里定位这个字面量', sp.jump)); } continue; }
+      if (part.kind === 'lit') { if (part.text) { const sp = spot(part.at); inputs.push(sp.follow(provLink('info', JSON.stringify(part.text) + '：字面量，写在 ' + sp.text + '（点这里定位）', '在代码里定位这个字面量', sp.jump))); } continue; }
       if (part.kind !== 'ref' || !part.field) continue;
       const val = [...first.query, ...first.body].find((q) => q.name === part.field)?.value;
       const fromText = part.source === 'param' ? (call.fn?.name ? call.fn.name + ' 的参数 ' : '函数的参数 ') + part.name
         : part.source === 'time' ? part.name + ' = ' + (part.init ?? '') + '（页面取时' + (val && /^\d{13}$/.test(val) ? (r.time >= Number(val) ? '；这次比发请求早 ' + (r.time - Number(val)) : '；这次比发请求晚 ' + (Number(val) - r.time)) + ' 毫秒' : '') + '）'
           : part.init ? part.name + ' = ' + part.init : '变量 ' + part.name;
       const sp = spot(part.fieldAt ?? part.at);
-      inputs.push(provLink('info', part.field + '：' + fromText + '，作为' + (f.where === 'query' ? '地址参数 ' : '字段 ') + part.field + ' 发出' + (val !== undefined ? '（这次是 ' + JSON.stringify(val.length > 40 ? val.slice(0, 40) + '…' : val) + '）' : '') + '，写在 ' + sp.text + '（点这里定位）', '在代码里定位它', sp.jump));
+      inputs.push(sp.follow(provLink('info', part.field + '：' + fromText + '，作为' + (f.where === 'query' ? '地址参数 ' : '字段 ') + part.field + ' 发出' + (val !== undefined ? '（这次是 ' + JSON.stringify(val.length > 40 ? val.slice(0, 40) + '…' : val) + '）' : '') + '，写在 ' + sp.text + '（点这里定位）', '在代码里定位它', sp.jump)));
     }
   } else {
     // 重算找到的拼法：各个字段这次的值
@@ -230,6 +230,7 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（2026-12-15：不再单为它给记录的入口，这一页分不出的地方不写，见 analyzed）
   if (!st && v.unsure.some((u) => /Base64/.test(u))) session.btoaWanted = f.field;
   if (rl.head) out[0] = rl.head;
+  if (analyzed(v) || rl.head) notePipe(r, f, p.root, samples, p.clocks);
   attachRuleMenu(out[0], rl.menu);
   out.push(...rl.lines);
   return out;
@@ -403,6 +404,7 @@ export async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: 
   if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
   const p: Piped = { root: knownBy(rule, root0, rv), samples, clocks: (rl.run ?? ruleRun(rule.pipeline, samples)).clocks };
   const st = stepLines(p.root, samples, (_, i) => p.clocks[i]);
+  notePipe(r, f, p.root, samples, p.clocks);
   // 2026-12-15 用户：「能分析出来就不要写不确定」：候选规则（存的时候 3 个以上请求逐字对上，只是有这一页分不出的地方）也照定了的写
   const cand = rule.status === 'candidate';
   const head = customAlgorithmHead(rv.n, rl.menu);
@@ -426,28 +428,18 @@ interface Piped { root: IrNode; samples: IrSample[]; clocks: (number | undefined
 /** 按规则写出来的步骤：找到写入位置以后再从代码里看一遍、改写用 */
 export interface RuleShown { p: Piped; head: HTMLElement; box: HTMLElement }
 /** 找到的一处写入，排好了先后的（showFieldProvenance）。rec：算出这个值的那次加密调用经过这一处写入（line），或发生在它所在的函数执行期间（fn） */
-export interface FoundWriter { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; offStack: boolean; pausedIn?: boolean; rec?: 'line' | 'fn' }
+export interface FoundWriter { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; /** 位置所在的那一份代码（restored：还原后的那一版） */ code: string; offStack: boolean; pausedIn?: boolean; rec?: 'line' | 'fn' }
 /** 写入点和取值点分别定位；还原后的偏移不能直接当作原文偏移。 */
-export function jumpToWriter(x: FoundWriter, offset: number, label: string): void {
-  const pm = restoredPosOf.get(x.sc);
-  const o = x.restored ? (pm && mapRange(pm, 'gen-to-input', offset, offset + 1, x.sc.source))?.start ?? -1 : offset;
-  if (o < 0) { setStatus('这一处对不回原文'); return; }
-  const starts = lineStartsOfScript(x.sc);
-  let ln = 0;
-  while (ln + 1 < starts.length && starts[ln + 1] <= o) ln++;
-  const ds = discoveredScripts.get(x.scriptId);
-  const sl = ds?.startLine ?? x.sc.startLine ?? 0;
-  const col = o - starts[ln] + (ln === 0 ? (ds?.startColumn ?? x.sc.startColumn ?? 0) : 0);
-  void jumpToFunction({ scriptId: x.scriptId, lineNumber: ln + sl, columnNumber: col }, true).then((why) => { if (why) setStatus('定位' + label + '：' + why); });
-}
+export const writerSpot = (x: FoundWriter, offset: number, label: string): CodeSpot => codeSpot(x.sc, x.code, offset, x.restored, label, x.scriptId);
 export function headerValueSourceLines(x: FoundWriter): HTMLElement[] {
   const sources = x.w.valueSources;
   if (!sources?.length) return [];
   return sources.map((s, i) => {
     const title = sources.length > 1 ? `取值来源候选 ${i + 1}（静态推断）` : '取值来源（静态推断）';
     const base = !x.restored && s.line === 1 && isInlineScript(x.sc) ? (discoveredScripts.get(x.scriptId)?.startColumn ?? x.sc.startColumn ?? 0) : 0;
-    const where = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' + s.line : ' 第 ' + pageLine(x.sc, s.line)) + ' 行第 ' + (base + s.column + 1) + ' 列';
-    return provLink('info', title + '：' + s.text + ' · ' + where, '点击定位赋值右侧的表达式；静态位置不代表本次一定执行', () => jumpToWriter(x, s.start, '取值来源'));
+    const spot = writerSpot(x, s.start, '取值来源');
+    const where = (x.restored ? spot.text : scriptLabel(x.sc) + ' 第 ' + pageLine(x.sc, s.line) + ' 行') + '第 ' + (base + s.column + 1) + ' 列';
+    return spot.follow(provLink('info', title + '：' + s.text + ' · ' + where, '点击定位赋值右侧的表达式；静态位置不代表本次一定执行', spot.jump));
   });
 }
 /** 全都对上的、和规则是同一条的：这一页没看出来、规则里以前看出来了的（这一步是浏览器自带的 btoa）照规则的写 */
@@ -542,6 +534,11 @@ export function fieldSamples(r: NetworkRequestInfo, f: WireField): IrSample[] {
   }
   return samples;
 }
+/** 一个请求当管线的样本（带地址里原样的写法）：导出签名函数时用 */
+export function irSampleOf(x: NetworkRequestInfo, f: WireField, value: string): IrSample | null {
+  const s = envelopeSampleOf(x, f, value), raw = f.where === 'query' ? rawQueryValue(x.url, f.field) : undefined;
+  return s && { ...s, ...(raw !== undefined ? { raw } : {}) };
+}
 /** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
 export async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[] } = {}, owner: LocalOwner = 'field'): Promise<SearchLead | null> {
   if (given.length < 2) return null;
@@ -571,6 +568,7 @@ export function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchL
   const p: Piped = { root: knownBy(rl.rule, sl.root, v), samples, clocks: sl.clocks };
   const st = stepLines(p.root, samples, (_, i) => p.clocks[i]);
   const settled = analyzed(v) || !!rl.head;
+  if (settled) notePipe(r, f, p.root, samples, p.clocks);
   let head: HTMLElement;
   if (settled) head = customAlgorithmHead(v.n, rl.menu);
   else {

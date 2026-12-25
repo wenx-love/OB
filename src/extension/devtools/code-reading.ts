@@ -1022,6 +1022,13 @@ export function paneFilledRow(pre: HTMLPreElement, line: number): HTMLTableRowEl
   return filledRow(st, line);
 }
 
+/** 这一栏正显示着的就是这份代码，行对应的原文位置、记折叠用的键也一样：不用重新渲染 */
+export function paneShows(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): boolean {
+  const st = states.get(pre), to = fold?.origins ?? null;
+  if (!st || st.code !== code || st.foldKey !== (fold?.key ?? null) || !pre.querySelector('tr.code-row')) return false;
+  return st.origins === to || (!!st.origins && !!to && st.origins.length === to.length && st.origins.every((o, i) => o === to[i]));
+}
+
 /** 这一栏代码的行数（还没渲染代码时为 0）；分块渐进渲染时不等于已经填上的行数 */
 export function paneLineCount(pre: HTMLPreElement): number {
   const st = states.get(pre);

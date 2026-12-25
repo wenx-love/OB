@@ -355,7 +355,7 @@ interface Landing {
   instead: string[];
 }
 
-export function planFinish(ast: File, source: string, call: { start: number; end: number }, decoded: DecodedSpan[]): FinishResult {
+function callPath(ast: File, call: Range): NodePath<t.CallExpression | t.OptionalCallExpression> | null {
   let found: NodePath<t.CallExpression | t.OptionalCallExpression> | null = null;
   traverse(ast as any, {
     enter(p: NodePath) {
@@ -364,8 +364,27 @@ export function planFinish(ast: File, source: string, call: { start: number; end
       if ((p.isCallExpression() || p.isOptionalCallExpression()) && n.start === call.start && n.end === call.end) { found = p as any; p.stop(); }
     },
   } as any);
-  if (!found) return { ok: false, reason: '在原文里没找到这次调用', awaited: false, callee: '' };
-  const site = found as NodePath<t.CallExpression | t.OptionalCallExpression>;
+  return found;
+}
+/**
+ * 这次调用返回的直接存在哪（x = f(…)、var x = f(…)、c.h["m"] = f(…)）：读它的写法、它在哪个函数里（2026-12-25 mashangpa 第 8 题：
+ * return …, config.headers["m"] = OOOoOo(…), config.headers["t"] = …, config.data = …，断点停在最后一段上，m 已经存好了）。
+ * 只说存在哪，不管以后有没有改过（planFinish 才管）：读到的要另外核对
+ */
+export function keptIn(ast: File, source: string, call: Range, decoded: DecodedSpan[]): { read: string; fn: Range } | null {
+  const site = callPath(ast, call), known = new Set(decoded.map((d) => d.start + ':' + d.end));
+  let cur: NodePath | null = site;
+  while (cur?.parentPath?.isParenthesizedExpression()) cur = cur.parentPath;
+  const up = cur?.parentPath, target = up?.isAssignmentExpression() && up.node.operator === '=' && up.node.right === cur!.node ? up.node.left : up?.isVariableDeclarator() ? up.node.id : null;
+  if (!site || !target || !(t.isIdentifier(target) || (t.isMemberExpression(target) && stable(target, (n) => known.has(n.start + ':' + n.end))))) return null;
+  const fn = (site.getFunctionParent()?.node ?? ast.program) as t.Node;
+  return { read: substitute(source, target.start as number, target.end as number, decoded).expression, fn: { start: fn.start as number, end: fn.end as number } };
+}
+
+/** given：只有这几个参数是输入。经混淆器的代理函数调用的（O.f(J.dec, c, t)），第一个参数是被调的函数，不拿来认是不是同一次 */
+export function planFinish(ast: File, source: string, call: { start: number; end: number; given?: number[] }, decoded: DecodedSpan[]): FinishResult {
+  const site = callPath(ast, call);
+  if (!site) return { ok: false, reason: '在原文里没找到这次调用', awaited: false, callee: '' };
   const codeOf = (n: t.Node): string => substitute(source, n.start as number, n.end as number, decoded).expression;
   const known = new Set(decoded.map((d) => d.start + ':' + d.end)), isDecoded = (n: t.Node): boolean => known.has(n.start + ':' + n.end);
   /** 成员的名字：.data、["data"]、[x(724, "(0wh")]（已解码） */
@@ -538,7 +557,7 @@ export function planFinish(ast: File, source: string, call: { start: number; end
   const own = new Map<string, boolean>(), inputs: FinishInput[] = [];
   let proof = true, loose = swallowed ? '它抛异常的时候，页面会换成别的值' : '';
   args.forEach((a, index) => {
-    if (isDecoded(a.node)) return;
+    if (isDecoded(a.node) || (call.given && !call.given.includes(index))) return;
     if (!a.isExpression() || !stable(a.node, isDecoded)) { loose ||= '有的参数是调用时当场算的，和点的时候读到的不一定一样'; return; }
     const at = (q: NodePath): boolean => !decoded.some((d) => d.start <= (q.node.start as number) && d.end >= (q.node.end as number));
     const ids = namesIn(a).filter((q) => at(q) && !(/^(undefined|NaN|Infinity)$/.test(q.node.name) && !q.scope.getBinding(q.node.name))), self = readsOf(a).some((r) => r[0] === 'this');

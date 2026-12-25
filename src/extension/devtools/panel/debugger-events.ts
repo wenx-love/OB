@@ -7,10 +7,10 @@ import { IDLE_GAP_MS, PING_INTERVAL_MS, PING_TIMEOUT_MS, btnRtConnect, btnRtDisc
 import { shortUrl } from './text.js';
 import { rtLog, setStatus } from './log.js';
 import { session } from './session.js';
-import { noteScriptParsed, pauseTrail } from './script-store.js';
+import { discoveredScripts, noteScriptParsed, pauseTrail } from './script-store.js';
 import { antidebugBannerClosed, sendSkipDebuggerSetting } from './semantic-store.js';
 import { bpPending, bpRequest, bpsOnPaneLine, markBreakpointRows, userBreakpoints } from './breakpoints.js';
-import { pauseLog } from './pause-rows.js';
+import { isPauseScript, pauseLog } from './pause-rows.js';
 import { callRec, hooksAsks } from './recording-store.js';
 import { type ChallengePage, challengePages, challengeScripts, onRoundPage, onRoundStage2, riverDoc, riverPages, riverTag, roundBundles } from './rounds.js';
 import { revealPause } from './jump.js';
@@ -19,6 +19,8 @@ import { handleScriptDiscovered, onScriptSourceResponse } from './page-scripts.j
 import { selEvalPauseChanged } from './hover-value.js';
 import { dropCallRecordStart, onCallRecordEvent, onCallRecordResponse, updateCallRecBar } from './call-recording.js';
 import { handlePageReset, onNetworkRequest, onRequestCookies, scheduleRequests } from './request-list.js';
+import { recheckAliasPairs, viewForPause } from './restored-view.js';
+import { carryOn } from './script-flow.js';
 
 export async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): Promise<void> {
   const sc = session.activeScript;
@@ -240,7 +242,7 @@ export function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       if (ev.status === 'disconnected' && ev.error === 'canceled_by_user') session.connectOff = true;
       // 断点下在插件的调试会话里：会话断开，断点也就没了
       if (ev.status !== 'connected' && userBreakpoints.length) { userBreakpoints.length = 0; markBreakpointRows(session.activeScript); }
-      if (ev.status === 'connected') sendSkipDebuggerSetting();
+      if (ev.status === 'connected') sendSkipDebuggerSetting(); else session.evidenceFresh = false;
       updateRtStatusUI();
       if (ev.error) rtLog('error', `状态: ${ev.status} — ${ev.error}`);
       else          rtLog('info', `状态: ${ev.status}`);
@@ -261,7 +263,10 @@ export function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       session.pauseSeq++;
       updateRtPauseUI(ev.info);
       // 2026-12-05 用户：「第二个断点过了好一会才有紫色高亮」。收到暂停就先标出断点行、跳过去；分析完、右栏重算之后会再标一次
-      { const top = ev.info?.callFrames?.[0]; if (top?.location?.scriptId) revealPause({ scriptId: String(top.location.scriptId), location: { lineNumber: top.location.lineNumber ?? 0, columnNumber: top.location.columnNumber ?? 0 } }, true); }
+      { const top = ev.info?.callFrames?.[0]; if (top?.location?.scriptId) carryOn(String(top.location.scriptId));
+        if (top?.location?.scriptId) revealPause({ scriptId: String(top.location.scriptId), location: { lineNumber: top.location.lineNumber ?? 0, columnNumber: top.location.columnNumber ?? 0 } }, true);
+        const live = top && discoveredScripts.get(String(top.location?.scriptId ?? '')), sc = session.activeScript;
+        if (live?.source && sc && isPauseScript(sc)) viewForPause(sc, { scriptId: live.scriptId, source: live.source, url: live.url, startLine: live.startLine, startColumn: live.startColumn }); }
       session.manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
       break;
@@ -285,6 +290,8 @@ export function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtLog('event', '▶ 执行已恢复');
       session.manualPanel?.onResumed();
       selEvalPauseChanged();
+      // 停下时还没执行到的赋值，继续以后才有值
+      setTimeout(() => recheckAliasPairs(false), 300);
       break;
     }
 

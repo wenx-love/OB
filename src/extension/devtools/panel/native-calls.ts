@@ -2,7 +2,7 @@
  * 浏览器自带函数的调用：认出是哪个请求、哪个头、哪个 Cookie
  */
 import { lineStartOffsets } from '../../../core/generator.js';
-import { mapRange } from '../../../core/pos-map.js';
+import { mapRange, viewSpotAt, type ViewSpot } from '../../../core/pos-map.js';
 import { type WireField } from '../../../core/semantic-names.js';
 import { type Atom } from '../../../core/field-verdict.js';
 import { classifyFields } from '../../../core/request-secrets.js';
@@ -15,7 +15,7 @@ import { discoveredScripts, isInlineScript, pageLine } from './script-store.js';
 import { lineForOffset } from './semantic-store.js';
 import { provLine } from './detail-lines.js';
 import { type LocalOwner, localTry } from './local-worker.js';
-import { restoredPosOf } from './selection.js';
+import { restoredPosOf, restoredRemovedOf } from './selection.js';
 import { ENTRY_SCAN_MAX, ONE_SCRIPT_MAX, type RecPoint, TRACE_DEPTH_MAX, callRec, cryptoCalls, mixedUp, nativeCalls, nestedIn, ranIn, recPoints, returnUnseen, unseenLabels } from './recording-store.js';
 import { frameScriptOffset, lineStartsOfScript, wireFieldsOf } from './field-origin.js';
 import { fetchScriptSource } from './page-scripts.js';
@@ -212,7 +212,7 @@ export function chainFrame(c: CallRecordRow, texts: string[], bytes: Uint8Array)
 export const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) + (isInlineScript(sc) ? '（内联脚本）' : '')
   : (sc.scriptId ? 'VM' + sc.scriptId + '（eval 之类生成的，' : '没有地址的脚本（eval 之类生成的，') + sc.source.length.toLocaleString() + ' 个字符）';
 /** 记录到的一帧在哪：脚本、行（有还原视图的写还原后的行；压成一行的脚本写第几列）、函数名，和那一行的代码 */
-export function frameSpot(fr: CallRecordFrame): { text: string; code: string | null } {
+export function frameSpot(fr: CallRecordFrame): { text: string; code: string | null; view?: { sc: Script; spot: ViewSpot; inView: (code: string, at: number, line: number) => { text: string; code: string } } } {
   const fn = fr.functionName || '(匿名函数)';
   const at = frameScriptOffset(fr);
   // 2026-12-06 spa14：WASM 函数的帧：列号是模块里的字节位置，按 DevTools 的写法写成十六进制（Wasm.wasm 0xda）
@@ -225,9 +225,12 @@ export function frameSpot(fr: CallRecordFrame): { text: string; code: string | n
   if (rec !== null && g >= 0) {
     let line = 1;
     for (let i = rec.indexOf('\n'); i >= 0 && i < g; i = rec.indexOf('\n', i + 1)) line++;
-    const ls = rec.lastIndexOf('\n', g - 1) + 1;
-    const le = rec.indexOf('\n', g);
-    return { text: scriptLabel(sc) + ' 还原后第 ' + line + ' 行 · ' + fn, code: rec.slice(ls, le < 0 ? rec.length : le).trim().slice(0, 240) };
+    const inView = (code: string, x: number, ln: number): { text: string; code: string } => {
+      const ls = code.lastIndexOf('\n', x - 1) + 1, le = code.indexOf('\n', x);
+      return { text: scriptLabel(sc) + ' 还原后第 ' + ln + ' 行 · ' + fn, code: code.slice(ls, le < 0 ? code.length : le).trim().slice(0, 240) };
+    };
+    const spot = viewSpotAt(pm!, g);
+    return { ...inView(rec, g, line), ...(spot ? { view: { sc, spot, inView } } : {}) };
   }
   const starts = lineStartsOfScript(sc);
   const ln = lineForOffset(starts, at.offset);
@@ -235,6 +238,35 @@ export function frameSpot(fr: CallRecordFrame): { text: string; code: string | n
   const le = ln >= 0 && ln + 1 < starts.length ? starts[ln + 1] : sc.source.length;
   // 内联脚本的行号按页面（2026-12-15：内联脚本现在也会进列表；和写入位置那几行、「源代码」面板里 HTML 的行号一样）
   return { text: scriptLabel(sc) + ' 第 ' + pageLine(sc, ln + 1) + ' 行' + (le - ls > 500 ? '第 ' + (at.offset - ls + 1) + ' 列' : '') + ' · ' + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, ' ') };
+}
+/**
+ * 2026-12-25 用户（mashangpa 第 10 题，调用栈里一半是 DRJAz、kLqfJ 这种）：混淆器的代理函数（function (a, b) { return a(b); }）在右栏已经内联、删掉了，
+ * 这样的帧没有对应的行，照位置表会指到包着它的函数的第一行。这一帧是不是落在右栏删掉的代码里
+ */
+export function frameGone(fr: CallRecordFrame): boolean {
+  const at = frameScriptOffset(fr), del = at && typeof at.sc.recovered === 'string' ? restoredRemovedOf.get(at.sc) : undefined;
+  if (!at || !del) return false;
+  for (let i = 0; i < del.length; i += 2) if (at.offset >= del[i] && at.offset < del[i + 1]) return true;
+  return false;
+}
+/** 第 k 帧在右栏删掉了的话，往外找到还在的那一帧：代理函数那一句在右栏就写在调用它的那一行。都删掉了的还给 k */
+export function frameShown(frames: CallRecordFrame[], k: number): number {
+  let i = k;
+  while (i < frames.length && frameGone(frames[i])) i++;
+  return i < frames.length ? i : k;
+}
+/** 第 k 帧在列出来的调用栈里是第几帧（右栏删掉的不列、不数） */
+export function frameNo(frames: CallRecordFrame[], k: number): number {
+  const at = frameShown(frames, k);
+  let n = 0;
+  for (let i = 1; i <= at; i++) if (!frameGone(frames[i])) n++;
+  return n || k;
+}
+/** 列出来的调用栈：第 0 帧（加密函数自己）和 keep 总是列，右栏删掉的不列。i 是原来的第几帧，no 是列出来的第几帧 */
+export function stackFrames(frames: CallRecordFrame[], count: number, keep = 0): { fr: CallRecordFrame; i: number; no: number }[] {
+  const out: { fr: CallRecordFrame; i: number; no: number }[] = [];
+  for (let i = 0; i < frames.length && (out.length < count || i <= keep); i++) if (i === 0 || i === keep || !frameGone(frames[i])) out.push({ fr: frames[i], i, no: out.length });
+  return out;
 }
 /** 一个值最早出现在哪一帧：从读到它的那一帧往上，局部变量里还有它的最外面一帧。null：读过的几帧里都有（更上面的没读，定不了） */
 export function outermostHolder(c: CallRecordRow, a: CallValue): { frame: number; names: string[] } | null {
@@ -380,7 +412,7 @@ export function literalNear(c: CallRecordRow, text: string): string | null {
     const at = frameScriptOffset(c.frames[i]);
     if (!at) continue;
     const win = at.sc.source.slice(Math.max(0, at.offset - 600), at.offset + 600);
-    if (['"', "'", '`'].some((q) => win.includes(q + text + q))) return '原样写在' + (i === 0 ? '这个函数' : '调用栈往上第 ' + i + ' 帧') + '那一处的代码里（' + shortUrl(at.sc.url) + ' · ' + (c.frames[i].functionName || '(匿名函数)') + '，见下面的调用栈）';
+    if (['"', "'", '`'].some((q) => win.includes(q + text + q))) return '原样写在' + (i === 0 ? '这个函数' : '调用栈往上第 ' + frameNo(c.frames, i) + ' 帧') + '那一处的代码里（' + shortUrl(at.sc.url) + ' · ' + (c.frames[i].functionName || '(匿名函数)') + '，见下面的调用栈）';
   }
   return null;
 }

@@ -5,11 +5,12 @@ import type { NetworkRequestInfo } from '../../debugger/types.js';
 import { reqDetailEl, reqFilterEl, reqListEl } from './dom.js';
 import { rtLog } from './log.js';
 import { session } from './session.js';
-import { allCandidates, anonSourceFirst, discoveredScripts, docUrls, forgetUnlisted, overflowWaiting } from './script-store.js';
+import { allCandidates, anonSourceFirst, discoveredScripts, docUrls, forgetUnlisted, overflowWaiting, pauseTrail } from './script-store.js';
 import { retiredScriptIds, scheduleDecoderList } from './decoder-list.js';
 import { userBreakpoints } from './breakpoints.js';
 import { showRequestMenu } from './context-menu.js';
-import { cryptoVectorsBy } from './restored-view.js';
+import { clearSemanticEvidence } from './inline-values.js';
+import { aliasPairsBy, cryptoVectorsBy } from './restored-view.js';
 import { callRec, cryptoCalls, nativeCalls, primCalls, scanAheadSoon } from './recording-store.js';
 import { redirectOf, riverDoc, riverTag } from './rounds.js';
 import { analysisClient } from './script-flow.js';
@@ -171,6 +172,11 @@ export function handlePageReset(reason: string): void {
   updateCallRecBar();
   // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
   cryptoVectorsBy.clear();
+  aliasPairsBy.clear();
+  // 断点处读到的值也在这时清：这个通知和「停下了」走同一条通道，一定在新页面的断点之前到（DevTools 的「页面已跳转」会晚到，见 resetForNewDocument）
+  clearSemanticEvidence();
+  pauseTrail.length = 0;
+  session.evidenceFresh = true;
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   forgetUnlisted();
   session.manualPanel?.onPageReset();

@@ -94,3 +94,60 @@ export function mapRange(pairs: Int32Array, dir: MapDir, s: number, e: number, t
   end = closeBrackets(toText, first, end);
   return { start: first, end, exact };
 }
+
+/**
+ * 还原后代码里的一处：它从原文的 input 来，是从那里来的第 nth 个（一个原文位置可以在右栏出现几次），离记号开头 into 个字符。
+ * 还原后代码的偏移只对它自己那一版有用：右栏重新生成（多一行说明、变量改了名）以后要按这个在新的一版里找
+ */
+export interface ViewSpot { input: number; nth: number; into: number }
+export function viewSpotAt(pairs: Int32Array, at: number): ViewSpot | null {
+  let token = -1, input = -1;
+  for (let k = 0; k < pairs.length; k += 2) {
+    const g = pairs[k];
+    if (g <= at && (g > token || (g === token && pairs[k + 1] < input))) { token = g; input = pairs[k + 1]; }
+  }
+  if (token < 0) return null;
+  const before = new Set<number>();
+  for (let k = 0; k < pairs.length; k += 2) if (pairs[k + 1] === input && pairs[k] < token) before.add(pairs[k]);
+  return { input, nth: before.size, into: at - token };
+}
+/** 这几处在这一版里的偏移（只看一遍位置表）；没有了的：-1 */
+export function spotsInView(pairs: Int32Array, spots: ViewSpot[]): number[] {
+  const at = new Map(spots.map((s) => [s.input, new Set<number>()]));
+  for (let k = 0; k < pairs.length; k += 2) at.get(pairs[k + 1])?.add(pairs[k]);
+  return spots.map((s) => {
+    const list = [...at.get(s.input)!].sort((a, b) => a - b);
+    return list.length ? list[Math.min(s.nth, list.length - 1)] + s.into : -1;
+  });
+}
+
+/** 右栏选中的一段对到原文里的哪些地方。only：原文 [start, end) 里显示在右栏的，都在选中的这一段里 */
+export interface PickedSpots { first: number; last: number; only(start: number, end: number): boolean }
+/**
+ * 2026-12-25 用户（mashangpa 第 8 题，右栏选中 str + time + config.data.page，提示「不是一个完整的表达式」）：原文是
+ * O.a(O.b(str, time), config[x][y])，加号是混淆器的代理函数，从第一个名字截到最后一个名字，括号对不上。改按这些地方去找语法节点（selection-eval.ts 的 wholePiece）
+ */
+export function pickedSpots(pairs: Int32Array, s: number, e: number, source: string): PickedSpots | null {
+  const inside = new Set<number>();
+  let first = Infinity, last = -1;
+  for (let k = 0; k < pairs.length; k += 2) {
+    if (pairs[k] < s || pairs[k] >= e) continue;
+    const at = pairs[k + 1];
+    inside.add(at);
+    if (at < first) first = at;
+    if (at > last) last = at;
+  }
+  if (last < 0) return null;
+  // 调用末尾的右括号也有一对，落在选区后面一格，不算没选中的
+  return { first, last, only: (start, end) => { for (let k = 1; k < pairs.length; k += 2) { const at = pairs[k]; if (at >= start && at < end && !inside.has(at) && !/[)\]}]/.test(source[at])) return false; } return true; } };
+}
+
+/**
+ * 函数在还原后代码里的起点。offset：它在原文里的起点（V8 给的是参数前面的括号）。
+ * (s) => … 还原后写成 s => …，括号没有了，照 mapRange 会落到前一个记号上（外面的函数里），改按参数找（2026-12-25，var make = (salt) => (s) => …）
+ */
+export function functionInView(pairs: Int32Array, offset: number, source: string, view: string): number | undefined {
+  const m = mapRange(pairs, 'input-to-gen', offset, offset + 1, view);
+  const open = m?.exact ? null : /^\(\s*(?=[\p{L}_$][\p{L}\p{N}_$]*\s*\)\s*=>)/u.exec(source.slice(offset, offset + 300));
+  return (open ? mapRange(pairs, 'input-to-gen', offset + open[0].length, offset + open[0].length + 1, view) : m)?.start;
+}
