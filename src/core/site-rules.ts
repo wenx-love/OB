@@ -415,6 +415,22 @@ const digestWidth = (n: IrNode): number | null => (n.op === 'slice' ? n.to - n.f
 /** 这一步（和它里面的几层）有没有时间那一步 */
 const hasTime = (n: IrNode): boolean => n.op === 'time' || ('of' in n && hasTime(n.of)) || (n.op === 'concat' && n.parts.some(hasTime));
 
+/**
+ * 2026-12-26：最外面几层只是编码、里面是分组加密的管线：用它的密钥解得开这个值吗。不是这样的管线、值不是这种编码：null（说不上）。
+ * 解不开就是换了密钥；从明文里取时间（timeOfValue）取不出来时，靠它和「时间看不出来」分开
+ */
+export function cipherOpens(root: IrNode, value: string): boolean | null {
+  let n: IrNode = root, v: string | null = value;
+  for (let guard = 0; guard < 8 && v !== null; guard++) {
+    if (n.op === 'cipher') return openText(n, v) !== null;
+    if (n.op === 'base64') { const std: string | null = n.table ? fromTable(v, n.table) : v; v = std === null ? null : unBase64(std, n.url, n.utf8); }
+    else if (n.op === 'hex') v = unHex(v, n.utf8);
+    else if (n.op !== 'urlencode') return null;
+    n = n.of;
+  }
+  return null;
+}
+
 export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): { t: number; node: Extract<IrNode, { op: 'time' }> } | null {
   let n: IrNode = root, v = value;
   for (let guard = 0; guard < 16; guard++) {

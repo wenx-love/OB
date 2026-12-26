@@ -9,7 +9,9 @@ import { detectCharArith, type CharArithConst } from '../../../core/char-arith.j
 import { detectCustomJsonEnvelope } from '../../../core/custom-envelope.js';
 import { groupAlgorithmDetails } from '../algorithm-card.js';
 import { readsTarget, type HashCallSite } from '../../../core/hash-place.js';
-import { type SecretSource } from '../../../core/cipher-search.js';
+import { hexOf } from '../../../core/algo-kit.js';
+import { cipherNo, cipherSpecOf } from '../../../core/cipher-pipeline.js';
+import { keyMaterial, type CipherHit, type KeyMaterial, type SecretSource } from '../../../core/cipher-search.js';
 import type { StringShape } from '../../../core/string-shapes.js';
 import { type DigestResult } from '../../../core/local-analysis.js';
 import type { NetworkRequestInfo } from '../../debugger/types.js';
@@ -31,11 +33,11 @@ import { DIGEST_MARK, DIGEST_PAIRS, type FieldOrigin, HASH_CALL, bodyPlainAtoms,
 import { charArithSamples, recomputeHint, recomputeStep } from './requests.js';
 import { type RecordedVerdict, scriptLabel, stackFrames } from './native-calls.js';
 import { callFrameRow, codePlaceRows, codeSpot, placeInView } from './code-links.js';
-import { withParamOrigins } from './value-origin.js';
+import { secretWritten, withParamOrigins } from './value-origin.js';
 import { cookieTwinLines, envelopeScriptsFor, uuidVerdictLines } from './field-origin-lines.js';
 import { localHitLines } from './decrypt-lines.js';
 import { goneLines, startCallRecording } from './call-recording.js';
-import { noteRecipe } from './analysis-store.js';
+import { noteRecipe, signKey, signNotes } from './analysis-store.js';
 import { type FoundWriter, btoaInCode, cipherPipe, digestPipe, encodedPipe, fieldSamples, leadWith, searchLeadFor, searchLeadLines, writerScripts } from './field-custom.js';
 import { type WasmLead, wasmModuleMatcher } from './field-wasm.js';
 
@@ -73,6 +75,45 @@ export async function noteDigest(r: NetworkRequestInfo, f: WireField, prepared: 
   if (m.std) await digestPipe(r, f, m.std, m.parts ?? [], prepared, alive);
 }
 
+/**
+ * 拿来搜明文怎么拼的几样：写入位置和摘要调用附近的字面量、整数，和脚本里改过的常量（留在 cryptoBy 里）。用户已经点了别的字段：null
+ */
+async function nearConsts(f: WireField, prepared: Prepared[], alive: () => boolean): Promise<{ salts: Atom[]; consts: string[]; changed: CryptoFinding[] } | null> {
+  const salts: Atom[] = [], nums: string[] = [];
+  for (const p of prepared.slice(0, 8)) {
+    await nearLiterals(p, f.value, salts, [], new Map());
+    if (!alive()) return null;
+    const got = await localTry<string[]>({ job: 'num-literals', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
+    if (!alive()) return null;
+    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
+    await cryptoOf(p.sc, p.restored, p.code);
+    if (!alive()) return null;
+  }
+  return { salts, consts: [...salts.map((x) => x.text), ...nums], changed: [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged) };
+}
+/** 至少要这么多个值不同的请求都逐字对上，才写进导出的函数（同 field-custom.ts 的 analyzed） */
+const CIPHER_SAMPLES = 3;
+/**
+ * 2026-12-26（第 1 步留下的第 2 条）：加密方式是对着记录到的调用定下来的分组加密（记录到的参数解开了它，或浏览器自带的 crypto.subtle）：
+ * 面板上照旧不多写；导出这一轮时在这里补成管线——每个请求都用这把密钥解开，明文用请求里的值解释，再加密回去逐字比。
+ * 记录到的密钥、IV 是运行时的值：脚本里写着（原样，或由写入位置附近的字面量算得出）才当成固定的。返回没补成的原因
+ */
+export async function noteCipher(r: NetworkRequestInfo, f: WireField, hit: CipherHit, prepared: Prepared[], alive: () => boolean): Promise<string | void> {
+  const near = await nearConsts(f, prepared, alive);
+  if (!near) return;
+  const made = new Set(keyMaterial(near.salts.map((x) => ({ from: x.label, text: x.text, near: true }))).map((m) => hexOf(m.bytes)));
+  const seen = (m: KeyMaterial): KeyMaterial => ({ ...m, inScript: true }), fixed = (m: KeyMaterial): KeyMaterial => (made.has(hexOf(m.bytes)) || secretWritten(m) ? seen(m) : m);
+  const known: CipherHit = { ...hit, key: fixed(hit.key), iv: hit.iv && fixed(hit.iv) };
+  if (!cipherSpecOf(known)) {
+    if (!cipherSpecOf({ ...hit, key: seen(hit.key), iv: hit.iv && seen(hit.iv) })) return cipherNo(hit);
+    return (cipherSpecOf({ ...known, key: seen(hit.key) }) ? '密钥' : '加密用的 IV ') + '不是脚本里写着的，每次打开页面可能都换';
+  }
+  const smp = fieldSamples(r, f);
+  if (smp.length < CIPHER_SAMPLES) return '要 ' + CIPHER_SAMPLES + ' 个以上带它、值又不同的请求才核对得准，现在只有 ' + smp.length + ' 个：翻页、换条件，让页面多发几个，再导出';
+  await cipherPipe(r, f, known, smp, near.consts, writerScripts(prepared), near.changed);
+  if (!signNotes.has(signKey(r, f))) return '算法和密钥核对上了，没认出明文是怎么由这次请求的参数拼成的';
+}
+
 /** 解开的文本里有没有像摘要的一段（十六进制、Base64，长度是摘要的） */
 export const holdsDigest = (text: string): boolean => (text.match(/[A-Za-z0-9+/_-]{16,}={0,2}/g) ?? []).some((x) => canBeDigest(valueShape(x)));
 /**
@@ -81,17 +122,9 @@ export const holdsDigest = (text: string): boolean => (text.match(/[A-Za-z0-9+/_
 export async function encodedLines(r: NetworkRequestInfo, f: WireField, prepared: Prepared[], alive: () => boolean): Promise<HTMLElement[]> {
   const smp = fieldSamples(r, f);
   if (smp.length < 2) return [];
-  const salts: Atom[] = [], nums: string[] = [];
-  for (const p of prepared.slice(0, 8)) {
-    await nearLiterals(p, f.value, salts, [], new Map());
-    if (!alive()) return [];
-    const got = await localTry<string[]>({ job: 'num-literals', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
-    if (!alive()) return [];
-    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
-    await cryptoOf(p.sc, p.restored, p.code);
-    if (!alive()) return [];
-  }
-  const lines = await encodedPipe(r, f, smp, [...salts.map((x) => x.text), ...nums], writerScripts(prepared), [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged));
+  const near = await nearConsts(f, prepared, alive);
+  if (!near) return [];
+  const lines = await encodedPipe(r, f, smp, near.consts, writerScripts(prepared), near.changed);
   return alive() ? lines : [];
 }
 

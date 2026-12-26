@@ -3,6 +3,7 @@
  */
 import { requestLabel, type WireField } from '../../../core/semantic-names.js';
 import { valueShape, type Atom } from '../../../core/field-verdict.js';
+import { base64Of } from '../../../core/algo-kit.js';
 import { utf8TextOf } from '../../../core/binary-payload.js';
 import { cipherName, type SecretSource, type CipherHit } from '../../../core/cipher-search.js';
 import type { CallSearch, CallValue, TextPart } from '../../../core/crypto-calls.js';
@@ -130,6 +131,16 @@ function paramTexts(m: CipherHit['key']): string[] {
   if (t !== null && /^[\x20-\x7e]+$/.test(t)) out.push(t);
   else out.push(hexText(m.bytes), hexText(m.bytes).toUpperCase());
   return [...new Set(out)].filter((s) => s.length >= 8);
+}
+/**
+ * 2026-12-26：密钥、IV 原样（文字、十六进制、Base64）写在列出的脚本里，原文混淆过的看还原后的代码；短的要带着引号才算。
+ * 只看列出的脚本（列出来的内联脚本也算，和直接从脚本里找到密钥的一样），HTML 别处写着的不算。
+ * 服务器每次打开都换一把的，这里看不出来：导出时拿上一次打开页面的请求核对，解不开就不带（analysis-export.ts 的 pipeSource）
+ */
+export function secretWritten(m: CipherHit['key']): boolean {
+  const b64 = base64Of(m.bytes), hex = hexText(m.bytes), texts = [...new Set([...paramTexts(m), hex, hex.toUpperCase(), b64, b64.replace(/=+$/, '')])];
+  const holds = (code: string | undefined): boolean => !!code && texts.some((t) => (t.length >= 16 ? code.includes(t) : ['"', "'", '`'].some((q) => code.includes(q + t + q))));
+  return scripts.some((sc) => holds(sc.source) || holds(sc.recovered));
 }
 /**
  * lines：刚排好的解密结论（里面有参数框）；r、part：解的是哪个请求的哪一部分（「body Content」「返回内容 (正文)」）；

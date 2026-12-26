@@ -6,6 +6,7 @@ import { mapRange, viewSpotAt, type ViewSpot } from '../../../core/pos-map.js';
 import { type WireField } from '../../../core/semantic-names.js';
 import { type Atom } from '../../../core/field-verdict.js';
 import { classifyFields } from '../../../core/request-secrets.js';
+import type { CipherHit } from '../../../core/cipher-search.js';
 import type { CallValue } from '../../../core/crypto-calls.js';
 import { type VmInterpreterSpot } from '../../../core/local-analysis.js';
 import type { NetworkRequestInfo, CallRecordRow, CallRecordFrame, CallRecordWatch } from '../../debugger/types.js';
@@ -447,6 +448,8 @@ export function jsonSourcesNear(c: CallRecordRow, atoms: Atom[]): { label: strin
   return out;
 }
 export interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean; process?: HTMLElement[];
+  /** 定下来的是分组加密：算法、密钥、IV、明文（面板上已经写了，导出时用，见 noteCipher） */
+  cipher?: CipherHit;
   /**
    * lines 里「加密位置」这一段（标题、调用栈）从第几行起；没有这一段时没有。
    * 2026-12-08 用户：「加密方式要写在加密位置的前面」——这里没定下加密方式时，后面核对出来的加密方式插在这一行前面

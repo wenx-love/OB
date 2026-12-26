@@ -11,6 +11,7 @@ import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2
 import { cipherName, type SecretSource } from '../../../core/cipher-search.js';
 import type { RecordedCall, CallSearch, CallMatch, CallValue, TextPart } from '../../../core/crypto-calls.js';
 import { subtleMatch, type SubtleHit } from '../../../core/subtle-match.js';
+import { subtleCipher } from '../../../core/cipher-pipeline.js';
 import { BINARY_OUTPUT } from '../../../core/crypto-calls.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, type WExpr, type WasmFunc } from '../../../core/wasm-code.js';
 import { type CipherResult } from '../../../core/local-analysis.js';
@@ -261,9 +262,11 @@ const wasmModuleLabel = (fr: CallRecordFrame | undefined, label = ''): string =>
 /**
  * 2026-12-14 《加密位置从值出发》S5：页面把加密交给了浏览器自带的 crypto.subtle。记录到的 encrypt / sign / digest 和 importKey 的实参
  * （call-recorder.ts 的 subtleArgs）在本地按 WebCrypto 重算（core/subtle-match.ts），算出来的字节在这个值里才写：加密方式、密钥、IV、明文。
- * located：前面已经定了加密位置，这里只写加密方式；没定时加密位置是调用 crypto.subtle 的那一行。没对上：空数组；用户已经点了别的字段：null
+ * rec.located：前面已经定了加密位置，这里只写加密方式；没定时加密位置是调用 crypto.subtle 的那一行。没对上：空数组；用户已经点了别的字段：null。
+ * AES 的把密钥、IV、明文留在 rec.cipher 里（导出时用）
  */
-export async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, located: boolean, alive: () => boolean): Promise<HTMLElement[] | null> {
+export async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, rec: RecordedVerdict, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const located = !!rec.located;
   const rows = nativeCalls.filter((c) => typeof c.what === 'string' && c.what.startsWith('subtle-') && c.what !== 'subtle-decrypt' && c.time <= r.time + 300);
   if (!rows.some((c) => c.what !== 'subtle-import')) return [];
   const v = isBinaryString(f.value) ? f.value : f.value.trim();
@@ -271,6 +274,8 @@ export async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, lo
   try { hit = await subtleMatch(v, rows.map((c) => ({ seq: c.seq, time: c.time, what: String(c.what), args: c.args }))); } catch { hit = null; }
   if (!alive()) return null;
   if (!hit) return [];
+  const cipher = subtleCipher(hit);
+  if (cipher) rec.cipher = cipher;
   const call = rows.find((x) => x.seq === hit!.seq);
   const out: HTMLElement[] = [provHead('ok', '加密方式', hit.algo + '（浏览器自带的 crypto.subtle）')];
   const ps: ParamRow[] = [];
@@ -546,6 +551,7 @@ export async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, 
         out.splice(placeAt, 0, ...m);
         placeAt += m.length;
         res.settled = true;
+        res.cipher = h;
       }
     }
     res.located = true;

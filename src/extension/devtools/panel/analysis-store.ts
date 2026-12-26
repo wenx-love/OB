@@ -16,7 +16,7 @@ export interface SignNote { r: NetworkRequestInfo; f: WireField; recipe?: Digest
  * 2026-12-25 用户（zfcg 的 sign 点过、面板写着 MD5，导出件里没有签名函数）：加密方式是对着记录到的加密调用定下来的，面板就不再重算拼法，
  * 这里什么也没记。先记下怎么重算，导出时还没有记到拼法的再算一次
  */
-export interface LaterNote { r: NetworkRequestInfo; f: WireField; run: () => Promise<void> }
+export interface LaterNote { r: NetworkRequestInfo; f: WireField; /** 没补成的可以说明原因，写在导出窗口里 */ run: () => Promise<string | void> }
 export const signLater = new Map<string, LaterNote>();
 const LATER_MAX = 12;
 /** 点开过的一段加密的返回内容：path 是它在返回内容里的位置，value 是密文 */
@@ -43,5 +43,5 @@ export function notePipe(r: NetworkRequestInfo, f: WireField, root: IrNode, samp
 }
 /** 记录加密调用时核对到的 RSA 公钥加密 */
 export function noteRsa(r: NetworkRequestInfo, f: WireField, rsa: RsaRecipe, plain: Map<string, string>): void { const k = signKey(r, f); signLater.delete(k); put(signNotes, k, { r, f, rsa: { ...rsa, plain } }); }
-export function noteLater(r: NetworkRequestInfo, f: WireField, run: () => Promise<void>): void { const k = signKey(r, f); if (!signNotes.has(k)) put(signLater, k, { r, f, run }, LATER_MAX); }
+export function noteLater(r: NetworkRequestInfo, f: WireField, run: LaterNote['run']): void { const k = signKey(r, f); if (!signNotes.has(k)) put(signLater, k, { r, f, run }, LATER_MAX); }
 export function noteDecrypt(r: NetworkRequestInfo, path: string, value: string, hit: CipherHit): void { put(decryptNotes, where(r) + ' ' + path, { r, path, value, hit }); }

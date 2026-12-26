@@ -26184,6 +26184,19 @@ const fullSample = (s) => s && typeof s.path === "string" && Array.isArray(s.que
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const digestWidth = (n) => n.op === "slice" ? n.to - n.from : n.op === "digest" ? n.out === "base64" ? Math.ceil(DIGESTS[n.alg].size / 3) * 4 : DIGESTS[n.alg].size * 2 : null;
 const hasTime = (n) => n.op === "time" || "of" in n && hasTime(n.of) || n.op === "concat" && n.parts.some(hasTime);
+function cipherOpens(root, value) {
+  let n = root, v = value;
+  for (let guard = 0; guard < 8 && v !== null; guard++) {
+    if (n.op === "cipher") return openText(n, v) !== null;
+    if (n.op === "base64") {
+      const std = n.table ? fromTable(v, n.table) : v;
+      v = std === null ? null : unBase64(std, n.url, n.utf8);
+    } else if (n.op === "hex") v = unHex(v, n.utf8);
+    else if (n.op !== "urlencode") return null;
+    n = n.of;
+  }
+  return null;
+}
 function timeOfValue(root, value, sample) {
   let n = root, v = value;
   for (let guard = 0; guard < 16; guard++) {
@@ -36126,6 +36139,31 @@ function cipherSpecOf(h) {
   const iv = h.ivRule === "key" ? h.key.bytes.subarray(0, size2) : h.ivRule === "zero" ? new Uint8Array(size2) : !h.ivRule && h.iv && literal(h.iv) ? h.iv.bytes : null;
   return iv && iv.length === size2 ? { ...base, iv: hexOf$1(iv) } : null;
 }
+function cipherNo(h) {
+  if (h.algo === "RC4" || h.mode === "GCM") return (h.algo === "RC4" ? "RC4" : h.algo + "-GCM") + " 加密的还写不成函数";
+  if (h.derived || h.ivRule === "prefix" || h.padding === "ISO 10126") return (h.derived ? "口令加的盐" : h.ivRule === "prefix" ? "IV " : "填充的字节") + "每次加密都换，同样的明文每次的值都不同，没法拿抓到的请求逐字核对";
+  if (h.compressed) return "明文加密前压缩过，还写不成函数";
+  return h.ivUnknown ? "没找到加密用的 IV" : "明文不是文字，还写不成函数";
+}
+function subtleCipher(h) {
+  const mode = /^AES-(CBC|CTR|GCM)$/.exec(h.algo)?.[1];
+  if (!mode || !h.key) return null;
+  const part = (hex, from) => ({ bytes: hexBytes(hex), how: "字节", source: { from, bytes: hexBytes(hex) } });
+  const iv = h.iv ?? h.counter, plain2 = h.data ? hexBytes(h.data) : new Uint8Array(0);
+  return {
+    algo: "AES",
+    keyBits: h.key.length * 4,
+    mode,
+    padding: mode === "GCM" ? null : mode === "CBC" ? "PKCS7" : "None",
+    input: h.enc === "hex" ? "十六进制" : h.enc === "raw" ? "二进制" : "Base64",
+    inputBytes: h.at + h.out.length / 2,
+    key: part(h.key, "crypto.subtle.importKey 导入的密钥"),
+    iv: iv ? part(iv, "crypto.subtle.encrypt 收到的 IV") : null,
+    ...iv && h.at > 0 && h.prefix.endsWith(iv) ? { ivRule: "prefix" } : {},
+    plain: plain2,
+    text: utf8Text(plain2)
+  };
+}
 const signLater = /* @__PURE__ */ new Map();
 const LATER_MAX = 12;
 const signNotes = /* @__PURE__ */ new Map();
@@ -36803,6 +36841,7 @@ function pipeSource(n, list2) {
   });
   const got = ruleRun(root, had.map((x) => x.s)), solved = got.runtime !== null && got.skew <= got.limit;
   if (solved) root = got.root;
+  if (had.some((x, i) => got.clocks[i] === void 0 && !n.pipe.clocks.has(x.s.value) && cipherOpens(root, x.s.value) === false)) return { no: "同一个接口别的请求里的值用这把密钥解不开：密钥不是固定的" };
   const out = had.flatMap((x, i) => {
     const clock = solved ? got.clocks[i] : n.pipe.clocks.get(x.s.value);
     return clock === void 0 ? [] : [signRequest(x.r, clock)];
@@ -36816,6 +36855,10 @@ async function signerFor(n, anchor, added, others = [], list2 = sameRequests(anc
   if (n.rsa && !heard.includes(anchor)) return { no: "发这次请求时没有记录到它的 RSA 加密：点「记录加密调用」以后让页面再发一次，点新的那一次" };
   for (const x of [n.rsa ? { source: { rsa: n.rsa }, requests: heard.map((r) => ({ ...signRequest(r), plain: n.rsa.plain.get(r.requestId) })) } : null, n.pipe ? pipeSource(n, list2) : null, n.recipe ? { source: { recipe: n.recipe }, requests: list2.map((r) => signRequest(r)) } : null]) {
     if (!x) continue;
+    if ("no" in x) {
+      no = x.no;
+      continue;
+    }
     const d = signerDrafts({ where: n.f.where, path: n.f.path, field: n.f.field }, x.source, x.requests, endpoint, added, others);
     const got = "no" in d ? d : await settle(d.drafts, d.why);
     if ("signer" in got) return got;
@@ -36902,8 +36945,8 @@ async function collectAnalysis(from, added) {
   const enough = Date.now() + LATER_MS;
   for (const n of mine(signLater)) {
     const e = endpointOf(n.r);
-    if (Date.now() < enough) await Promise.race([n.run().catch(() => void 0), new Promise((res) => setTimeout(res, enough - Date.now()))]);
-    if (!signNotes.has(signKey(n.r, n.f))) skipped.push("签名 " + n.f.field + "（" + e.method + " " + e.path + "）：加密方式是对着记录到的调用定的，没认出它的输入是怎么由这次请求的参数拼成的");
+    const why = Date.now() < enough ? await Promise.race([n.run().catch(() => void 0), new Promise((res) => setTimeout(res, enough - Date.now()))]) : void 0;
+    if (!signNotes.has(signKey(n.r, n.f))) skipped.push("签名 " + n.f.field + "（" + e.method + " " + e.path + "）：" + (why || "加密方式是对着记录到的调用定的，没认出它的输入是怎么由这次请求的参数拼成的"));
   }
   const until = Date.now() + CHECK_MS;
   const targets = mine(signNotes).flatMap((n) => [...!sameEndpoint(from, n.r) && endpointOf(from) && sameFieldIn(from, n.r, n.f).length ? [{ n, r: from }] : [], { n, r: n.r }]).sort((a, b) => Number(sameEndpoint(b.r, from)) - Number(sameEndpoint(a.r, from)));
@@ -39412,6 +39455,11 @@ function paramTexts(m) {
   else out.push(hexText(m.bytes), hexText(m.bytes).toUpperCase());
   return [...new Set(out)].filter((s) => s.length >= 8);
 }
+function secretWritten(m) {
+  const b64 = base64Of$2(m.bytes), hex = hexText(m.bytes), texts = [.../* @__PURE__ */ new Set([...paramTexts(m), hex, hex.toUpperCase(), b64, b64.replace(/=+$/, "")])];
+  const holds = (code2) => !!code2 && texts.some((t) => t.length >= 16 ? code2.includes(t) : ['"', "'", "`"].some((q2) => code2.includes(q2 + t + q2)));
+  return scripts.some((sc) => holds(sc.source) || holds(sc.recovered));
+}
 async function withParamOrigins(h, lines, r, part, alive, f) {
   const box = lines.findIndex((x) => x.dataset.role === "params");
   if (box < 0) return true;
@@ -41622,7 +41670,8 @@ const wasmModuleLabel = (fr, label = "") => {
   if (fr && tail && !/^wasm:/.test(fr.url)) return tail;
   return /（([^（）]+)）$/.exec(label)?.[1] ?? "WASM 模块";
 };
-async function subtleVerdictLines(r, f, located, alive) {
+async function subtleVerdictLines(r, f, rec, alive) {
+  const located = !!rec.located;
   const rows = nativeCalls.filter((c) => typeof c.what === "string" && c.what.startsWith("subtle-") && c.what !== "subtle-decrypt" && c.time <= r.time + 300);
   if (!rows.some((c) => c.what !== "subtle-import")) return [];
   const v = isBinaryString(f.value) ? f.value : f.value.trim();
@@ -41634,6 +41683,8 @@ async function subtleVerdictLines(r, f, located, alive) {
   }
   if (!alive()) return null;
   if (!hit) return [];
+  const cipher = subtleCipher(hit);
+  if (cipher) rec.cipher = cipher;
   const call = rows.find((x) => x.seq === hit.seq);
   const out = [provHead("ok", "加密方式", hit.algo + "（浏览器自带的 crypto.subtle）")];
   const ps = [];
@@ -41892,6 +41943,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
         out.splice(placeAt, 0, ...m);
         placeAt += m.length;
         res.settled = true;
+        res.cipher = h;
       }
     }
     res.located = true;
@@ -42575,21 +42627,42 @@ async function noteDigest(r, f, prepared, alive) {
   if (m.recipe) noteRecipe(r, f, m.recipe);
   if (m.std) await digestPipe(r, f, m.std, m.parts ?? [], prepared, alive);
 }
+async function nearConsts(f, prepared, alive) {
+  const salts = [], nums = [];
+  for (const p of prepared.slice(0, 8)) {
+    await nearLiterals(p, f.value, salts, [], /* @__PURE__ */ new Map());
+    if (!alive()) return null;
+    const got = await localTry({ job: "num-literals", code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, "field", "加密方式核对：分析 " + shortUrl(p.sc.url) + " 出错");
+    if (!alive()) return null;
+    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
+    await cryptoOf(p.sc, p.restored, p.code);
+    if (!alive()) return null;
+  }
+  return { salts, consts: [...salts.map((x) => x.text), ...nums], changed: [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged) };
+}
+const CIPHER_SAMPLES = 3;
+async function noteCipher(r, f, hit, prepared, alive) {
+  const near = await nearConsts(f, prepared, alive);
+  if (!near) return;
+  const made = new Set(keyMaterial(near.salts.map((x) => ({ from: x.label, text: x.text, near: true }))).map((m) => hexOf$1(m.bytes)));
+  const seen = (m) => ({ ...m, inScript: true }), fixed2 = (m) => made.has(hexOf$1(m.bytes)) || secretWritten(m) ? seen(m) : m;
+  const known = { ...hit, key: fixed2(hit.key), iv: hit.iv && fixed2(hit.iv) };
+  if (!cipherSpecOf(known)) {
+    if (!cipherSpecOf({ ...hit, key: seen(hit.key), iv: hit.iv && seen(hit.iv) })) return cipherNo(hit);
+    return (cipherSpecOf({ ...known, key: seen(hit.key) }) ? "密钥" : "加密用的 IV ") + "不是脚本里写着的，每次打开页面可能都换";
+  }
+  const smp = fieldSamples(r, f);
+  if (smp.length < CIPHER_SAMPLES) return "要 " + CIPHER_SAMPLES + " 个以上带它、值又不同的请求才核对得准，现在只有 " + smp.length + " 个：翻页、换条件，让页面多发几个，再导出";
+  await cipherPipe(r, f, known, smp, near.consts, writerScripts(prepared), near.changed);
+  if (!signNotes.has(signKey(r, f))) return "算法和密钥核对上了，没认出明文是怎么由这次请求的参数拼成的";
+}
 const holdsDigest = (text) => (text.match(/[A-Za-z0-9+/_-]{16,}={0,2}/g) ?? []).some((x) => canBeDigest(valueShape(x)));
 async function encodedLines(r, f, prepared, alive) {
   const smp = fieldSamples(r, f);
   if (smp.length < 2) return [];
-  const salts = [], nums = [];
-  for (const p of prepared.slice(0, 8)) {
-    await nearLiterals(p, f.value, salts, [], /* @__PURE__ */ new Map());
-    if (!alive()) return [];
-    const got = await localTry({ job: "num-literals", code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, "field", "加密方式核对：分析 " + shortUrl(p.sc.url) + " 出错");
-    if (!alive()) return [];
-    for (const x of got ?? []) if (nums.length < 128 && !nums.includes(x)) nums.push(x);
-    await cryptoOf(p.sc, p.restored, p.code);
-    if (!alive()) return [];
-  }
-  const lines = await encodedPipe(r, f, smp, [...salts.map((x) => x.text), ...nums], writerScripts(prepared), [...cryptoBy.values()].flatMap((c) => c.findings).filter(isChanged));
+  const near = await nearConsts(f, prepared, alive);
+  if (!near) return [];
+  const lines = await encodedPipe(r, f, smp, near.consts, writerScripts(prepared), near.changed);
   return alive() ? lines : [];
 }
 async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progress, why = [], wasm = null, found = []) {
@@ -43067,7 +43140,7 @@ async function showFieldProvenance(r, f, out) {
     verdictAt = recorded.placeAt !== void 0 ? recAt2 + recorded.placeAt : lines.length;
   }
   if (!origin.settled && recorded && !recorded.settled && !sm2Settled) {
-    const sl = await subtleVerdictLines(r, f, !!recorded.located, () => seq === session.provSeq);
+    const sl = await subtleVerdictLines(r, f, recorded, () => seq === session.provSeq);
     if (seq !== session.provSeq || !sl) return;
     if (sl.length) {
       if (recorded.located) {
@@ -43363,7 +43436,10 @@ async function showFieldProvenance(r, f, out) {
     }
   }
   if (seq !== session.provSeq) return;
-  if (recorded?.settled && !origin.settled) noteLater(r, f, () => noteDigest(r, f, prepared, () => true));
+  if (recorded?.settled && !origin.settled) {
+    const hit = recorded.cipher;
+    noteLater(r, f, () => hit ? noteCipher(r, f, hit, prepared, () => true) : noteDigest(r, f, prepared, () => true));
+  }
   const verdictPending = settledEarly ? null : provLine("info", "正在核对「" + f.path + "」的加密方式…");
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
   const hashSlot = settledEarly && !origin.settled && !recorded?.located ? document.createElement("div") : null;

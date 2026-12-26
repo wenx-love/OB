@@ -7,7 +7,7 @@ import { isBinaryString } from '../../../core/binary-payload.js';
 import type { CipherHit, SecretSource } from '../../../core/cipher-search.js';
 import { valueShape } from '../../../core/field-verdict.js';
 import { observedRequest } from '../../../core/observed-request.js';
-import { ruleRun } from '../../../core/site-rules.js';
+import { cipherOpens, ruleRun } from '../../../core/site-rules.js';
 import { chainDrafts, checkCode, decrypterOf, decryptPassed, inputPath, settleSigner, signCalls, signerDrafts, type CheckRow, type Decrypter, type RoundAnalysis, type OtherField, type Signer, type SignerDraft, type SignRequest, type SignSource } from '../../../core/sign-export.js';
 import type { NetworkRequestInfo } from '../../debugger/types.js';
 import { hostOf } from './text.js';
@@ -48,13 +48,17 @@ function sameRequests(anchor: NetworkRequestInfo, n: SignNote): NetworkRequestIn
   }
   return out;
 }
-/** 管线用到时间的，每个请求要有核对用的时钟：能从值里解出来的解，解不出来的用当时搜到的，都没有的请求不拿来核对 */
-function pipeSource(n: SignNote, list: NetworkRequestInfo[]): { source: SignSource; requests: SignRequest[] } | null {
+/**
+ * 管线用到时间的，每个请求要有核对用的时钟：能从值里解出来的解，解不出来的用当时搜到的，都没有的请求不拿来核对。
+ * 2026-12-26：是加密的、用这把密钥根本解不开的不算「时间看不出来」：密钥换过（多半是上一次打开页面时的请求），写成函数下次就不能用了
+ */
+function pipeSource(n: SignNote, list: NetworkRequestInfo[]): { source: SignSource; requests: SignRequest[] } | { no: string } | null {
   let root: IrNode = n.pipe!.root;
   if (!stepsOf(root).some((x) => x.op === 'time')) return { source: { root, unsure: unsureOf(root) }, requests: list.map((x) => signRequest(x)) };
   const had = list.flatMap((r) => { const s = irSampleOf(r, n.f, sameFieldIn(r, n.r, n.f)[0].trim()); return s ? [{ r, s }] : []; });
   const got = ruleRun(root, had.map((x) => x.s)), solved = got.runtime !== null && got.skew <= got.limit;
   if (solved) root = got.root;
+  if (had.some((x, i) => got.clocks[i] === undefined && !n.pipe!.clocks.has(x.s.value) && cipherOpens(root, x.s.value) === false)) return { no: '同一个接口别的请求里的值用这把密钥解不开：密钥不是固定的' };
   const out = had.flatMap((x, i) => { const clock = solved ? got.clocks[i] : n.pipe!.clocks.get(x.s.value); return clock === undefined ? [] : [signRequest(x.r, clock)]; });
   return out.length ? { source: { root, unsure: unsureOf(root) }, requests: out } : null;
 }
@@ -67,6 +71,7 @@ async function signerFor(n: SignNote, anchor: NetworkRequestInfo, added: readonl
   if (n.rsa && !heard.includes(anchor)) return { no: '发这次请求时没有记录到它的 RSA 加密：点「记录加密调用」以后让页面再发一次，点新的那一次' };
   for (const x of [n.rsa ? { source: { rsa: n.rsa }, requests: heard.map((r) => ({ ...signRequest(r), plain: n.rsa!.plain.get(r.requestId)! })) } : null, n.pipe ? pipeSource(n, list) : null, n.recipe ? { source: { recipe: n.recipe }, requests: list.map((r) => signRequest(r)) } : null]) {
     if (!x) continue;
+    if ('no' in x) { no = x.no; continue; }
     const d = signerDrafts({ where: n.f.where, path: n.f.path, field: n.f.field }, x.source, x.requests, endpoint, added, others);
     const got = 'no' in d ? d : await settle(d.drafts, d.why);
     if ('signer' in got) return got;
@@ -154,8 +159,8 @@ export async function collectAnalysis(from: NetworkRequestInfo, added: readonly 
   const enough = Date.now() + LATER_MS;
   for (const n of mine(signLater)) {
     const e = endpointOf(n.r)!;
-    if (Date.now() < enough) await Promise.race([n.run().catch(() => undefined), new Promise<void>((res) => setTimeout(res, enough - Date.now()))]);
-    if (!signNotes.has(signKey(n.r, n.f))) skipped.push('签名 ' + n.f.field + '（' + e.method + ' ' + e.path + '）：加密方式是对着记录到的调用定的，没认出它的输入是怎么由这次请求的参数拼成的');
+    const why = Date.now() < enough ? await Promise.race([n.run().catch(() => undefined), new Promise<void>((res) => setTimeout(res, enough - Date.now()))]) : undefined;
+    if (!signNotes.has(signKey(n.r, n.f))) skipped.push('签名 ' + n.f.field + '（' + e.method + ' ' + e.path + '）：' + (why || '加密方式是对着记录到的调用定的，没认出它的输入是怎么由这次请求的参数拼成的'));
   }
   const until = Date.now() + CHECK_MS;
   // 别的接口上点过的字段，点开的这个接口也带着的：多半是同一种签名，也核对一次

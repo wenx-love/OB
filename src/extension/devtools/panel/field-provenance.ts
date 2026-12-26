@@ -45,7 +45,7 @@ import { goneLines, startCallRecording } from './call-recording.js';
 import { type FoundWriter, type RuleShown, explained, headerValueSourceLines, writerSpot, ruleOnlyLines, ruleStepsByCode, xorLeadFor, xorLeadLines } from './field-custom.js';
 import { wasmLeadFor, wasmWriterLines } from './field-wasm.js';
 import { envelopeLines, recordedVerdictLines, sm2VerdictLines, subtleVerdictLines } from './field-verdict-lines.js';
-import { encodedLines, fieldVerdictLines, hashPlaceLines, holdsDigest, noteDigest } from './standard-verdict.js';
+import { encodedLines, fieldVerdictLines, hashPlaceLines, holdsDigest, noteCipher, noteDigest } from './standard-verdict.js';
 import { noteLater } from './analysis-store.js';
 
 // ── WASM 写的字段 ──
@@ -153,7 +153,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
   // 2026-12-14 S5：加密交给了浏览器自带的 crypto.subtle：记录到的调用在本地按 WebCrypto 重算，算出来的字节在这个值里才算定了。
   // 前面已经定了加密位置的（按写法挑出的函数拼成了这个值），加密方式插在加密位置前面；没定的，连加密位置一起写
   if (!origin.settled && recorded && !recorded.settled && !sm2Settled) {
-    const sl = await subtleVerdictLines(r, f, !!recorded.located, () => seq === session.provSeq);
+    const sl = await subtleVerdictLines(r, f, recorded, () => seq === session.provSeq);
     if (seq !== session.provSeq || !sl) return;
     if (sl.length) {
       if (recorded.located) { lines.splice(verdictAt, 0, ...sl); verdictAt += sl.length; } else lines.push(...sl);
@@ -468,7 +468,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
   }
   if (seq !== session.provSeq) return;
   // 按记录到的调用定下来的：导出这一轮要的拼法还没有，导出时再算
-  if (recorded?.settled && !origin.settled) noteLater(r, f, () => noteDigest(r, f, prepared, () => true));
+  if (recorded?.settled && !origin.settled) { const hit = recorded.cipher; noteLater(r, f, () => (hit ? noteCipher(r, f, hit, prepared, () => true) : noteDigest(r, f, prepared, () => true))); }
   const verdictPending = settledEarly ? null : provLine('info', '正在核对「' + f.path + '」的加密方式…');
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
   // 2026-12-18（match/1）：加密方式已经按规则定了的，真正算摘要的那一处也写在加密方式后面、写入位置上面（见 hashPlaceLines）。值是页面、脚本里写死的不写
