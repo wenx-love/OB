@@ -93,6 +93,7 @@ function usesMember(f: any): boolean {
  * 原文里可能有这个名字：字段名（不分大小写）出现在把转义还原之后的源码里。
  * findFieldWriters 认的每一种写法——对象的键、x.name = …、append / set / setRequestHeader("name", …)、字符串里的 ?name=——
  * 名字都要完整地出现在标识符或字符串里；字符串里可以写成转义（"\x73ign"、"sign"、"\163ign"），所以先把转义还原。
+ * 名字拆成几段拼的（"&si" + "gn"、经过代理函数的 O.a(O.a(u, "&si"), "gn=")）：把两个字符串之间的引号、加号、逗号、右括号去掉再看一遍。
  * 返回 false：原文里一处写入也不会有，不用建语法树去找。数字写的键（{ 0x10: … } 的键是 "16"）、带反斜杠或非 ASCII 的名字不在这里判断，一律 true
  */
 export function sourceMayName(code: string, field: string): boolean {
@@ -107,7 +108,8 @@ export function sourceMayName(code: string, field: string): boolean {
     if (other === '\n' || other === '\r\n' || other === '\r' || other === ' ' || other === ' ') return '';
     return 'nrtbfv'.includes(other) ? ' ' : other;
   }) : code;
-  return text.toLowerCase().includes(field.toLowerCase());
+  const has = (x: string): boolean => x.toLowerCase().includes(field.toLowerCase());
+  return has(text) || has(text.replace(/["'`][\s)]*[+,]\s*["'`]/g, ''));
 }
 
 /**
@@ -137,6 +139,8 @@ function gainOf(ast: File, field: string, ignoreCase: boolean, cookie: boolean):
   const emptyInit = new Set<string>();
   const assigned: { name: string; key: string; value: t.Node }[] = [];
   const aliases = new Map<string, Set<string>>();
+  /** 声明成写死的文字的变量（var k = "t"）：findFieldWriters 认得出，拼接里当成文字 */
+  const texts = new Map<string, Set<string>>();
   let dispatch = false;
   let split = false;
   let numberExprs = 0;
@@ -185,6 +189,10 @@ function gainOf(ast: File, field: string, ignoreCase: boolean, cookie: boolean):
             const k = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'StringLiteral' ? p.key.value : null;
             if (k !== null) addProp(n.id.name, k, p.value);
           }
+        } else if (n.init.type === 'StringLiteral') {
+          let s = texts.get(n.id.name);
+          if (!s) { s = new Set(); texts.set(n.id.name, s); }
+          s.add(n.init.value);
         } else if (n.init.type === 'Identifier') {
           let s = aliases.get(n.id.name);
           if (!s) { s = new Set(); aliases.set(n.id.name, s); }
@@ -341,6 +349,33 @@ function gainOf(ast: File, field: string, ignoreCase: boolean, cookie: boolean):
     if (r === 'many') why = 'many';
     else if (r.some((v) => typeof v === 'string' && inText.test(v))) why = 'query';
   };
+  /**
+   * 2026-12-26（mashangpa 第 10 题）：findFieldWriters 认得隔着别的值拼的名字（url + "&t" + "="），这里跟着认：url + O.a + "="。
+   * 紧挨着的、化简得出文字的几段连起来看；几段全是原文里写着的文字的不算，原文里就找得到
+   */
+  const joined = new Set<any>();
+  const isJoin = (n: any): boolean => (n.type === 'BinaryExpression' && n.operator === '+') || (n.type === 'TemplateLiteral' && n.expressions.length > 0);
+  const joinAt = (root: any): void => {
+    let run: Vals = [''];
+    let derived = false;
+    const put = (r: Vals, fromView: boolean): void => {
+      if (r === null) { if (derived) textAt(run); run = ['']; derived = false; return; }
+      if (r === 'many' || run === 'many' || run!.length * r.length > MAX_VALUES) { why = 'many'; return; }
+      run = [...new Set((run as V[]).flatMap((a) => (r as V[]).map((b) => String(a) + String(b))))];
+      if (fromView) derived = true;
+    };
+    const rest: any[] = [root];
+    while (rest.length && !why) {
+      const n = rest.pop();
+      if (typeof n === 'string') { put([n], false); continue; }
+      const r = n.type === 'Identifier' ? (texts.has(n.name) ? [...texts.get(n.name)!] : null) : ev(n, null);
+      if (r || !isJoin(n)) { put(r, n.type !== 'Identifier' && n.type !== 'StringLiteral'); continue; }
+      joined.add(n);
+      if (n.type === 'BinaryExpression') rest.push(n.right, n.left);
+      else for (let i = n.quasis.length - 1; i >= 0; i--) { rest.push(n.quasis[i].value.cooked ?? n.quasis[i].value.raw); if (i > 0) rest.push(n.expressions[i - 1]); }
+    }
+    if (!why) put(null, false);
+  };
   /** folded：n 在一个整体能化简的表达式里面（那个整体已经看过了） */
   const walk = (n: any, folded: boolean): void => {
     if (why || !n || typeof n.type !== 'string') return;
@@ -350,7 +385,10 @@ function gainOf(ast: File, field: string, ignoreCase: boolean, cookie: boolean):
         if (n.computed) keyAt(n.key);
         break;
       case 'BinaryExpression': case 'ConditionalExpression':
-        if (!folded) { const r = ev(n, null); if (r) { inside = true; textAt(r); } }
+        if (!folded) { const r = ev(n, null); if (r) { inside = true; textAt(r); } else if (isJoin(n) && !joined.has(n)) joinAt(n); }
+        break;
+      case 'TemplateLiteral':
+        if (!folded && isJoin(n) && !joined.has(n)) joinAt(n);
         break;
       case 'MemberExpression': case 'OptionalMemberExpression':
         if (n.computed) keyAt(n.property);

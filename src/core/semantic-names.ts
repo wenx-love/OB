@@ -24,7 +24,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
-import { traverseWhere, walkUp } from './quick-walk.js';
+import { someNode, traverseWhere, walkUp } from './quick-walk.js';
 import type { CdpPosition } from './capture-plan.js';
 
 // ── 请求字段 ──
@@ -266,6 +266,11 @@ export interface SemanticPlanItem {
   facts: string[];
   /** structural 的依据（注释里写在原名后面），缺省为「推测（按代码结构）」 */
   basis?: string;
+  /**
+   * 2026-12-26 用户（mashangpa 第 10 题的 hoo）：「加密函数名为什么没有语义转换」。这是加密函数、名字又看不出意思：声明在脚本顶层也改。
+   * 顶层的函数别的脚本能按名字调用，所以行尾写明页面里仍叫什么；这个脚本自己就按名字用它的（window.hoo、"hoo()"、导出）不改
+   */
+  topLevel?: true;
 }
 
 const WHERE_LABEL: Record<WireWhere, string> = { body: '正文字段', form: '表单字段', query: '查询参数', header: '请求头', cookie: 'Cookie', 'raw-body': '整段正文' };
@@ -525,6 +530,19 @@ function evalBlocks(scopePath: NodePath, name: string, newName?: string): boolea
   return info.unknown || info.names.has(name) || (!!newName && info.names.has(newName));
 }
 
+/** 顶层的名字在这个脚本里还被按名字用到：window.hoo、"hoo()"（onclick、setTimeout 的字符串）、ES 模块导出 */
+function usedByName(ast: File, b: Binding): boolean {
+  if (b.path.parentPath?.isExportDeclaration() || b.path.parentPath?.parentPath?.isExportDeclaration()) return true;
+  const name = b.identifier.name, call = new RegExp('(?:^|[^\\w$.])' + name.replace(/\$/g, '\\$') + '\\s*\\(');
+  return someNode(ast, (n) => {
+    if (n.type === 'StringLiteral') return n.value === name || call.test(n.value);
+    if (n.type === 'TemplateElement') return call.test(n.value.cooked ?? n.value.raw);
+    if ((n.type !== 'MemberExpression' && n.type !== 'OptionalMemberExpression') || !t.isIdentifier(n.object) || !GLOBALS.has(n.object.name)) return false;
+    return !n.computed && t.isIdentifier(n.property, { name });
+  });
+}
+const GLOBALS = new Set(['window', 'self', 'globalThis', 'top', 'parent']);
+
 const SAME_NAME = '原名就是这个名字';
 /**
  * toOriginal：派生源码偏移 → 原文偏移（与还原视图的 mapStart 一致）。
@@ -559,7 +577,9 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     let renamedTo: string | null = null;
     let reason: string | undefined;
     if ((item.status === 'named' || item.status === 'structural') && item.name) {
-      if (b.scope.path.isProgram()) reason = '脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码';
+      const top = b.scope.path.isProgram();
+      if (top && !item.topLevel) reason = '脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码';
+      else if (top && usedByName(ast, b)) reason = '这个脚本里还按名字用到它';
       else if (b.identifier.name !== item.original) reason = '还原视图里这个声明已不是原名';
       else if (evalBlocks(b.scope.path, item.original, item.name)) reason = '作用域里有 eval 或 with，可能按名字引用它';
       else {
@@ -577,7 +597,7 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     const head = reason === SAME_NAME ? (item.status === 'named' ? '' : (item.basis ?? '推测（按代码结构）') + '：') : item.status === 'named'
       ? (renamedTo ? '原名 ' + item.original + '：' : '阅读名 ' + item.name + '（未改名：' + reason + '）：')
       : item.status === 'structural'
-        ? (renamedTo ? '原名 ' + item.original + '，' + (item.basis ?? '推测（按代码结构）') + '：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
+        ? (renamedTo ? '原名 ' + item.original + (b.scope.path.isProgram() ? '（顶层函数，页面和别的脚本里仍是这个名字）' : '') + '，' + (item.basis ?? '推测（按代码结构）') + '：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
         : item.status === 'conflict' ? '不改名，' : '推测，不改名：';
     const note = head + item.facts.join('；');
     t.addComment(b.identifier, 'trailing', NOTE_MARK + out.length, false);

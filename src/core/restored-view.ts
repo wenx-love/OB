@@ -58,6 +58,7 @@ import { detectInterpreters, interpreterNote, handlerNote, kindCounts, handlerKi
 import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
+import { saysNothing } from './digest-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
 import { foldAround } from './substitute-fold.js';
 import { aliasPairKey, readsFreeGlobal, writtenGlobals, type AliasPair, type GlobalValueKind } from './page-globals.js';
@@ -451,7 +452,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 按加密库参数约定起名要在定值替换之前算（替换后 parse("值") 就看不出它来自哪个变量）
   let apiItems: ReturnType<typeof apiRoleNames> = [];
-  try { apiItems = apiRoleNames(ast as any, mapStart); } catch { apiItems = []; }
+  // 算法常量认一次要把整份代码走一遍（3.3 MB 约 1.2 秒）：写说明时接着用这一次的
+  let constants: ReturnType<typeof detectCryptoConstants> | null = null;
+  try { constants = detectCryptoConstants(ast as any); apiItems = apiRoleNames(ast as any, mapStart, constants); } catch { apiItems = []; }
   // 3a. 2026-11-29 用户：「_0x528173 这些定值能直接替换掉吗」。断点时读到值的定值（从未重新赋值、不是形参、声明在只执行一次的 IIFE 里），
   // 把读取它的地方换成值；声明保留（面板在行尾显示值）。只换不会早于赋值执行的位置：嵌套函数里的（IIFE 赋完值后才会被调用——
   // 函数声明会被提升、可能在赋值前就被调用，里面的读取不换），以及同一函数里声明语句之后的。值过长（>120 字符）不换
@@ -685,7 +688,8 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   const apiAt = new Set(apiItems.map((a) => a.declStart));
   const plan: SemanticPlanItem[] = [
     ...plan0.filter((p) => !(p.status === 'structural' && apiAt.has(p.declStart))),
-    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: 'structural' as const, name: a.name, facts: a.facts, basis: '按加密库的参数约定' })),
+    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: 'structural' as const, name: a.name, facts: a.facts, basis: a.digest ? '按代码结构推测' : '按加密库的参数约定',
+      ...(a.fn && opts.readableNames && saysNothing(a.original) ? { topLevel: true as const } : {}) })),
   ].sort((a, b) => a.declStart - b.declStart);
   const semanticRecords = applySemanticNames(ast as any, plan, mapStart);
   for (const rec of semanticRecords) {
@@ -926,7 +930,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     return anchors.get(at);
   };
-  for (const f of detectCryptoConstants(ast as any)) {
+  // 中间代入过值的（断点读到的定值、字段，写死的材料）重新认
+  if (!constants || opts.fixedValues?.length || opts.observedFields?.length || material.applied.length) constants = detectCryptoConstants(ast as any);
+  for (const f of constants) {
     const text = findingNote(f);
     const node = nodeAt(f.anchor);
     if (node) addLineNote(node, lineNotes, text);
@@ -1249,21 +1255,39 @@ function literalNode(value: unknown): t.Expression | null {
   return null;
 }
 
-/** 二元表达式折叠；! 作用于字面量、空数组、空对象时化为布尔值 */
+/**
+ * 二元表达式折叠；! 作用于字面量、空数组、空对象时化为布尔值。
+ * 2026-12-26 用户（mashangpa 第 10 题）：x + "&t" + "=" 合成 x + "&t="。x + 文字 一定是文字，后面再接两段还是一段都一样
+ */
 function foldLiterals(ast: File, out: RawChange[]): void {
   const empty = (n: t.Node): boolean => (n.type === 'ArrayExpression' && n.elements.length === 0) || (n.type === 'ObjectExpression' && n.properties.length === 0);
-  const foldable = (n: any): boolean => n.type === 'BinaryExpression' ? literalOnly(n)
+  const tail = (n: any): boolean => n.type === 'BinaryExpression' && n.operator === '+' && n.left.type === 'BinaryExpression' && n.left.operator === '+' && literalOnly(n.right) && literalOnly(n.left.right);
+  const foldable = (n: any): boolean => n.type === 'BinaryExpression' ? literalOnly(n) || tail(n)
     : n.type === 'UnaryExpression' && n.operator === '!' && (empty(n.argument) || literalOnly(n.argument) || (n.argument.type === 'UnaryExpression' && empty(n.argument.argument)));
   const visitor: TraverseOptions = {
     noScope: true,
-    BinaryExpression(path) {
-      const v = evalLiteral(path);
-      if (!v.ok) return;
-      const next = literalNode(v.value);
-      if (!next) return;
-      record(path, 'fold-literals', compactCode(next), out);
-      path.replaceWith(next);
-      path.skip();
+    BinaryExpression: {
+      enter(path) {
+        const v = evalLiteral(path);
+        if (!v.ok) return;
+        const next = literalNode(v.value);
+        if (!next) return;
+        record(path, 'fold-literals', compactCode(next), out);
+        path.replaceWith(next);
+        path.skip();
+      },
+      // 里面的先折好
+      exit(path) {
+        const n = path.node, l = n.left;
+        if (n.operator !== '+' || !t.isStringLiteral(n.right) || !t.isBinaryExpression(l, { operator: '+' }) || !t.isStringLiteral(l.right) || t.isPrivateName(l.left)) return;
+        const text = t.stringLiteral(l.right.value + n.right.value);
+        text.start = l.right.start; text.end = n.right.end; text.loc = l.right.loc;
+        const next = t.binaryExpression('+', l.left, text);
+        next.start = n.start; next.end = n.end; next.loc = n.loc;
+        record(path, 'fold-literals', compactCode(next), out);
+        path.replaceWith(next);
+        path.skip();
+      },
     },
     UnaryExpression(path) {
       if (path.node.operator !== '!') return;

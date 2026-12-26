@@ -48,10 +48,11 @@ export function plainFieldWrite(text: string, field: string, ignoreCase: boolean
 
 /**
  * 键名里有转义字的写法：'\x6d': …、['\x6d'] = …、"\u006d",。结尾和 plainFieldWrite 一样（: = , ) ] +）。
+ * 2026-12-26（mashangpa 第 10 题）：拼在地址里的也认：'\x26\x74'（"&t"）、'\x26\x74\x3d'（"&t="）。
  * 键名的字全是原样的写法 plainFieldWrite 都认得（引号本身就算它前面那个分隔的字），所以这里认出来的一定带转义字
  */
 export function escapedFieldWrite(text: string, field: string, ignoreCase: boolean): boolean {
-  return hasEscapes(text) && new RegExp('["\'`]' + quotedNameSource(field, ignoreCase) + '["\'`]\\s*(?:[:=,)\\]]|\\+)').test(text);
+  return hasEscapes(text) && new RegExp('["\'`](?:' + quotedNameSource('?') + '|' + quotedNameSource('&') + ')?' + quotedNameSource(field, ignoreCase) + '(?:["\'`]\\s*(?:[:=,)\\]]|\\+)|' + quotedNameSource('=') + ')').test(text);
 }
 
 /**

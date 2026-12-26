@@ -16,6 +16,8 @@ import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import { someNode, traverseWhere } from './quick-walk.js';
 import { parseCode } from './parser.js';
+import { nameDigestFunctions } from './digest-names.js';
+import { detectCryptoConstants, type CryptoFinding } from './crypto-detect.js';
 
 export interface ApiRoleItem {
   /** 声明在原文里的偏移 */
@@ -25,6 +27,10 @@ export interface ApiRoleItem {
   facts: string[];
   /** 定值：从未重新赋值（且不是脚本顶层的全局属性）——断点时读到一次，整个页面期间都成立 */
   constant: boolean;
+  /** 是函数（函数声明，或只赋过一次函数的变量） */
+  fn?: true;
+  /** 摘要函数（digest-names.ts） */
+  digest?: true;
 }
 
 const CIPHERS = new Set(['AES', 'DES', 'TripleDES', 'RC4', 'Rabbit', 'RabbitLegacy', 'SM4']);
@@ -125,9 +131,9 @@ export function evalMayWrite(block: t.Node, name: string): boolean {
 }
 
 /**
- * ast：还原视图的派生 AST；toOriginal：派生偏移 → 原文偏移（只用 exact 的）。
+ * ast：还原视图的派生 AST；toOriginal：派生偏移 → 原文偏移（只用 exact 的）；constants：这份代码里认出的算法常量，已经算过的传进来。
  */
-export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: number; exact: boolean }): ApiRoleItem[] {
+export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: number; exact: boolean }, constants: CryptoFinding[] = detectCryptoConstants(ast)): ApiRoleItem[] {
   const got = new Map<Binding, { names: Set<string>; facts: string[] }>();
   const record = (b: Binding, name: string, fact: string) => {
     let e = got.get(b);
@@ -343,9 +349,22 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
    * 返回的写法不限于 return r、return r.toString()：逗号表达式、赋值、三元、分段拼接、换编码、await、.then 都沿着值看，
    * 每一处来源都看得清（这次的结果，或没有调用的普通值）才算；掺了别的调用的（两种密文拼在一起）不起名
    */
-  const nameFunction = (call: NodePath, fname: string, fact: string, depth = 0): void => {
+  const nameFunction = (call: NodePath, fname: string, fact: string): void => { const b = returning(call); if (b) record(b, fname, fact); };
+  /** 函数的名字绑定（名字又被赋过别的值的不算：那时它就不是这个函数了） */
+  const bindingOf = (fn: NodePath): Binding | undefined => {
+    const p = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) { const b = fn.scope.parent?.getBinding(fn.node.id.name); return b?.path.node === fn.node && b.constantViolations.length === 0 ? b : undefined; }
+    if (p?.isVariableDeclarator() && t.isIdentifier(p.node.id)) { const b = p.scope.getBinding(p.node.id.name); return b && b.constantViolations.length === 0 ? b : undefined; }
+    if (p?.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(p.node.left)) {
+      const b = p.scope.getBinding(p.node.left.name);
+      if (b && definition(b)?.node === fn.node) return b;
+    }
+    return undefined;
+  };
+  /** 返回这次调用的结果（或它换了编码）的那个函数的名字绑定 */
+  const returning = (call: NodePath, depth = 0): Binding | undefined => {
     const fn = call.getFunctionParent();
-    if (!fn || depth > 3) return;
+    if (!fn || depth > 3) return undefined;
     const tgt = resultTarget(call);
     const result = tgt ? tgt.scope.getBinding((tgt.node as t.Identifier).name) : undefined;
     const rets = returnsOf(fn);
@@ -354,18 +373,11 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     const body = fn.node.body;
     const last = t.isBlockStatement(body) ? body.body[body.body.length - 1] : null;
     const atEnd = t.isReturnStatement(last) && rets.some((r, i) => r.node === last.argument && kinds[i] === 'result');
-    if (!atEnd && together(kinds) !== 'result') return;
-    let b: Binding | undefined;
-    const p = fn.parentPath;
-    if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
-    else if (p?.isVariableDeclarator() && t.isIdentifier(p.node.id)) b = p.scope.getBinding(p.node.id.name);
-    else if (p?.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(p.node.left)) {
-      const bb = p.scope.getBinding(p.node.left.name);
-      if (bb && definition(bb)?.node === fn.node) b = bb;
-    }
-    if (b) record(b, fname, fact);
+    if (!atEnd && together(kinds) !== 'result') return undefined;
+    const b = bindingOf(fn), p = fn.parentPath;
+    if (b) return b;
     // importKey(…).then(function (k) { return subtle.encrypt(…) })：结果从 .then 出来，看外面那个函数返不返回它
-    else if (p?.isCallExpression() && p.node.arguments[0] === fn.node && lastName(p.node.callee) === 'then') nameFunction(p, fname, fact, depth + 1);
+    return p?.isCallExpression() && p.node.arguments[0] === fn.node && lastName(p.node.callee) === 'then' ? returning(p, depth + 1) : undefined;
   };
 
   /** result：就是这次加解密的结果（或它换了编码）；plain：没有调用的普通值；other：掺了别的 */
@@ -759,12 +771,17 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     }
   }
 
+  // 已经按加解密起了名的函数不再按摘要起
+  const ciphers = new Set(got.keys()), digests = new Set<Binding>();
+  nameDigestFunctions(ast, constants, { bindingOf, returning, lastName, converts: (n) => CONVERT.test(n), record: (b, name, fact) => { if (!ciphers.has(b)) { record(b, name, fact); digests.add(b); } } });
+
+  const isFn = (b: Binding): boolean => (b.path.isFunctionDeclaration() && b.constantViolations.length === 0) || !!definition(b)?.isFunction();
   const out: ApiRoleItem[] = [];
   for (const [b, e] of got) {
     if (e.names.size !== 1 || typeof b.identifier.start !== 'number') continue;
     const o = toOriginal(b.identifier.start);
     if (!o.exact) continue;
-    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b), ...(isFn(b) ? { fn: true as const } : {}), ...(digests.has(b) ? { digest: true as const } : {}) });
   }
   return out.sort((a, b) => a.declStart - b.declStart);
 }

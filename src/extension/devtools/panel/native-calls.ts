@@ -212,6 +212,16 @@ export function chainFrame(c: CallRecordRow, texts: string[], bytes: Uint8Array)
 /** 左侧列表里的脚本叫什么：没有地址的（eval、new Function 生成的）写明，不留空 */
 export const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) + (isInlineScript(sc) ? '（内联脚本）' : '')
   : (sc.scriptId ? 'VM' + sc.scriptId + '（eval 之类生成的，' : '没有地址的脚本（eval 之类生成的，') + sc.source.length.toLocaleString() + ' 个字符）';
+/**
+ * 这一帧的函数在右栏里叫什么（2026-12-26 mashangpa 第 10 题：hoo 在右栏叫 sha256Hash）：右栏改过名的写右栏的名字，后面注明页面里的原名。
+ * 同一个原名在几个函数里都有的，取这一帧前面最近的那个声明
+ */
+function nameInView(sc: Script, fn: string, offset: number): string {
+  let hit: { renamedTo: string; declStart: number } | null = null;
+  for (const r of ((sc as any)._semanticRenames ?? []) as { original: string; renamedTo: string; declStart: number }[])
+    if (r.original === fn && (!hit || (r.declStart <= offset && (hit.declStart > offset || r.declStart > hit.declStart)))) hit = r;
+  return hit ? hit.renamedTo + '（原名 ' + fn + '）' : fn;
+}
 /** 记录到的一帧在哪：脚本、行（有还原视图的写还原后的行；压成一行的脚本写第几列）、函数名，和那一行的代码 */
 export function frameSpot(fr: CallRecordFrame): { text: string; code: string | null; view?: { sc: Script; spot: ViewSpot; inView: (code: string, at: number, line: number) => { text: string; code: string } } } {
   const fn = fr.functionName || '(匿名函数)';
@@ -228,7 +238,7 @@ export function frameSpot(fr: CallRecordFrame): { text: string; code: string | n
     for (let i = rec.indexOf('\n'); i >= 0 && i < g; i = rec.indexOf('\n', i + 1)) line++;
     const inView = (code: string, x: number, ln: number): { text: string; code: string } => {
       const ls = code.lastIndexOf('\n', x - 1) + 1, le = code.indexOf('\n', x);
-      return { text: scriptLabel(sc) + ' 还原后第 ' + ln + ' 行 · ' + fn, code: code.slice(ls, le < 0 ? code.length : le).trim().slice(0, 240) };
+      return { text: scriptLabel(sc) + ' 还原后第 ' + ln + ' 行 · ' + nameInView(sc, fn, at.offset), code: code.slice(ls, le < 0 ? code.length : le).trim().slice(0, 240) };
     };
     const spot = viewSpotAt(pm!, g);
     return { ...inView(rec, g, line), ...(spot ? { view: { sc, spot, inView } } : {}) };
