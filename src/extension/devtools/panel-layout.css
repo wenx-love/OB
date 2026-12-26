@@ -253,6 +253,8 @@ body { overflow: hidden; }
 .req-writer:hover { background: rgba(127, 127, 127, 0.12); }
 .req-writer.role-last { background: #eef6ee; box-shadow: inset 2px 0 0 #4aa564; }
 .req-writer .req-loc { flex: none; color: #57606a; }
+.req-writers-more > summary { padding: 4px 6px; color: #57606a; cursor: pointer; }
+.req-writers-more > summary:hover { text-decoration: underline; }
 
 /* 2026-12-05 用户：返回内容显示不下的用省略号，不要滚动条。收起时每行不换行、超出的截成省略号（行数由 bodyBlock 限制）。
    点一下展开：自动换行，内容在固定高度的框里用框自己的滚动条看（用户：「在固定的框内展开用滚动条滚动就行了，不要滚动外面的滚动条」）；滚到头不带着外面的面板滚 */

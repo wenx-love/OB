@@ -56,6 +56,16 @@ export interface FieldWriter {
    * join：在这里拼起来（obj.m = val2 + "丨" + val / 1000、`${a}|${b}`、[a, b].join(…)）。别的（函数调用、字面量……）不给
    */
   value?: 'read' | 'join';
+  /**
+   * 2026-12-26（mashangpa 第 10 题的 t）：写进去的值是哪个式子算出来的。写的是变量时（_pa = OOOO(url); url = url + "&t=" + _pa），是同一个函数里唯一一次给它赋值的那一处
+   * （整个赋值：代理函数内联以后，记录到的位置会对到变量名和等号中间），name 是变量名。记录到的加密调用经过这里，写进去的就是它算出的值。
+   * 写的是变量的一个属性（网易云：var r = window.asrsea(…); { params: r.encText }）、解构出来的，也找到给它赋值的那一处
+   */
+  valueAt?: { start: number; end: number; name?: string };
+  /** 2026-12-26（网易云的 params）：写在对象字面量里的（{ params: …, encSecKey: … }）：这个对象有哪些字段（按写的先后）。有展开、有算出来的名字的不给 */
+  siblings?: string[];
+  /** 名字是几段拼起来的，其中拼接用的代理函数（O[f(222)](a, b)）还没解码：按写法认的，解码以后才确定 */
+  undecoded?: true;
 }
 
 function writtenValue(node: t.Node): t.Node | undefined {
@@ -273,6 +283,192 @@ function constString(at: NodePath, n: t.Node | null | undefined): { value: strin
   return { value, name: n.name, start: d.start, end: d.end };
 }
 
+/** swap：反过来加。known：是不是相加已经确定；false：中间有还没解码的名字，按写法认的 */
+interface Adds { swap: boolean; known: boolean }
+const addsMemo = new WeakMap<t.Node, Adds | null>();
+/** 只把两个参数加起来的函数：return a + b，或者转手交给另一个这样的函数（混淆器里层的代理调用外层的：var f = g; return P[f(1)](a, b)） */
+function addsArgs(f: NodePath, depth: number): Adds | null {
+  const n = f.node;
+  if (!t.isFunction(n) || n.async || n.generator || n.params.length !== 2 || depth > 4) return null;
+  const got = addsMemo.get(n);
+  if (got !== undefined) return got;
+  addsMemo.set(n, null);
+  const [a, b] = n.params;
+  let e = f.get('body') as unknown as NodePath;
+  if (e.isBlockStatement()) {
+    const st = e.get('body') as unknown as NodePath[], last = st[st.length - 1];
+    if (!last?.isReturnStatement() || !st.slice(0, -1).every((x) => x.isVariableDeclaration() && x.node.declarations.every((d) => t.isIdentifier(d.id) && t.isIdentifier(d.init)))) return null;
+    e = last.get('argument') as unknown as NodePath;
+  }
+  if (!e.node || !t.isIdentifier(a) || !t.isIdentifier(b) || a.name === b.name) return null;
+  const inner: Adds | null = e.isBinaryExpression({ operator: '+' }) ? { swap: false, known: true } : e.isCallExpression() ? addCall(e, depth + 1) : null;
+  const [x, y] = e.isBinaryExpression() ? [e.node.left, e.node.right] : e.isCallExpression() ? e.node.arguments : [];
+  if (!inner || !t.isIdentifier(x) || !t.isIdentifier(y)) return null;
+  const same = x.name === a.name && y.name === b.name;
+  if (!same && !(x.name === b.name && y.name === a.name)) return null;
+  const out = { swap: inner.swap === same, known: inner.known };
+  addsMemo.set(n, out);
+  return out;
+}
+/**
+ * 这次调用是不是只把两个参数加起来：混淆器的代理函数 O.k(a, b)，或者直接叫名字的 add(a, b)。
+ * O[f(222)](a, b) 的键还没解码的：O 里有这样的函数就算，known 为 false（参数是 x + "&t" 和 "=" 这样的文字，除了相加没有别的用处）
+ */
+function addCall(p: NodePath, depth = 0): Adds | null {
+  const n = p.node;
+  if (!t.isCallExpression(n) || n.arguments.length !== 2) return null;
+  const c = n.callee, id = t.isIdentifier(c) ? c : t.isMemberExpression(c) && t.isIdentifier(c.object) ? c.object : null, b = id && p.scope.getBinding(id.name);
+  if (!b || b.constantViolations.length) return null;
+  const init = b.path.isVariableDeclarator() ? b.path.get('init') as unknown as NodePath : b.path;
+  if (c === id) return addsArgs(init, depth);
+  if (!t.isMemberExpression(c) || !init.isObjectExpression()) return null;
+  const key = keyOf(c.property, c.computed) ?? constString(p, c.property)?.value ?? null;
+  for (const q of init.get('properties') as unknown as NodePath[]) {
+    if (q.isSpreadElement() || (key !== null && keyOf((q.node as t.ObjectProperty).key, (q.node as t.ObjectProperty).computed) !== key)) continue;
+    const r = addsArgs(q.isObjectMethod() ? q : q.get('value') as unknown as NodePath, depth);
+    if (r && (key !== null || !r.swap)) return { swap: r.swap, known: r.known && key !== null };
+    if (key !== null) return null;
+  }
+  return null;
+}
+/** 拼接里的一段：写死的文字，或者别的值（text 为 null）。at：它在代码里的哪个节点 */
+interface Piece { text: string | null; at: NodePath; via?: NonNullable<ReturnType<typeof constString>> }
+interface Joined { pieces: Piece[]; undecoded: boolean }
+/** 包着 p 的整个拼接：+、模板字符串、只做加法的代理函数 */
+function joinRoot(p: NodePath): NodePath {
+  for (let q = p; ; ) {
+    const par: NodePath | null = q.parentPath;
+    if (!par || !(par.isBinaryExpression({ operator: '+' }) || par.isParenthesizedExpression() || par.isTemplateLiteral() || (par.isCallExpression() && q.listKey === 'arguments' && addCall(par)))) return q;
+    q = par;
+  }
+}
+/** 拼接按先后拆成一段一段 */
+function joinPieces(root: NodePath): Joined {
+  const out: Joined = { pieces: [], undecoded: false };
+  const visit = (start: NodePath): void => {
+    // 连加几千项的左边很深：左边用循环，不用递归
+    const rights: NodePath[] = [];
+    let p = start;
+    for (;;) {
+      if (p.isParenthesizedExpression()) p = p.get('expression') as unknown as NodePath;
+      else if (p.isBinaryExpression({ operator: '+' })) { rights.push(p.get('right') as unknown as NodePath); p = p.get('left') as unknown as NodePath; }
+      else break;
+    }
+    const n = p.node, call = addCall(p);
+    if (t.isStringLiteral(n)) out.pieces.push({ text: n.value, at: p });
+    else if (t.isTemplateLiteral(n)) {
+      const es = p.get('expressions') as unknown as NodePath[];
+      (p.get('quasis') as unknown as NodePath<t.TemplateElement>[]).forEach((q, i) => {
+        out.pieces.push({ text: q.node.value.cooked ?? q.node.value.raw, at: q });
+        if (es[i]) visit(es[i]);
+      });
+    } else if (call) {
+      if (!call.known) out.undecoded = true;
+      const [a, b] = p.get('arguments') as unknown as NodePath[];
+      visit(call.swap ? b : a); visit(call.swap ? a : b);
+    } else {
+      const via = constString(p, n);
+      out.pieces.push(via ? { text: via.value, at: p, via } : { text: null, at: p });
+    }
+    while (rights.length) visit(rights.pop()!);
+  };
+  visit(root);
+  return out;
+}
+/** 拼接里紧挨着的几段文字连起来以后，re 对上的地方：从哪一段到哪一段，后面紧接着的值（中间还有别的文字的没有） */
+function matchJoined(j: Joined, re: RegExp): { first: Piece; last: Piece; value: NodePath | null }[] {
+  const out: { first: Piece; last: Piece; value: NodePath | null }[] = [], all = new RegExp(re.source, re.flags.replace('g', '') + 'g'), ps = j.pieces;
+  for (let i = 0; i < ps.length; ) {
+    if (ps[i].text === null) { i++; continue; }
+    let k = i, text = '';
+    const ends: number[] = [];
+    for (; k < ps.length && ps[k].text !== null; k++) ends.push((text += ps[k].text).length);
+    for (const m of text.matchAll(all)) {
+      const stop = m.index + m[0].length, a = ends.findIndex((e) => e > m.index), b = ends.findIndex((e) => e >= stop);
+      out.push({ first: ps[i + a], last: ps[i + b], value: stop === text.length && k < ps.length ? ps[k].at : null });
+    }
+    i = k;
+  }
+  return out;
+}
+
+/** a.b.c、a["b"]：每一层的名字都是写死的，给最左边的标识符；不是这种给 null */
+function memberRoot(p: NodePath): NodePath<t.Identifier> | null {
+  let q: NodePath = p;
+  while (q.isMemberExpression()) {
+    if (keyOf(q.node.property, q.node.computed) === null) return null;
+    q = q.get('object') as unknown as NodePath;
+  }
+  return q !== p && q.isIdentifier() ? (q as unknown as NodePath<t.Identifier>) : null;
+}
+/** 只换写法、不改内容的（发出去以后解开还是原来的值）：encodeURIComponent(r.encText) */
+const SAME_VALUE = new Set(['encodeURIComponent', 'encodeURI', 'String']);
+
+/**
+ * 这个值是哪个式子算出来的（见 FieldWriter.valueAt）：变量的，找同一个函数里唯一一次给它赋的值；
+ * 变量的一个属性（r.encText）：同一个函数里给这个属性赋过值的（唯一一次）是那一处，没有的是给变量 r 赋值的那一处
+ */
+function valueSource(value: NodePath | null | undefined): FieldWriter['valueAt'] {
+  let v = value, name: string | undefined, whole: NodePath | null = null;
+  for (let i = 0; v?.node && i < 6; i++) {
+    while (v.isParenthesizedExpression()) v = v.get('expression') as unknown as NodePath;
+    if (v.isCallExpression()) {
+      const c = v.node.callee, a: NodePath = v.get('arguments')[0] as unknown as NodePath;
+      if (!t.isIdentifier(c) || !SAME_VALUE.has(c.name) || v.node.arguments.length !== 1 || v.scope.hasBinding(c.name, true) || !(a.isIdentifier() || memberRoot(a))) break;
+      v = a;
+      continue;
+    }
+    const from: NodePath = v, root = memberRoot(from);
+    if (!from.isIdentifier() && !root) break;
+    const fn: NodePath | null = from.getFunctionParent(), body: NodePath | null = fn ?? from.findParent((p) => p.isProgram());
+    if (root) {
+      const own: NodePath[] = [];
+      let odd = false;
+      body?.traverse({ AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+        if (!t.isNodesEquivalent(p.node.left, from.node) || p.scope.getBinding(root.node.name) !== root.scope.getBinding(root.node.name)) return;
+        if (p.node.operator === '=' && p.getFunctionParent()?.node === fn?.node) own.push(p as unknown as NodePath); else odd = true;
+      } } as any);
+      if (odd || own.length > 1) return undefined;
+      if (own.length) { name ??= (function text(n: any): string { return t.isIdentifier(n) ? n.name : text(n.object) + '.' + keyOf(n.property, n.computed); })(from.node); whole = own[0]; v = whole.get('right') as unknown as NodePath; continue; }
+    }
+    const idAt: NodePath = root ?? from, id = (idAt.node as t.Identifier).name, b = idAt.scope.getBinding(id), set: NodePath[] = [];
+    let odd = false;
+    const take = (p: NodePath): void => {
+      if (p.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(p.node.left, { name: id })) set.push(p);
+      else odd = true;
+    };
+    if (b) {
+      if (!b.path.isVariableDeclarator() || b.path.getFunctionParent()?.node !== fn?.node) { if (root) break; return undefined; }
+      // 解构出来的（const { encText: p } = enc(x)）：算出它的是等号右边
+      if (b.path.node.init) set.push(b.path);
+      b.constantViolations.forEach(take);
+    } else {
+      // 没有声明的（隐式全局 _pa = …）
+      body?.traverse({ AssignmentExpression(p: NodePath<t.AssignmentExpression>) { if (t.isIdentifier(p.node.left, { name: id }) && !p.scope.getBinding(id)) take(p); } } as any);
+    }
+    if (odd || set.length !== 1 || set[0].getFunctionParent()?.node !== fn?.node) { if (root) break; return undefined; }
+    name ??= id;
+    whole = set[0];
+    v = whole.get(whole.isVariableDeclarator() ? 'init' : 'right') as unknown as NodePath;
+  }
+  const n = v?.node && (!v.isLiteral() || v.isTemplateLiteral()) ? (whole ?? v)!.node : null;
+  return n && n.start != null && n.end != null ? { start: n.start, end: n.end, ...(name ? { name } : {}) } : undefined;
+}
+
+/**
+ * 算出这个值的那次加密调用（at：它的调用栈在这份代码里的位置）和这一处写入的关系。line：经过这一处，或经过给写进去的变量赋值的那一处，
+ * 这次的值就是这里写的；fn：只知道发生在它所在的函数里。
+ * 经过的是赋值的那一处时还要看这一处确实接着执行了：还没执行到的（after-call）不算；这一处在另一个分支里
+ * （var r = enc(x); if (a) q.sign = r.text; else h.sign = r.text）、几处写的是同一个变量时，看不出走的是哪一处，也不算
+ */
+export function recordedAt(w: RelatedWriter | FieldWriter, all: readonly FieldWriter[], at: readonly number[]): 'line' | 'fn' | null {
+  if (at.some((o) => o >= w.start && o <= w.end)) return 'line';
+  const v = w.valueAt;
+  if (v && !('role' in w && w.role === 'after-call') && at.some((o) => o >= v.start && o <= v.end)
+    && (w.conds.every((a) => v.start >= a.start && v.end <= a.end) || all.filter((y) => y.valueAt?.start === v.start).length <= 1)) return 'line';
+  return w.fn && at.some((o) => o >= w.fn!.start && o <= w.fn!.end) ? 'fn' : null;
+}
+
 function fnName(f: NodePath<t.Function>): string {
   const n = f.node as any;
   if (n.id && t.isIdentifier(n.id)) return n.id.name;
@@ -295,7 +491,7 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
  * 代码里所有写字段 field 的位置：对象字面量的键、x.field = …、append / set("field", …)、setRequestHeader("field", …)、
- * 字符串或模板里的 ?field= / &field=。请求头不分大小写（ignoreCase）。
+ * 字符串或模板里的 ?field= / &field=，拆成几段拼的也算（url + "&t" + "="，见 joinPieces）。请求头不分大小写（ignoreCase）。
  * 键、名字写成变量的（var R = "field"; x[R] = …、{ [R]: … }、set(R, …)）：变量只在声明时给过这个字符串字面量就认，见 constString
  */
 export function findFieldWriters(ast: File, code: string, field: string, ignoreCase = false, cookie = false): FieldWriter[] {
@@ -333,7 +529,7 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
   const mayBe = (k: string | null, n: t.Node | null | undefined): boolean => (k !== null ? k.toLowerCase() === field.toLowerCase() : t.isIdentifier(n) && carriers.has(n.name));
   const keyMay = (k: t.Node, computed: boolean): boolean => mayBe(keyOf(k, computed), computed ? k : null);
   const argMay = (a: t.Node | undefined): boolean => mayBe(t.isStringLiteral(a) ? a.value : null, a);
-  const add = (kind: WriterKind, node: t.Node, p: NodePath, via?: Via): void => {
+  const add = (kind: WriterKind, node: Pick<t.Node, 'start' | 'end' | 'loc'>, p: NodePath, via?: Via, value?: NodePath | null, undecoded = false): void => {
     if (node.start == null || node.end == null || seen.has(node.start)) return;
     seen.add(node.start);
     const f = p.getFunctionParent() as NodePath<t.Function> | null;
@@ -343,8 +539,14 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       conds: conditionalArms(p),
       ...(via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}),
     };
-    const vk = valueKind(writtenValue(node));
+    const vk = node === p.node ? valueKind(writtenValue(p.node)) : undefined, from = undecoded ? undefined : valueSource(value);
     if (vk) w.value = vk;
+    if (from) w.valueAt = from;
+    if (undecoded) w.undecoded = true;
+    if (kind === 'object-key' && p.parentPath?.isObjectExpression()) {
+      const names = p.parentPath.node.properties.map((x) => (t.isSpreadElement(x) ? null : keyOf(x.key, x.computed)));
+      if (names.length > 1 && names.length <= 40 && names.every((x) => x !== null)) w.siblings = names as string[];
+    }
     writerPaths.set(w, p);
     out.push(w);
   };
@@ -382,12 +584,12 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     };
     // document.cookie.split(…) / .indexOf(…)：在 Cookie 字符串上调方法，读
     const onCookieString = (n: t.Node): boolean => t.isMemberExpression(n) && t.isMemberExpression(n.object) && keyOf(n.object.property, n.object.computed) === 'cookie';
-    const wanted = (n: any): boolean => (n.type === 'AssignmentExpression' ? t.isMemberExpression(n.left) && keyOf(n.left.property, n.left.computed) === 'cookie' && hasName(n.right)
+    const wanted = (n: any): boolean => (n.type === 'AssignmentExpression' ? t.isMemberExpression(n.left) && keyOf(n.left.property, n.left.computed) === 'cookie'
       : n.type === 'CallExpression' && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee));
     traverseWhere(ast, wanted, {
       AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
         const l = p.node.left;
-        if (t.isMemberExpression(l) && keyOf(l.property, l.computed) === 'cookie' && hasName(p.node.right)) add('cookie', p.node, p);
+        if (t.isMemberExpression(l) && keyOf(l.property, l.computed) === 'cookie' && (hasName(p.node.right) || matchJoined(joinPieces(p.get('right') as unknown as NodePath), named).length)) add('cookie', p.node, p);
       },
       CallExpression(p: NodePath<t.CallExpression>) {
         const a0 = p.node.arguments[0];
@@ -400,6 +602,29 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     return out.sort((a, b) => a.start - b.start);
   }
   const inQuery = new RegExp('(^|[?&])' + escapeRe(field) + '=', ignoreCase ? 'i' : '');
+  // 拆成几段拼的（url + "&t" + "="、"&" + k + "="）：名字从哪一段开始——这一段的结尾是名字的前几个字。再把整个拼接连起来看（splitQuery）
+  const opens = new RegExp('(^|[?&])(?:' + [...field].map((_, i, cs) => escapeRe(cs.slice(0, i + 1).join(''))).join('|') + ')$', ignoreCase ? 'i' : '');
+  const joinedBy = new Map<t.Node, { joined: Joined; hits: ReturnType<typeof matchJoined> }>();
+  const joinedAt = (p: NodePath) => {
+    const root = joinRoot(p);
+    let r = joinedBy.get(root.node);
+    if (!r) { const joined = joinPieces(root); joinedBy.set(root.node, r = { joined, hits: matchJoined(joined, inQuery) }); }
+    return r;
+  };
+  /** 一个字符串里就有 ?name= 的：它后面拼上的值（拼接用的函数还没解码的不给） */
+  const afterQuery = (p: NodePath): NodePath | null => {
+    const { joined, hits } = joinedAt(p);
+    return joined.undecoded ? null : hits.find((h) => h.last.at.node === p.node || h.last.at.parent === p.node)?.value ?? null;
+  };
+  const splitQuery = (p: NodePath): void => {
+    const { joined, hits } = joinedAt(p);
+    for (const { first, last, value } of hits) {
+      if (first === last) continue;
+      // 反过来加的，后一段在代码里写在前面
+      const [a, b] = [first.at.node, last.at.node].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), via = joined.pieces.find((x) => x.via && same(x.via.value))?.via;
+      add('query-string', { start: a.start, end: b.end, loc: a.loc }, first.at, via, value, joined.undecoded);
+    }
+  };
   // 值是函数或类的定义（Signer.prototype.sign = function、{ sign: function () { … } }、exports.sign = sign）：
   // 这是在定义一个名叫 sign 的方法，不是写请求里的字段（函数发不出去）。不算写入
   const definesFn = (v: t.Node | null | undefined, p: NodePath): boolean => {
@@ -415,8 +640,9 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       case 'ObjectProperty': return keyMay(n.key, n.computed);
       case 'AssignmentExpression': return t.isMemberExpression(n.left) && keyMay(n.left.property, n.left.computed);
       case 'CallExpression': { const m = t.isMemberExpression(n.callee) ? keyOf(n.callee.property, n.callee.computed) : null; return (m === 'append' || m === 'set' || m === 'setRequestHeader') && argMay(n.arguments[0]); }
-      case 'StringLiteral': return inQuery.test(n.value);
-      case 'TemplateLiteral': return n.quasis.some((q: t.TemplateElement) => inQuery.test(q.value.cooked ?? q.value.raw));
+      case 'StringLiteral': return inQuery.test(n.value) || opens.test(n.value);
+      case 'TemplateLiteral': return n.quasis.some((q: t.TemplateElement) => { const x = q.value.cooked ?? q.value.raw; return inQuery.test(x) || (x !== '' && opens.test(x)); });
+      case 'Identifier': return carriers.has(n.name);
     }
     return false;
   };
@@ -425,13 +651,13 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       // 解构（const { sign } = x）是读，不是写
       if (p.parentPath.isObjectPattern()) return;
       const k = keyAt(p, p.node.key, p.node.computed);
-      if (same(k.key) && !definesFn(p.node.value, p)) add('object-key', p.node, p, k.via);
+      if (same(k.key) && !definesFn(p.node.value, p)) add('object-key', p.node, p, k.via, p.get('value') as unknown as NodePath);
     },
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const l = p.node.left;
       if (!t.isMemberExpression(l)) return;
       const k = keyAt(p, l.property, l.computed);
-      if (same(k.key) && !definesFn(p.node.right, p)) add('assign', p.node, p, k.via);
+      if (same(k.key) && !definesFn(p.node.right, p)) add('assign', p.node, p, k.via, p.get('right') as unknown as NodePath);
     },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
@@ -440,15 +666,18 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       if (m !== 'append' && m !== 'set' && m !== 'setRequestHeader') return;
       const name = nameArg(p, p.node.arguments[0] as t.Node | undefined);
       if (name.key === null) return;
-      if (m !== 'setRequestHeader' && same(name.key)) add('append', p.node, p, name.via);
-      else if (m === 'setRequestHeader' && name.key.toLowerCase() === field.toLowerCase()) add('header', p.node, p, name.via);
+      if (m !== 'setRequestHeader' && same(name.key)) add('append', p.node, p, name.via, p.get('arguments')[1] as NodePath | undefined);
+      else if (m === 'setRequestHeader' && name.key.toLowerCase() === field.toLowerCase()) add('header', p.node, p, name.via, p.get('arguments')[1] as NodePath | undefined);
     },
     StringLiteral(p: NodePath<t.StringLiteral>) {
-      if (inQuery.test(p.node.value)) add('query-string', p.node, p);
+      if (inQuery.test(p.node.value)) add('query-string', p.node, p, undefined, afterQuery(p));
+      if (opens.test(p.node.value)) splitQuery(p);
     },
     TemplateLiteral(p: NodePath<t.TemplateLiteral>) {
-      if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add('query-string', p.node, p);
+      if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add('query-string', p.node, p, undefined, afterQuery(p));
+      if (p.node.quasis.some((q) => opens.test(q.value.cooked ?? q.value.raw))) splitQuery(p);
     },
+    Identifier(p: NodePath<t.Identifier>) { if (carriers.has(p.node.name)) splitQuery(p); },
   } as any);
   // 找请求头：有明确写进请求头的，只留这些（同名的普通属性 this.m = …、查询串里的 m= 与请求头无关）；
   // 一处也没有时全部留着，面板说明「只是同名属性」
@@ -503,6 +732,8 @@ export interface RelatedWriter extends FieldWriter {
   through?: string[];
   /** called-before：这个函数是调用栈上的函数当场传给别的函数的回调（forEach、new Promise…）时，接收回调的函数 */
   callbackOf?: string;
+  /** called-before：它是登记给请求库的回调（$.ajaxPrefilter），调用栈上那个函数在发出之前会把登记的都执行一遍（在库的代码里核实过，见 prefilterRun） */
+  hook?: string;
   /** used：被用到的对象的名字 */
   object?: string;
 }
@@ -1377,6 +1608,54 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
     }
   }
 
+  /**
+   * 2026-12-26 用户（mashangpa 第 10 题的 t）：写入在 $.ajaxPrefilter 登记的回调里，只能写成「回调里写入」。jQuery 发每个请求之前都把登记的回调执行一遍：
+   * 库里 ajaxPrefilter: 登记(R) 的 R，被调用栈上那一帧（ajax）在发请求之前传给了别的函数去执行，就是它。不看版本、不看压缩后的名字。
+   * 确定：页面加载时无条件登记的、不限数据类型的（只有回调一个参数），写入不在分支里、前面也没有 return，拼好的地址赋回了 config.url
+   */
+  const registries = new Map<Ctx, { binding: Binding; made: t.Node }[]>();
+  const registriesOf = (c: Ctx): { binding: Binding; made: t.Node }[] => {
+    let out = registries.get(c);
+    if (!out) {
+      const list: { binding: Binding; made: t.Node }[] = out = [];
+      registries.set(c, out);
+      traverseWhere(c.s.ast, (n: any) => n.type === 'ObjectProperty' && keyOf(n.key, n.computed) === 'ajaxPrefilter' && t.isCallExpression(n.value), {
+        ObjectProperty(p: NodePath<t.ObjectProperty>) {
+          const v = p.node.value, a = t.isCallExpression(v) && v.arguments.length === 1 ? v.arguments[0] : null, b = keyOf(p.node.key, p.node.computed) === 'ajaxPrefilter' && t.isIdentifier(a) ? p.scope.getBinding(a.name) : null;
+          if (b) list.push({ binding: b, made: v });
+        },
+      } as any);
+    }
+    return out;
+  };
+  /** 拼好的地址直接赋给了回调第一个参数的 url：config.url = config.url + "&t=" + v、config.url += … */
+  const intoConfigUrl = (w: FieldWriter, host: FnInfo): boolean => {
+    let q = writerPaths.get(w);
+    for (; q?.parentPath && !q.parentPath.isAssignmentExpression(); q = q.parentPath) {
+      const par: NodePath = q.parentPath;
+      if (!(par.isBinaryExpression({ operator: '+' }) || par.isParenthesizedExpression() || par.isTemplateLiteral() || (par.isLogicalExpression() && q.key === 'left' && par.node.operator !== '&&') || addCall(par)?.known)) return false;
+    }
+    const set = q?.parentPath, l = set?.isAssignmentExpression() ? set.node.left : null, config = (host.path.node as t.Function).params[0];
+    return !!q && q.key === 'right' && /^\+?=$/.test((set!.node as t.AssignmentExpression).operator) && t.isMemberExpression(l) && keyOf(l.property, l.computed) === 'url'
+      && t.isIdentifier(l.object) && t.isIdentifier(config) && set!.scope.getBinding(l.object.name)?.identifier === config;
+  };
+  const prefilterRun = (c: Ctx, w: FieldWriter, host: FnInfo): Pick<RelatedWriter, 'frame' | 'via' | 'certain' | 'hook'> | null => {
+    const call = host.path.parentPath, callee = call?.isCallExpression() ? call.node.callee : null;
+    if (!call?.isCallExpression() || !t.isMemberExpression(callee) || keyOf(callee.property, callee.computed) !== 'ajaxPrefilter' || !(call.node.arguments as t.Node[]).includes(host.path.node)) return null;
+    for (const f of frames) {
+      const rs = f.host ? registriesOf(f.ctx) : [];
+      const runs = rs.length && scanOf(f.ctx, f.host).sites.some((x) => !rs.some((r) => r.made === x.node) && before(f, x.node.start!, x.node.end!) && x.arms.every((a) => f.offset >= a.start && f.offset <= a.end)
+        && x.node.arguments.some((a) => t.isIdentifier(a) && rs.some((r) => r.binding === x.path.scope.getBinding(a.name))));
+      if (!runs) continue;
+      let early = false;
+      host.path.traverse({ Function(p: NodePath) { p.skip(); }, 'ReturnStatement|ThrowStatement'(p: NodePath) { if (p.node.start! < w.start) early = true; } } as any);
+      const upper = hostOf(c, (() => { const up = call.getFunctionParent(); return up ? c.byNode.get(up.node) ?? null : null; })());
+      const sure = !upper && armsToHost(call).length === 0 && call.node.arguments.length === 1 && w.conds.length === 0 && !w.undecoded && !early && w.fn?.start === host.start && intoConfigUrl(w, host);
+      return { frame: f.frame, via: displayName(f.ctx, f.host!) || '(匿名函数)', hook: calleeText(callee), ...(sure ? { certain: true } : {}) };
+    }
+    return null;
+  };
+
   // ── 写入位置分类 ──
   const related = ctxs.map((c) => {
     const out: RelatedWriter[] = c.s.writers.map((w) => {
@@ -1435,6 +1714,8 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
       }
       // 2026-12-04 用户（mashangpa）：「这次的调用栈上没有是什么意思」。真正写请求头 m 的是传给 $[Jms](…) 的请求拦截器：
       // 发请求前先执行、改完配置就返回，请求发出那一刻它已经不在调用栈上。所在函数直接作为参数传给了别的函数时，标成回调
+      const run = host ? prefilterRun(c, w, host) : null;
+      if (run) return { ...w, role: 'called-before', ...run };
       const cb = host ? callbackOf(host.path) : null;
       if (cb) return { ...w, role: 'callback', frame: null, via: cb };
       return { ...w, role: 'elsewhere', frame: null };

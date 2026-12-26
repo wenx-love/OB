@@ -3,7 +3,7 @@
  */
 import { mapRange } from '../../../core/pos-map.js';
 import { requestLabel, matchPauseValues, type WireField } from '../../../core/semantic-names.js';
-import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset } from '../../../core/field-writers.js';
+import { fieldShapes, recordedAt, type FieldWriter, type RelatedWriter, type StackOffset } from '../../../core/field-writers.js';
 import type { ViewGain } from '../../../core/view-gain.js';
 import { valueShape } from '../../../core/field-verdict.js';
 import { isBinaryString, latin1Bytes, hexDump, binaryFacts } from '../../../core/binary-payload.js';
@@ -31,7 +31,7 @@ import { callRec, recGone } from './recording-store.js';
 import { localDecrypt } from './decrypt-local.js';
 import { waitAnalyzed } from './script-flow.js';
 import { PROV_EXTRA_MAX, PROV_SCRIPT_MAX, definesWanted, fieldMention, frameScriptOffset, lineStartsOfScript, mayWriteField, wireFieldsOf, writersBy } from './field-origin.js';
-import { requests, sameValueText, steadyField, valueChangeLines } from './requests.js';
+import { recomputeHint, requests, sameValueText, steadyField, valueChangeLines } from './requests.js';
 import { adoptScript, fetchTinyScripts, listFrameScripts } from './page-scripts.js';
 import { tryDecryptCands } from './function-export.js';
 import { type RecordedVerdict, scriptLabel, watchesFor } from './native-calls.js';
@@ -308,7 +308,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
    * 前面的脚本里已经找到写入位置就不再解码后面的。false：用户已经点了别的字段
    */
   const decodeIfHidden = async (sc: Script): Promise<boolean> => {
-    if (prepared.some((p) => p.writers.length > 0)) return true;
+    if (prepared.some((p) => p.writers.some((w) => !w.undecoded))) return true;
     let gate = decodableWithoutPause(sc);
     if (!gate) return true;
     const header = f.where === 'header';
@@ -325,7 +325,8 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
       }
       // 请求头的写入要确认写进了请求头（x.headers[…]、headers:{…}、setRequestHeader…）才算已找到：
       // 同名的 this["m"] 误报、obj[Gas]["m"]（Gas 是页面全局变量，静态还认不出是 headers，toHeader 为 false）都不算，继续不下断点解码去读页面全局变量
-      const confirmed = header ? raw.some((w) => w.toHeader) : raw.length > 0;
+      // 拼接用的代理函数还没解码、按写法认的：接着解码，解码后的代码看得清楚，也才对得到调用栈
+      const confirmed = header ? raw.some((w) => w.toHeader) : raw.some((w) => !w.undecoded);
       if (confirmed) return true;
     }
     // 静态分析还没做完：等它（看它有没有解码函数）
@@ -416,7 +417,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
   // 先看原文里像是写了这个字段的脚本（调用栈上的函数调用到的模块所在的排前面）；还没有，再把调用到的模块所在的脚本找来接上中间那一层
   // 记录到的、算出这个值的那次加密调用经过的写入也算确认了（不用再去找不在调用栈上的脚本）
   const confirmed = (): boolean => res.related.some((ws, i) => ws.some((w) => w.role === 'last' || w.role === 'on-stack' || w.role === 'called-before'
-    || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
+    || (!!prepared[i] && recordedAt(w, prepared[i].writers, prepared[i].rec) === 'line')));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed()) {
@@ -483,7 +484,7 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
       // 断点停在过这个函数里（所在函数里最内层的那一个）：这次页面加载里、发这次请求之前，它执行过
       const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn!.start && o <= w.fn!.end);
       // 算出这个值的那次加密调用经过这一处写入（line），或发生在它所在的函数执行期间（fn）
-      const rec = p.rec.some((o) => o >= w.start && o <= w.end) ? 'line' as const : w.fn && p.rec.some((o) => o >= w.fn!.start && o <= w.fn!.end) ? 'fn' as const : null;
+      const rec = recordedAt(w, p.writers, p.rec);
       found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, code: p.code, offStack: p.offStack, ...(pausedIn ? { pausedIn } : {}), ...(rec ? { rec } : {}) });
     }
   });
@@ -541,7 +542,34 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
       lines.push(provEvidence((extra ? '找过的脚本里' : '调用栈上的脚本里') + '只有这一处把「' + f.field + '」写进请求头'));
     }
   }
+  // 2026-12-26（mashangpa 第 10 题的 t）：jQuery 发每个请求之前都执行登记的回调，这一处每次都往地址后面拼一个 ?名字=；地址里只有一个、别处也没有拼它的：就是这里拼的。
+  // 页面里有几份 jQuery 的，登记到哪一份上看不出来，不算
+  const inUrl = f.where === 'query' ? wireFieldsOf(r).filter((g) => g.where === 'query' && g.field === f.field).length : 0;
+  const onlyHook = (x: FoundWriter): boolean => !!x.w.hook && !!x.w.certain && x.w.kind === 'query-string' && inUrl === 1
+    && !found.some((y) => y !== x && y.w.role !== 'elsewhere' && y.w.role !== 'after-call') && scripts.filter((sc) => /\bajaxPrefilter["']?\s*:/.test(sc.source)).length === 1;
+  // 2026-12-26 用户（网易云的 params）：真正的写入在调用栈上的分支里，下面混着几十行别的脚本里同名的写入。
+  // 对象的字段名和这次请求的一组字段完全一样的（{ params: …, encSecKey: … }，请求体正好是这两个）标出来：是很强的线索，但证明不了这次走了这个分支，不标成确认的
+  const sent = f.path === f.field ? [...new Set(wireFieldsOf(r).filter((g) => g.where === f.where).map((g) => g.path))] : [];
+  const sameKeys = (x: FoundWriter): boolean => (f.where === 'body' || f.where === 'form' || f.where === 'query') && sent.length > 1 && !!x.w.siblings
+    && new Set(x.w.siblings).size === sent.length && sent.every((k) => x.w.siblings!.includes(k));
+  const sure = (x: FoundWriter): boolean => x.w.role === 'last' || x.rec === 'line' || onlyHook(x);
+  // 有确认的一行，或调用栈上有字段名完全一样的：不在调用栈上的收起来（网易云的会员收银台脚本里也有 7 处写 { params, encSecKey }，字段名一样的也不留在外面）
+  const stray = (x: FoundWriter): boolean => !sure(x) && !x.rec && !x.pausedIn && (x.w.role === 'callback' || x.w.role === 'elsewhere' || x.w.role === 'after-call');
+  const strays = found.filter(stray).length, fold = strays >= 4 && found.some((x) => sure(x) || (sameKeys(x) && !stray(x))) ? document.createElement('details') : null;
+  if (fold) {
+    fold.className = 'req-writers-more';
+    const s = document.createElement('summary');
+    s.textContent = '另外 ' + strays + ' 处也写了「' + f.field + '」，没有确认是这次请求用的';
+    s.title = '它们不在这次请求的调用栈上，只是写了同名的字段。点一下展开';
+    fold.append(s);
+  }
+  // 记录到的那次加密调用同时经过两处写入的（网易云的 encSecKey：asrsea 里 h.encSecKey = c(…)，返回以后 bc0a 再写 encSecKey: r.encSecKey）：
+  // 发请求时还在调用栈上的函数在外层，写进请求的是它；已经返回的在里层，只是算出来先存着
+  const live = (x: FoundWriter): boolean => x.w.role === 'last' || x.w.role === 'on-stack' || x.w.role === 'branch';
+  const outer = found.find((x) => x.rec === 'line' && live(x));
+  let toConfirm = !callRec.active && !found.some(sure);
   for (const x of found.slice(0, 40)) {
+    const into = (...els: HTMLElement[]): void => { if (fold && stray(x)) fold.append(...els); else lines.push(...els); };
     const row = document.createElement('div');
     row.className = 'req-writer role-' + x.w.role;
     const tag = document.createElement('span');
@@ -553,19 +581,30 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
       ? (x.w.certain ? '' : '（静态推断）') + '（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)')
         + (x.w.through?.length ? '，经 ' + x.w.through.join(' → ') + ' 调到这里' : '')
         + (calledAt ? '，在 ' + calledAt.text : '') + (x.w.calledAs ? '，调用时用的名字是 ' + x.w.calledAs : '')
-        + (x.w.callbackOf ? '，是它传给 ' + x.w.callbackOf + ' 的回调' : '') + '）'
+        + (x.w.callbackOf ? '，是它传给 ' + x.w.callbackOf + ' 的回调' : '') + (x.w.hook ? '，它发请求前会执行 ' + x.w.hook + ' 登记的回调' : '') + '）'
       : x.w.role === 'used' ? '（静态推断）（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)') + ' 用到了 ' + x.w.object + '）' : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
       : x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role]!;
     // 2026-12-18 用户（match/1 的 m）：分清拼接的位置和写进请求的位置（发请求前就执行完的、调用栈上的都写；只是同名的写入不写）
     if (x.w.value && x.w.role !== 'elsewhere' && x.w.role !== 'after-call') tag.textContent += x.w.value === 'join' ? ' · 拼接位置' : ' · 写入请求位置';
-    if (x.rec === 'line' && x.w.role !== 'last' && x.w.role !== 'on-stack') {
+    if (x.w.undecoded) tag.textContent += ' · 拼接用的函数名还没解码，按写法认的';
+    if (!sure(x) && sameKeys(x)) tag.textContent += ' · 字段名和这次请求的完全一样（' + sent.slice(0, 6).join('、') + (sent.length > 6 ? '……' : '') + '）';
+    if (x.rec === 'line' && outer && !live(x)) {
+      tag.classList.remove('lib');
+      tag.textContent = '算出来先存在这里（算出它的那次加密调用经过' + (x.w.valueAt?.name ? '给 ' + x.w.valueAt.name + ' 赋值的那一行' : '这一行') + '），再由 ' + (outer.w.fn?.name || '(匿名函数)') + ' 写进请求';
+      tag.title = '这一行所在的函数发请求之前就返回了；记录到的那次加密调用的调用栈上，外层是 ' + (outer.w.fn?.name || '(匿名函数)') + '，它发请求时还在调用栈上，把这个值写进了请求（绿色的那一行）';
+    } else if (x.rec === 'line' && x.w.role !== 'last' && x.w.role !== 'on-stack') {
       // 记录到的那次加密调用（返回值就是这个值）的调用栈经过这一行：这次的值就是这里写进去的，不再说「未确认」
       row.className = 'req-writer role-last';
       tag.classList.remove('lib');
-      tag.textContent = '这次的值写在这里（算出它的那次加密调用经过这一行）';
-      tag.title = '发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；上面记录到的那次加密调用返回的正是这个值，它的调用栈经过这一行';
+      tag.textContent = '这次的值写在这里（算出它的那次加密调用经过' + (x.w.valueAt?.name ? '给 ' + x.w.valueAt.name + ' 赋值的那一行' : '这一行') + '）';
+      tag.title = (x.w.role === 'branch' ? '这一行在 if 之类的分支里。发请求那一刻，调用栈上的 ' + (x.w.fn?.name || '(匿名函数)') + '（帧 #' + x.w.frame + '）已经执行到分支后面，只看调用栈定不了这次走没走这个分支；'
+        : '发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；') + '上面记录到的那次加密调用返回的正是这个值，它的调用栈经过' + (x.w.valueAt?.name ? '给 ' + x.w.valueAt.name + ' 赋值的那一行，这里再把 ' + x.w.valueAt.name + ' 写进请求' : '这一行');
+    } else if (onlyHook(x)) {
+      row.className = 'req-writer role-last';
+      tag.textContent = '这次的值写在这里（' + x.w.hook + ' 登记的回调，jQuery 发每个请求之前都会执行）';
+      tag.title = '发请求那一刻的调用栈上没有这一行：回调执行完就返回了。调用栈上的 ' + x.w.via + '（帧 #' + x.w.frame + '）在发出之前把登记的回调都执行一遍，这一处不在任何分支里，每次都往地址后面拼上 ' + f.field + '=；这个地址里只有一个 ' + f.field + '，代码里别处也没找到拼它的';
     } else if (x.rec === 'line' || x.rec === 'fn') {
       tag.classList.remove('lib');
       tag.textContent += x.rec === 'line' ? ' · 算出这个值的那次加密调用经过这一行' : ' · 算出这个值的那次加密调用发生在这个函数里';
@@ -592,9 +631,15 @@ export async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, o
     prefetchRowView(x.sc, false);
     row.addEventListener('click', spot.jump);
     spot.follow(loc);
-    lines.push(row, ...headerValueSourceLines(x));
+    into(row, ...headerValueSourceLines(x));
+    // 在调用栈上、但这次走没走定不了的：给一个确认的入口（记录到算出这个值的那次加密调用经过这里，就能定）
+    if (toConfirm && x.w.role === 'branch') {
+      toConfirm = false;
+      lines.push(actionLink('要确认这次的值是不是写在这里：点这里开始记录加密调用', '这一行在 if 之类的分支里，发请求那一刻已经执行到分支后面，只看调用栈定不了这次走没走。记录加密调用以后，算出这个值的那次调用经过哪一行就看得出来（只读，不改页面）。开始以后' + recomputeHint(r, f), () => { void startCallRecording(); }));
+    }
   }
-  if (found.length > 40) lines.push(provLine('info', '……共 ' + found.length + ' 处，只列前 40 处'));
+  if (found.length > 40) (fold ?? { append: (e: HTMLElement) => lines.push(e) }).append(provLine('info', '……共 ' + found.length + ' 处，只列前 40 处'));
+  if (fold) lines.push(fold as unknown as HTMLElement);
   out.replaceChildren(...lines);
   // 2026-12-16（match/12）：加密方式是按规则写的：写它的代码找到了，Base64 是不是浏览器自带的 btoa 做的再看一遍
   if (ruleShown) await ruleStepsByCode(ruleShown, r, f, found, prepared, () => seq === session.provSeq);

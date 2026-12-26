@@ -93,7 +93,7 @@ export function reqSection(title: string, tip?: string, count?: number): { box: 
 export const ROLE_TEXT: Record<RelatedWriter['role'], string> = {
   last: '调用栈上最后一次写入',
   'on-stack': '在调用栈上',
-  branch: '在调用栈上的分支里（这次走没走要断点确认）',
+  branch: '在调用栈上的分支里（这次走没走还没确认）',
   'called-before': '发请求前调用过',
   used: '写进的对象发请求前被用到',
   callback: '回调里写入',
