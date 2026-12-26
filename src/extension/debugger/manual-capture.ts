@@ -433,6 +433,13 @@ export class ManualCapture {
     return out;
   }
 
+  /** 这次暂停的第 frameIndex 帧；alive：还停在这一次上 */
+  frameAt(frameIndex: number, pauseId: number): { callFrameId: string; alive(): boolean } | { error: string } {
+    if (pauseId !== this.pauseSeq) return { error: STALE_PAUSE };
+    const p = this.pick(frameIndex);
+    return p.frame ? { callFrameId: p.frame.callFrameId, alive: () => this.pauseSeq === pauseId } : { error: p.error ?? NOT_PAUSED };
+  }
+
   /**
    * 在指定 callFrameId 中求值表达式（不 resume，不 step）
    */

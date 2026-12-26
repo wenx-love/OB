@@ -126,6 +126,8 @@ export type CallPlan =
     ok: true; frameIndex: number; start: number; end: number; callee: string; args: { text: string; expression: string }[]; call: string;
     /** 被调的是对象的方法（sm2.doEncrypt）时，那个对象的写法（已解码的换成值）：读它有哪些方法，认库自己的函数；不是方法时 null */
     calleeObject: string | null;
+    /** 被调函数的写法（已解码的换成值） */
+    calleeExpression: string;
   }
   | { ok: false; reason: string };
 
@@ -152,7 +154,16 @@ export function planCallEval(ast: File, source: string, req: SelectionRequest, f
     args: n.arguments.map((a) => ({ text: source.slice(a.start as number, a.end as number), expression: sub(a) })),
     call: sub(n),
     calleeObject: t.isMemberExpression(n.callee) || t.isOptionalMemberExpression(n.callee) ? sub(n.callee.object) : null,
+    calleeExpression: sub(n.callee),
   };
+}
+
+/** 被调函数的写法 a.b、a["b"] → 它所在的对象、属性名；别的写法两样都是 null */
+export function ownerOf(callee: string): { callee: string; self: string | null; key: string | null } {
+  const n = parseSelection(callee), none = { callee, self: null, key: null };
+  if (!n || !(t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) || t.isSuper(n.object)) return none;
+  const key = !n.computed && t.isIdentifier(n.property) ? n.property.name : t.isStringLiteral(n.property) ? n.property.value : null;
+  return key === null ? none : { callee, self: generate(n.object as any).code, key };
 }
 
 /** 原文里的一段：expression 是已解码的换成值以后的写法；object：它是 a.b 这样的时，前面那个对象的写法 */

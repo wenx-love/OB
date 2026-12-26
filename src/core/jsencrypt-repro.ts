@@ -50,7 +50,7 @@ export function jsencryptReproCode(method: 'encrypt' | 'decrypt', key: { kind: '
   L.push('// 页面里这个 JSEncrypt 实例上设好的' + (key.kind === 'public' ? '公钥' : '私钥') + '（' + key.bits + ' 位）');
   L.push('const ' + keyName + ' = `' + key.pem + '`;');
   L.push('', '');
-  L.push('// ' + c.callee + '：标准 RSA ' + (enc ? '加密' : '解密') + '（PKCS#1 v1.5）' + (c.fnAt ? '（页面里的函数在 ' + c.fnAt + '）' : ''));
+  L.push('// ' + cut(c.callee, 120) + '：标准 RSA ' + (enc ? '加密' : '解密') + '（PKCS#1 v1.5）' + (c.fnAt ? '（页面里的函数在 ' + c.fnAt + '）' : ''));
   if (enc) L.push('// 每次带随机数，结果每次都不同，和页面算出的不会逐字相同');
   L.push('function ' + fn + '(' + p + ') {');
   L.push('    const rsa = new JSEncrypt();');

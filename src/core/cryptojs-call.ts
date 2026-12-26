@@ -313,7 +313,7 @@ export function writeParts(part: Part, right: string): Written {
 
 // ── 核对 ──
 /** 在一个只有这几样的环境里跑库的文件（一个，或者按顺序几个），取出 CryptoJS。webpack 分出来的块只登记模块：只跑里面 crypto-js 的那几个 */
-const LOAD = `(function (sources) {
+export const LOAD = `(function (sources) {
   var win = { crypto: typeof crypto === "undefined" ? undefined : crypto, Math: Math }, mods = {}, C;
   var chunk = function (more) { for (var k in more) if (typeof more[k] === "function") mods[k] = more[k]; };
   win.webpackJsonp = function (ids, more) { chunk(more); };

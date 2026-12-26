@@ -20,7 +20,7 @@ import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRan
 import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { composeArgs, composeCall, cjsTextOf, type Composed, type PageRead } from '../../core/cryptojs-call.js';
-import { planSelectionEval, planCallEval, callAt, callMoment, callNodeAt, substitute, callSite, forwardOf, pieceRequest, wholePiece, type CallAt, type SourcePiece, type CallMoment, type CallPlan, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { ownerOf, planSelectionEval, planCallEval, callAt, callMoment, callNodeAt, substitute, callSite, forwardOf, pieceRequest, wholePiece, type CallAt, type SourcePiece, type CallMoment, type CallPlan, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { keptIn, planFinish, finishPlaces } from '../../core/call-finish.js';
 import { jsencryptLike } from '../../core/bundled-libs.js';
 import { jsencryptKeyExpression } from '../../core/jsencrypt-repro.js';
@@ -33,6 +33,7 @@ import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
+import type { LiveAnswer, LiveCall, LiveOp } from '../../core/live-types.js';
 import { callersOf, type FinishOutcome, type FinishSpec } from '../debugger/finish-call.js';
 import type { WatchOutcome, WatchSpec } from '../debugger/watch-call.js';
 import { aliasPairsExpression, freeGlobalReads, globalValuesExpression, parseGlobalValues, type AliasPair, type GlobalValue } from '../../core/page-globals.js';
@@ -137,6 +138,12 @@ export interface ManualPanel {
    * 2026-12-16 「复现代码」：这次调用返回的是 Promise（CallValues.promise 的 wait），让页面把这一句走完，停在后一句，读它 await 得到的。
    * 走完以前页面停在别的断点上也接着等；cancelFinish：对话框关了，不等了
    */
+  /** 从停着的函数对象出发取代码（panel/live-export.ts）：和后台说的话 */
+  live(op: LiveOp): Promise<LiveAnswer>;
+  /** 选中的函数在停着的哪一帧里、怎么取到它（不知道怎么调用的）；没有暂停、读不到 null */
+  liveTarget(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<LiveCall | null>;
+  /** 在停着的那一帧里只读求值，JSON 文字 */
+  readIn(at: { frameIndex: number; pauseId: number }, expression: string): Promise<{ json: string } | { reason: string }>;
   finishCall(ticket: FinishTicket): Promise<FinishOutcome>;
   /** 2026-12-25 「继续运行并核对」：让页面继续，读这个函数下一次被调用的参数和返回值（debugger/watch-call.ts）。cancelFinish 也取消它 */
   watchCall(spec: Omit<WatchSpec, 'id' | 'json' | 'timeoutMs'>): Promise<WatchOutcome>;
@@ -257,6 +264,8 @@ export type CallValues =
     native?: { callee: string; self: string | null };
     /** 断点停在这次调用的什么地方 */
     moment: CallMoment | null;
+    /** 这次调用在停着的那一帧里怎么写 */
+    live?: LiveCall;
     /**
      * V8 不让读、要拆开写的（core/cryptojs-call.ts）：whole 整个调用（crypto-js 自己的函数、参数读不到的标准内置函数），不是 whole 的只拆了参数。
      * live：页面里此刻的 CryptoJS 的文字
@@ -324,6 +333,9 @@ function noopPanel(): ManualPanel {
     clearRecords() {},
     evaluateSelection: async () => null,
     evaluateCall: async () => null,
+    live: async () => ({ ok: false, error: '没有连接调试器' }),
+    liveTarget: async () => null,
+    readIn: async () => ({ reason: '没有连接调试器' }),
     finishCall: async () => ({ status: 'gone', reason: '没有连接调试器' }),
     watchCall: async () => ({ status: 'gone', reason: '没有连接调试器' }),
     cancelFinish() {},
@@ -2201,6 +2213,19 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { fr, framesAt, ast };
   }
 
+  async function live(op: LiveOp): Promise<LiveAnswer> {
+    const r = await request({ type: 'manual-capture-live', op }, 'manual-capture-live-response');
+    return (r && r.data) || { ok: false, error: 'Background 没有返回结果' };
+  }
+  async function liveTarget(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<LiveCall | null> {
+    const s = await selectionScope(target);
+    if (!s || 'reason' in s) return null;
+    const p = planSelectionEval(s.ast, target.source, wholePiece(s.ast, target.source, req), s.framesAt, decoded), frame = p.ok ? s.fr.find((f) => f.index === p.frameIndex) : undefined;
+    return p.ok && frame ? { ...ownerOf(p.expression), frameIndex: frame.index, pauseId: frame.pauseId, args: null } : null;
+  }
+  // 求值只看是哪次暂停的第几帧（后台按暂停编号核对）
+  const readIn = (at: { frameIndex: number; pauseId: number }, expression: string): Promise<{ json: string } | { reason: string }> => readJson({ index: at.frameIndex, pauseId: at.pauseId } as ManualFrameInfo, expression);
+
   async function evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[], native = false): Promise<CallValues | null> {
     const s = await selectionScope(target);
     if (!s) return null;
@@ -2252,6 +2277,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       rsaKey: rk && 'json' in rk ? rk.json : null,
       site: callSite(s.ast, plan.start, plan.end),
       promise,
+      ...(native ? {} : { live: { ...ownerOf(called?.expression ?? plan.calleeExpression), frameIndex: frame.index, pauseId: frame.pauseId, args: inputs } }),
       ...(stored !== null ? { stored } : {}),
       ok: true,
       callee: called ? target.source.slice(called.start, called.end) : plan.callee,
@@ -2685,6 +2711,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     clearRecords,
     evaluateSelection,
     evaluateCall,
+    live,
+    liveTarget,
+    readIn,
     finishCall,
     watchCall,
     cancelFinish,

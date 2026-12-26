@@ -41,6 +41,7 @@ import { searchPipeline, type SearchInput, type SearchResult } from './pipeline-
 import { matchCipherCall, fixedSources, type CipherCall, type PageResult } from './cipher-call.js';
 import { writtenExprs, replacesBtoa, type WrittenExpr, type WriteSpot } from './btoa-source.js';
 import { keyUses, type KeyUses } from './key-uses.js';
+import { fnTexts } from './live-text.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -91,6 +92,8 @@ export type LocalJob =
   | { job: 'decode-only'; value: string }
   /** 切出 at 所在的函数与它的依赖（沙箱里解密用） */
   | { job: 'export-plan'; code: string; at: number; as?: string }
+  /** 2026-12-26 「复现代码」：这几个位置所在的函数要用外面的哪些名字（live-text.ts） */
+  | { job: 'live-fns'; code: string; items: { at: number; cls: boolean }[] }
   /** 脚本里可以记录的加密函数（摘要、HMAC、加密、签名的入口） */
   | { job: 'crypto-entries'; code: string }
   /** 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（shape-candidates.ts） */
@@ -435,6 +438,7 @@ function runJob(j: LocalJob): LocalResult {
       return outsideRefsFor(astOf(j.code) as any, j.code, j.items);
     case 'decode-only':
       return decodeOnly(j.value);
+    case 'live-fns': return fnTexts(astOf(j.code) as any, j.code, j.items);
     case 'export-plan':
       return planFunctionExport(j.code, j.at, j.as);
     case 'crypto-entries':

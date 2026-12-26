@@ -151,3 +151,13 @@ export function functionInView(pairs: Int32Array, offset: number, source: string
   const open = m?.exact ? null : /^\(\s*(?=[\p{L}_$][\p{L}\p{N}_$]*\s*\)\s*=>)/u.exec(source.slice(offset, offset + 300));
   return (open ? mapRange(pairs, 'input-to-gen', offset + open[0].length, offset + open[0].length + 1, view) : m)?.start;
 }
+/**
+ * 还原后代码里从 viewStart 开始的函数，是不是原文 offset 处（参数前面的括号）的那一个。还原时去掉了的函数（混淆器的代理 { kLqfJ: function (f, a) { return f(a) } }），
+ * functionInView 落在外面包着它的函数上：那个函数从更前面开始，中间隔着它自己的 {
+ */
+export function isFunctionInView(pairs: Int32Array, viewStart: number, viewEnd: number, offset: number, source: string): boolean {
+  let gen = Infinity, input = -1;
+  for (let k = 0; k < pairs.length; k += 2) if (pairs[k] >= viewStart && pairs[k] < viewEnd && pairs[k] < gen) { gen = pairs[k]; input = pairs[k + 1]; }
+  if (input < 0) return false;
+  return input <= offset ? !/[{;]/.test(source.slice(input, offset)) : !/[{;]/.test(source.slice(offset, input));
+}

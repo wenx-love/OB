@@ -11,8 +11,9 @@ import * as t from '@babel/types';
 import { parseExpression } from '@babel/parser';
 import { generate } from './transforms/_common.js';
 import { BYTES_KEY, valueCode } from './function-export.js';
-import { argNames, CONSTANT, cut, type ReproArg } from './repro-code.js';
+import { argNames, CONSTANT, cut, oneLine, type ReproArg } from './repro-code.js';
 import type { CallMoment } from './selection-eval.js';
+import { nativeName } from './native-name.js';
 
 export interface NativeFn {
   /** V8 里的名字；bind 过的没有名字，是空的 */
@@ -21,11 +22,7 @@ export interface NativeFn {
   standard: string | null;
 }
 
-/** V8 给的函数说明是浏览器自带函数的，取里面的名字（bind 过的是空的）；页面自己的函数 null */
-export function nativeName(description: string | undefined): string | null {
-  const m = /^function ([^()]*)\(\) \{ \[native code\] \}$/.exec(description ?? '');
-  return m ? m[1].trim() : null;
-}
+export { nativeName };
 
 const MATH = 'abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 floor fround hypot imul log log10 log1p log2 max min pow round sign sin sinh sqrt tan tanh trunc';
 /** Node 里有同一个、只看参数就定得下结果的 */
@@ -161,7 +158,7 @@ export function nativeRepro(c: NativeCallInput): NativeRepro {
   };
   const file = (head: string[], decl: string[], tail: string[]): NativeRepro['file'] => ({
     name: (what.split('.').pop()!.replace(/[^\w$-]+/g, '') || 'native') + '.js',
-    text: [...head.map((x) => '// ' + x), ...(note ? ['// 注意：' + note] : []), at, ...decl, ...(decl.length ? [''] : []), ...tail].join('\n') + '\n',
+    text: [...head.map((x) => '// ' + oneLine(x)), ...(note ? ['// 注意：' + note] : []), at, ...decl, ...(decl.length ? [''] : []), ...tail].join('\n') + '\n',
   });
 
   if (fn.standard) {

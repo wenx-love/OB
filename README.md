@@ -255,6 +255,7 @@ var u = await J.AESDecrypt(c, t);        // data 解密位置
 
 - 断点停下时选中一个函数，插件拿这次调用的真实输入写出本地能运行的代码。标准的摘要、加密按算法写（`crypto-js`、`sm-crypto`，异步的用 Node 自带的 `crypto`），看的是这次调用的值，不看函数名；认不出的切出这个函数和它依赖的代码，页面加载的加密库换成 `require`，要浏览器环境的写成 iv8 的 Python 脚本。结果和页面算出的一样才打勾。
 - 页面直接调用 crypto-js 自己的函数（`CryptoJS.SHA256(m2 + "xxoo")`、`CryptoJS.AES.encrypt(…)`），或者参数是它算出来的（`encodeURIComponent(CryptoJS.SHA256(…))`）：代码照原样写，用 `require('crypto-js')`，不切库的内部。插件不在页面里调用库，把同样的输入交给 npm 的 crypto-js 和页面自己的 crypto-js 文件，在沙箱里各算一次，一样才打勾。页面的库改过的，说明改了哪里。
+- 用到 jsencrypt、sm-crypto 的，插件里也带着 npm 的这两个库，和页面自己打包的那一份在沙箱里对一对。解密、SM3、SM4 这些结果固定的逐字比；RSA 加密、SM2 加密、SM2 签名每次带随机数，没法逐字比，换一对临时密钥：页面自己的代码加密的，npm 的解得开，就打勾（签名的由 npm 的验）。对不上的是页面改过的，照页面自己的代码写。
 - 这次调用没有参数的，直接写成 `console.log(getUuid());`；有参数的先写 `const args = […]`，再写 `sign(...args)`；要绑定 `this` 的写在它的对象上：`api.sign(...args)`。
 - 函数里用了 `Array.from`、`split`、`Math.random` 这类写法时，页面停着，插件不能替它再运行一次。这时按顺序找页面自己算出的结果来核对：断点停在调用后面的，结果已经存好，直接读；「记录加密调用」记到过这个函数的，用记到的几次（输入不用和这次一样）；都没有的，点「继续运行并核对」，页面下一次调用它时读输入和返回值，最多等 60 秒。
 - 返回 Promise 的函数（`await decrypt(c, t)`）：让页面自己把这一句走完，停在后一句读结果，不另外再调用一次，最多等 15 秒。同一个函数同时在跑几次、分不清是哪一次的，写明「没能认定」。函数自己不算、把数据发给 iframe 或 Worker 的，说明它在等谁，不给跑不了的代码。
@@ -408,6 +409,7 @@ ob-recover/
 │  │  ├─ pos-map.ts          # 两栏之间的位置对照
 │  │  ├─ repro-code.ts       # 复现代码
 │  │  ├─ cryptojs-call.ts    # 复现代码：页面直接调用 crypto-js 的
+│  │  ├─ library-check.ts    # 复现代码：npm 的 jsencrypt、sm-crypto 和页面自己的那一份核对
 │  │  └─ transforms/         # 常量折叠、死代码、控制流、标识符重命名等
 │  ├─ extension/             # MV3 DevTools 扩展
 │  │  ├─ debugger/           # CDP 客户端、脚本收集、断点取值、调用记录

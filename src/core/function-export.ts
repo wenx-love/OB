@@ -56,6 +56,8 @@ export interface ExportPlan {
   strict: boolean;
   /** 不同作用域里的同名依赖放到同一层时改的名字 */
   renamed: { from: string; to: string }[];
+  /** 已经认出是用户本地有的库的名字（externals 里的） */
+  libs?: { name: string; lib: 'crypto-js' | 'jsencrypt' | 'sm-crypto'; /** sm-crypto 里的哪一个（sm2） */ member?: string }[];
 }
 
 export interface ExportReject {
@@ -77,7 +79,7 @@ type FnPath = NodePath<t.Function>;
  * 导出后在 Node 里也有的标准内置对象：不算页面环境。window、document、navigator、location、crypto（随机数）这些仍算。
  * 沙箱核对时它们来自沙箱自己（与页面同一个 V8），结果不同会如实显示为不一致
  */
-const EXPORT_BUILTINS = new Set([
+export const EXPORT_BUILTINS = new Set([
   ...SANDBOX_SAFE_GLOBALS,
   'Date', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Symbol', 'Promise', 'Proxy', 'Reflect', 'BigInt', 'Function',
   'EvalError', 'ReferenceError', 'URIError', 'AggregateError',
@@ -99,7 +101,7 @@ function fixedTest(n: t.Node | null | undefined): boolean | null {
  * 2026-12-24 mashangpa 第 8 题的 OOOoOo：混淆器塞的死代码（if (false) { … new _0x4fb763(…) }）里用到页面上根本没有的名字，
  * 原来算「还缺页面里的 _0x4fb763」，能跑的代码也说不能单独运行、没有核对。写死的条件走不到的那一段不执行，里面用到的不算依赖
  */
-function neverRuns(p: NodePath): boolean {
+export function neverRuns(p: NodePath): boolean {
   const up = p.parent;
   if (t.isIfStatement(up) || t.isConditionalExpression(up)) return p.key !== 'test' && fixedTest(up.test) === (p.key === 'alternate');
   return t.isLogicalExpression(up) && p.key === 'right' && up.operator !== '??' && fixedTest(up.left) === (up.operator === '||');
@@ -174,7 +176,7 @@ function findTarget(ast: t.File, at: number, as?: string): { fn: FnPath; form: E
   return { ok: false, message: '选中位置所在的函数都没有名字（例如回调），导出后没法按名字调用：在有名字的函数（声明、赋给变量或对象成员的函数）里点右键' };
 }
 
-function isStrictAt(p: NodePath, ast: t.File): boolean {
+export function isStrictAt(p: NodePath, ast: t.File): boolean {
   if (ast.program.sourceType === 'module') return true;
   if ((ast.program.directives ?? []).some((d) => d.value.value === 'use strict')) return true;
   return !!p.findParent((q) => q.isFunction() && t.isBlockStatement((q.node as t.Function).body) && (((q.node as t.Function).body as t.BlockStatement).directives ?? []).some((d) => d.value.value === 'use strict'));

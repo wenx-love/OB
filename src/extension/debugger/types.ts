@@ -402,6 +402,8 @@ export type PanelCommand =
   /** 2026-12-25 「继续运行并核对」：让页面继续，读这个函数下一次被调用的参数和返回值（watch-call.ts）。结果、取消同上 */
   | { type: 'manual-capture-watch-call'; tabId: number; spec: import('./watch-call.js').WatchSpec }
   | { type: 'manual-capture-finish-cancel'; tabId: number; id: number }
+  /** 2026-12-26 「复现代码」：从停着的帧里的一个函数对象出发，只读地看它的闭包、属性（live-read.ts） */
+  | { type: 'manual-capture-live'; tabId: number; op: import('../../core/live-types.js').LiveOp }
   | { type: 'manual-capture-full-object'; tabId: number; objectId: string; pauseId: number }
   /** 2026-12-02 不下断点也能解码：在脚本所在的执行上下文里只读求值（不需要暂停） */
   | { type: 'manual-capture-evaluate-global'; tabId: number; contextId: number; expression: string; full?: boolean }

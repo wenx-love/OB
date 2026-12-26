@@ -20,6 +20,7 @@ import { VmTracer } from './debugger/vm-tracer.js';
 import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
 import { CallFinisher, type FinishHooks } from './debugger/finish-call.js';
 import { CallWatcher } from './debugger/watch-call.js';
+import { LiveReader } from './debugger/live-read.js';
 import { wasmBytesKey, type WasmModuleFuncs } from './debugger/wasm-frames.js';
 import { exportedFunctions, type WasmFunc } from '../core/wasm-code.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
@@ -150,6 +151,13 @@ function getOrCreateWatcher(tabId: number): CallWatcher {
   }
   return cw;
 }
+/** 「复现代码」从停着的帧里读函数对象（live-read.ts） */
+const liveReaders = new Map<number, LiveReader>();
+function getOrCreateLiveReader(tabId: number): LiveReader {
+  let lr = liveReaders.get(tabId);
+  if (!lr) { lr = new LiveReader((method, params) => cdp.sendCommand(tabId, method, params), (frameIndex, pauseId) => getOrCreateManualCapture(tabId).frameAt(frameIndex, pauseId)); liveReaders.set(tabId, lr); }
+  return lr;
+}
 
 /**
  * 2026-12-07 gdtv.cn：调试器报了一个 WASM 脚本（字节已经取好、或取不到）。页面刷新后 V8 沿用同一个脚本时会用同一个编号再报一次：
@@ -245,6 +253,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetTiny(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
+  liveReaders.delete(tabId);
   vmTracers.get(tabId)?.reset('标签页已关闭');
   vmTracers.delete(tabId);
   callRecorders.get(tabId)?.reset('标签页已关闭');
@@ -535,6 +544,11 @@ async function handlePanelCommand(
       case 'manual-capture-watch-call': {
         const data = await getOrCreateWatcher(msg.tabId).start(msg.spec);
         port.postMessage({ type: 'manual-capture-watch-call-response', ok: true, data });
+        break;
+      }
+      case 'manual-capture-live': {
+        const data = await getOrCreateLiveReader(msg.tabId).run(msg.op);
+        port.postMessage({ type: 'manual-capture-live-response', ok: true, data });
         break;
       }
       case 'manual-capture-finish-cancel': {

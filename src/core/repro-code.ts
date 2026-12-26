@@ -78,7 +78,9 @@ export function argNames(args: ReproArg[], fnName: string): string[] {
 }
 
 const literal = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
-export const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + '…' : s);
+/** 写进注释的只能有一行：页面里换行写的参数，第二行起会变成代码 */
+export const oneLine = (s: string): string => s.replace(/\s*[\r\n\u2028\u2029]\s*/g, ' ');
+export const cut = (text: string, n: number): string => { const s = oneLine(text); return s.length > n ? s.slice(0, n) + '…' : s; };
 
 const CJS_HASH: Record<string, string> = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512', 'RIPEMD-160': 'RIPEMD160', 'Keccak-512': 'SHA3', 'Keccak-256': 'SHA3' };
 const OUTPUT_TEXT: Record<string, string> = {
@@ -156,7 +158,7 @@ export function lastProp(callee: string): string {
 }
 
 /** sm-crypto 的 sm2 对象上的方法（页面里读到的对象有其中 4 个以上，就是 sm-crypto 的 sm2） */
-const SM2_API = ['doEncrypt', 'doDecrypt', 'doSignature', 'doVerifySignature', 'generateKeyPairHex', 'getPublicKeyFromPrivateKey', 'getPoint', 'verifyPublicKey'];
+export const SM2_API = ['doEncrypt', 'doDecrypt', 'doSignature', 'doVerifySignature', 'generateKeyPairHex', 'getPublicKeyFromPrivateKey', 'getPoint', 'verifyPublicKey'];
 const SM2_CALLS: Record<string, { what: string; random: boolean }> = {
   doEncrypt: { what: 'SM2 加密', random: true },
   doDecrypt: { what: 'SM2 解密', random: false },
@@ -373,8 +375,9 @@ export function libraryOf(x: ExportExternal): LibName | null {
 }
 
 /** 在 Node 里拿到这个库的写法 */
-export function requireCode(name: string, lib: LibName, shape?: LibShape): string {
-  if (lib === 'sm-crypto') return 'const ' + name + " = require('sm-crypto')." + name + ';';
+/** member：代码里的名字和 sm-crypto 导出的不同时（webpack 里的 r），是哪一个（sm2） */
+export function requireCode(name: string, lib: LibName, shape?: LibShape, member = name): string {
+  if (lib === 'sm-crypto') return 'const ' + name + " = require('sm-crypto')." + member + ';';
   return 'const ' + name + ' = ' + shaped("require('" + lib + "')", shape) + ';';
 }
 
@@ -393,7 +396,7 @@ const BROWSER_GLOBALS = new Set([
 /** 导出的代码还缺的页面名字分三类：本地有的库、浏览器环境、别的（页面自己的对象、函数——补不上） */
 export interface MissingKinds {
   /** 换成库的名字（缺的页面名字，或 webpack 里 var o = n(123) 加载的模块对象） */
-  libs: { name: string; lib: LibName; shape?: LibShape }[];
+  libs: { name: string; lib: LibName; shape?: LibShape; member?: string }[];
   /** 换成库之后不用再切进文件的依赖（var o = n(123)） */
   dropPieces: Set<string>;
   browser: ExportExternal[];
@@ -496,8 +499,8 @@ export function classifyMissing(plan: ExportPlan, values: ExportValues): Missing
     });
   }
   for (const x of missing) {
-    const lib = libraryOf(x), own = nodeOwn(x);
-    if (lib) out.libs.push({ name: x.name, lib });
+    const known = plan.libs?.find((l) => l.name === x.name), lib = known?.lib ?? libraryOf(x), own = nodeOwn(x);
+    if (lib) out.libs.push({ name: x.name, lib, ...(known?.member && known.member !== x.name ? { member: known.member } : {}) });
     else if (own) out.node.push(own);
     else if (x.kind === 'global' && BROWSER_GLOBALS.has(x.name)) out.browser.push(x);
     else {
@@ -537,10 +540,10 @@ export const DOUBT = '（没能认定是不是断点时这一次）';
 export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, head: string[], later = !!plan.target.async): string {
   const L: string[] = [];
   if (plan.strict) L.push("'use strict';");
-  for (const l of kinds.libs) L.push(requireCode(l.name, l.lib, l.shape));
+  for (const l of kinds.libs) L.push(requireCode(l.name, l.lib, l.shape, l.member));
   for (const x of kinds.node) L.push(x.code);
   if (kinds.libs.length || kinds.node.length) { L.push(''); L.push(''); }
-  for (const h of head) L.push('// ' + h);
+  for (const h of head) L.push('// ' + oneLine(h));
   L.push(...exportBody(plan, values, kinds));
   L.push('');
   if (c) {
@@ -586,13 +589,13 @@ export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: Miss
   if (plan.strict) js.push("'use strict';");
   // 库挂在 window 上的名字和代码里用的名字不同时（webpack 里的模块对象 o）补一句
   for (const l of libs) {
-    const g = LIB_GLOBAL[l.lib].replace('{name}', l.name);
+    const g = LIB_GLOBAL[l.lib].replace('{name}', l.member ?? l.name);
     if (g !== l.name || (l.shape && l.shape !== 'none')) js.push('var ' + l.name + ' = ' + shaped('window.' + g, l.shape) + ';');
   }
   if (js.length) js.push('');
   js.push(...exportBody(plan, values, kinds));
   const P: string[] = [];
-  for (const h of head) P.push('# ' + h);
+  for (const h of head) P.push('# ' + oneLine(h));
   P.push('import json');
   P.push('from pathlib import Path');
   P.push('from urllib.parse import urlparse');
@@ -639,7 +642,7 @@ export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: Miss
   P.push('');
   P.push('');
   P.push('with iv8.JSContext(environment=build_environment(PAGE_URL), config={"timezone": "Asia/Shanghai"}) as ctx:');
-  for (const file of [...new Set(libs.map((l) => LIB_FILE[l.lib].replace('{name}', l.name)))]) {
+  for (const file of [...new Set(libs.map((l) => LIB_FILE[l.lib].replace('{name}', l.member ?? l.name)))]) {
     P.push('    ctx.eval((PROJECT_DIR / ' + JSON.stringify(file) + ').read_text(encoding="utf-8"), name=' + JSON.stringify(file) + ')');
   }
   P.push('    ctx.eval(JS_CODE, name=PAGE_URL)');

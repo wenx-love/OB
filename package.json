@@ -24,6 +24,7 @@
     "@types/chrome": "^0.3.10",
     "@types/node": "^22.20.8",
     "crypto-js": "^4.2.0",
+    "jsencrypt": "^3.5.4",
     "prettier": "^3.9.10",
     "sm-crypto": "^0.5.9",
     "tsx": "^4.23.15",
