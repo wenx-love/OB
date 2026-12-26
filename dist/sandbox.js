@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, s as someNode, b as traverseWhere, p as parseCode, f as freshScopes, w as walk$1, c as rotationTarget, d as generateCode, e as computeScriptHash, h as getScriptAst, j as findCallPathsAt, k as replacementParentProblem, m as literalTextOf, n as libExports$1, o as evalStringInfo, q as reflectiveIn, u as arrayTableReads, v as itemMayYield, x as memberName, y as isDirectEvalCall, z as trackScopes, A as annotateEvalStrings, B as attachEvalAnnotations, C as writtenGlobals, D as readsFreeGlobal, E as detectInterpreters, F as applySemanticNames, G as fieldValueText, H as addLineNote, I as detectCryptoConstants, J as findingNote, K as interpreterNote, L as handlerNote, M as handlerKindText, N as kindCounts, O as hashCandidates, S as STANDARD_VECTORS, P as generateCodeWithLineOrigins, Q as moveNotesToLineEndMapped, R as aliasPairKey, T as chunkStates } from "./chunks/__vite-browser-external-6uyUv1Zr.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, b as traverseWhere, s as someNode, d as detectCryptoConstants, p as parseCode, f as freshScopes, w as walk$1, c as rotationTarget, e as generateCode, h as computeScriptHash, j as getScriptAst, k as findCallPathsAt, m as replacementParentProblem, n as literalTextOf, o as libExports$1, q as evalStringInfo, u as reflectiveIn, v as arrayTableReads, x as itemMayYield, y as memberName, z as isDirectEvalCall, A as trackScopes, B as annotateEvalStrings, C as attachEvalAnnotations, D as writtenGlobals, E as readsFreeGlobal, F as detectInterpreters, G as applySemanticNames, H as fieldValueText, I as addLineNote, J as findingNote, K as interpreterNote, L as handlerNote, M as handlerKindText, N as kindCounts, O as hashCandidates, S as STANDARD_VECTORS, P as generateCodeWithLineOrigins, Q as moveNotesToLineEndMapped, R as aliasPairKey, T as chunkStates } from "./chunks/__vite-browser-external-B9hfLzPR.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -806,6 +806,122 @@ function hexNumericRestore(ast) {
   });
   return { count, transforms };
 }
+const WORDS = new Set("add aes all api arg arr asc b64 bin bit buf cat cbc cmd crc cut dec def del des doc ecb enc end err ext fix fmt fns get has hex hub img init ins int key len lib log low mac map max md5 min mix mod new now num obj off opt out pad pay pid pop put pwd raw rc4 ref reg req res rot rsa run sdk seq set sha sig sm2 sm3 sm4 sort str sub sum tag tea tmp top try uid url use utf val var vm web xhr xor zip".split(" "));
+function saysNothing(name) {
+  if (/(?:^|_)0x[0-9a-f]+$/i.test(name)) return true;
+  const s = name.replace(/^[_$]+|[_$]+$/g, "");
+  if (/^[oO0qQxX]+$/.test(s) || /^[iIlL1]+$/.test(s)) return true;
+  return s.length <= 3 && !WORDS.has(s.toLowerCase());
+}
+const CORE = { MD5: "md5", "SHA-1": "sha1", "SHA-224": "sha256", "SHA-256": "sha256", "SHA-384": "sha512", "SHA-512": "sha512", SM3: "sm3" };
+const BY_NAME = /^(?:hex|b64|str|rstr)?_?(hmac)?_?(md5|sha_?1|sha_?224|sha_?256|sha_?384|sha_?512|sm3|ripemd_?160)$/i;
+const SHOWN = { md5: "MD5", sha1: "SHA-1", sha224: "SHA-224", sha256: "SHA-256", sha384: "SHA-384", sha512: "SHA-512", sm3: "SM3", ripemd160: "RIPEMD-160" };
+const cap$1 = (s) => s[0].toUpperCase() + s.slice(1);
+function byName(name) {
+  const m = name ? BY_NAME.exec(name) : null;
+  if (!m) return null;
+  const algo = m[2].toLowerCase().replace("_", "");
+  return m[1] ? { base: "hmac" + cap$1(algo), text: "HMAC-" + SHOWN[algo], hmac: true } : { base: algo, text: SHOWN[algo] };
+}
+function coreOf(found, all) {
+  const init = found.filter((f) => CORE[f.algo] && f.part.startsWith("初始值") && f.status !== "partial");
+  const kinds = new Set(init.map((f) => CORE[f.algo]));
+  if (kinds.size !== 1) return null;
+  const algo = [...kinds][0], body = init[0].fn.body;
+  const own = all.filter((f) => CORE[f.algo] === algo && (f.fn?.start === init[0].fn.start || body !== void 0 && f.usedIn?.includes(body)));
+  const changed = own.some((f) => f.status === "modified" || f.startsWith !== void 0 || f.shifts !== void 0);
+  return changed ? { base: algo + "Modified", text: "改过的 " + SHOWN[algo] } : { base: algo, text: SHOWN[algo] };
+}
+function nameDigestFunctions(ast, all, tools) {
+  const known = /* @__PURE__ */ new Map();
+  const todo = [];
+  const learn = (b, d) => {
+    if (!known.has(b)) {
+      known.set(b, d);
+      todo.push(b);
+    }
+  };
+  const give = (b, name, fact) => {
+    if (saysNothing(b.identifier.name)) tools.record(b, name, fact);
+  };
+  const byFn = /* @__PURE__ */ new Map();
+  for (const f of all) if (f.fn && CORE[f.algo]) byFn.set(f.fn.start, [...byFn.get(f.fn.start) ?? [], f]);
+  const cores = /* @__PURE__ */ new Map();
+  for (const [start, fs] of byFn) {
+    const d = coreOf(fs, all);
+    if (d) cores.set(start, d);
+  }
+  if (cores.size) traverseWhere(ast, (n) => libExports.isFunction(n) && typeof n.start === "number" && cores.has(n.start), {
+    Function(p) {
+      const d = cores.get(p.node.start ?? -1), b = d && tools.bindingOf(p);
+      if (!d || !b) return;
+      const fact = "函数体里有 " + d.text.replace("改过的 ", "") + " 的初始值" + (d.base.endsWith("Modified") ? "，和标准的不一样（改过的）" : "");
+      let state = false;
+      p.traverse({ Function(q) {
+        if (!q.isArrowFunctionExpression()) q.skip();
+      }, ThisExpression(q) {
+        if (q.parentPath?.isMemberExpression() && q.parentPath.parentPath?.isAssignmentExpression()) state = true;
+      } });
+      if (state) {
+        give(b, cap$1(d.base) + "Hasher", fact);
+        return;
+      }
+      learn(b, d);
+      give(b, d.base.endsWith("Modified") ? d.base : d.base + "Hash", fact);
+    }
+  });
+  const digestOf = (p) => {
+    const n = p.node;
+    if (!libExports.isCallExpression(n) && !libExports.isOptionalCallExpression(n)) return null;
+    const b = libExports.isIdentifier(n.callee) ? p.scope.getBinding(n.callee.name) : void 0;
+    return (b && known.get(b)) ?? (n.arguments.length && !libExports.isImport(n.callee) && !libExports.isSuper(n.callee) ? byName(tools.lastName(n.callee)) : null);
+  };
+  const seen = /* @__PURE__ */ new Set();
+  const wrap = (call) => {
+    const d = digestOf(call);
+    if (!d || seen.has(call.node)) return;
+    seen.add(call.node);
+    const w = tools.returning(call);
+    if (!w || known.has(w)) return;
+    const fn = call.getFunctionParent();
+    let inner = null, callback = false, built = !!d.hmac;
+    for (const a of call.get("arguments")) {
+      const look = (q) => {
+        const n = q.node;
+        if (libExports.isFunction(n)) return;
+        if (libExports.isCallExpression(n) || libExports.isOptionalCallExpression(n)) {
+          const name = libExports.isExpression(n.callee) ? tools.lastName(n.callee) : null, cb = libExports.isIdentifier(n.callee) ? q.scope.getBinding(n.callee.name) : void 0;
+          inner ??= digestOf(q);
+          if (cb?.kind === "param" && cb.scope === fn.scope) callback = true;
+          else if (!name || !tools.converts(name)) built = true;
+        } else if (libExports.isBinaryExpression(n, { operator: "+" }) || libExports.isTemplateLiteral(n) && n.expressions.length > 0 || libExports.isObjectExpression(n) || libExports.isArrayExpression(n)) built = true;
+        for (const k of libExports.VISITOR_KEYS[n.type] ?? []) for (const c of [q.get(k)].flat()) if (c.node) look(c);
+      };
+      look(a);
+    }
+    const from = inner;
+    learn(w, { base: d.base, text: d.text, hmac: d.hmac });
+    if (from) give(w, d.base + "Of" + cap$1(from.base), "返回 " + d.text + " 的结果，消息先算过一次 " + from.text);
+    else if (callback) give(w, d.base + "OfCallback", "返回 " + d.text + " 的结果，消息先交给传进来的函数处理");
+    else if (built) give(w, d.base + "Sign", "拼好消息，返回它的 " + d.text + " 结果");
+    else give(w, d.base + "Hash", "返回 " + d.text + " 的结果");
+  };
+  const named = [];
+  traverseWhere(ast, (n) => (n.type === "CallExpression" || n.type === "OptionalCallExpression") && n.arguments.length > 0 && !!byName(tools.lastName(n.callee)), {
+    "CallExpression|OptionalCallExpression"(p) {
+      if (libExports.isExpression(p.node.callee) && byName(tools.lastName(p.node.callee))) named.push(p);
+    }
+  });
+  const drain = () => {
+    for (let k = 0; todo.length && k < 200; k++) {
+      const b = todo.shift();
+      for (const r of b.referencePaths) if (r.parentPath && (r.parentPath.isCallExpression() || r.parentPath.isOptionalCallExpression()) && r.key === "callee") wrap(r.parentPath);
+    }
+  };
+  drain();
+  for (const p of named) wrap(p);
+  drain();
+}
 const CIPHERS$1 = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
 const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
 const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
@@ -893,7 +1009,7 @@ function evalMayWrite(block, name) {
   }
   return r.unknown || r.written.has(name);
 }
-function apiRoleNames(ast, toOriginal) {
+function apiRoleNames(ast, toOriginal, constants = detectCryptoConstants(ast)) {
   const got = /* @__PURE__ */ new Map();
   const record2 = (b, name, fact) => {
     let e = got.get(b);
@@ -1110,9 +1226,29 @@ function apiRoleNames(ast, toOriginal) {
     const b = tgt.scope.getBinding(tgt.node.name);
     if (b) record2(b, name, fact);
   };
-  const nameFunction = (call, fname, fact, depth = 0) => {
+  const nameFunction = (call, fname, fact) => {
+    const b = returning(call);
+    if (b) record2(b, fname, fact);
+  };
+  const bindingOf = (fn) => {
+    const p = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) {
+      const b = fn.scope.parent?.getBinding(fn.node.id.name);
+      return b?.path.node === fn.node && b.constantViolations.length === 0 ? b : void 0;
+    }
+    if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) {
+      const b = p.scope.getBinding(p.node.id.name);
+      return b && b.constantViolations.length === 0 ? b : void 0;
+    }
+    if (p?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left)) {
+      const b = p.scope.getBinding(p.node.left.name);
+      if (b && definition(b)?.node === fn.node) return b;
+    }
+    return void 0;
+  };
+  const returning = (call, depth = 0) => {
     const fn = call.getFunctionParent();
-    if (!fn || depth > 3) return;
+    if (!fn || depth > 3) return void 0;
     const tgt = resultTarget(call);
     const result = tgt ? tgt.scope.getBinding(tgt.node.name) : void 0;
     const rets = returnsOf(fn);
@@ -1120,17 +1256,10 @@ function apiRoleNames(ast, toOriginal) {
     const body = fn.node.body;
     const last = libExports.isBlockStatement(body) ? body.body[body.body.length - 1] : null;
     const atEnd = libExports.isReturnStatement(last) && rets.some((r, i) => r.node === last.argument && kinds[i] === "result");
-    if (!atEnd && together(kinds) !== "result") return;
-    let b;
-    const p = fn.parentPath;
-    if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
-    else if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) b = p.scope.getBinding(p.node.id.name);
-    else if (p?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left)) {
-      const bb = p.scope.getBinding(p.node.left.name);
-      if (bb && definition(bb)?.node === fn.node) b = bb;
-    }
-    if (b) record2(b, fname, fact);
-    else if (p?.isCallExpression() && p.node.arguments[0] === fn.node && lastName2(p.node.callee) === "then") nameFunction(p, fname, fact, depth + 1);
+    if (!atEnd && together(kinds) !== "result") return void 0;
+    const b = bindingOf(fn), p = fn.parentPath;
+    if (b) return b;
+    return p?.isCallExpression() && p.node.arguments[0] === fn.node && lastName2(p.node.callee) === "then" ? returning(p, depth + 1) : void 0;
   };
   function together(ks) {
     return ks.includes("other") ? "other" : ks.includes("result") ? "result" : "plain";
@@ -1498,12 +1627,20 @@ function apiRoleNames(ast, toOriginal) {
       }
     }
   }
+  const ciphers = new Set(got.keys()), digests = /* @__PURE__ */ new Set();
+  nameDigestFunctions(ast, constants, { bindingOf, returning, lastName: lastName2, converts: (n) => CONVERT.test(n), record: (b, name, fact) => {
+    if (!ciphers.has(b)) {
+      record2(b, name, fact);
+      digests.add(b);
+    }
+  } });
+  const isFn2 = (b) => b.path.isFunctionDeclaration() && b.constantViolations.length === 0 || !!definition(b)?.isFunction();
   const out = [];
   for (const [b, e] of got) {
     if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
     const o = toOriginal(b.identifier.start);
     if (!o.exact) continue;
-    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b), ...isFn2(b) ? { fn: true } : {}, ...digests.has(b) ? { digest: true } : {} });
   }
   return out.sort((a, b) => a.declStart - b.declStart);
 }
@@ -1680,13 +1817,13 @@ function stripLoc(n) {
 const isLiteralValue = (v) => libExports.isStringLiteral(v) || libExports.isNumericLiteral(v) || libExports.isBooleanLiteral(v) || libExports.isNullLiteral(v) || libExports.isUnaryExpression(v, { operator: "-" }) && libExports.isNumericLiteral(v.argument);
 const evalCache$1 = /* @__PURE__ */ new WeakMap();
 function evalBlocksProof(block, name, ownKeys) {
-  let byName = evalCache$1.get(block);
-  if (!byName) {
-    byName = /* @__PURE__ */ new Map();
-    evalCache$1.set(block, byName);
+  let byName2 = evalCache$1.get(block);
+  if (!byName2) {
+    byName2 = /* @__PURE__ */ new Map();
+    evalCache$1.set(block, byName2);
   }
   const ck = name + "|" + [...ownKeys].join(",");
-  if (byName.has(ck)) return byName.get(ck);
+  if (byName2.has(ck)) return byName2.get(ck);
   let reason = null;
   libExports.traverseFast(block, (n) => {
     if (reason) return;
@@ -1702,7 +1839,7 @@ function evalBlocksProof(block, name, ownKeys) {
     }
     reason = evalCodeProblem(arg.value, name, ownKeys);
   });
-  byName.set(ck, reason);
+  byName2.set(ck, reason);
   return reason;
 }
 function evalCodeProblem(code, name, ownKeys) {
@@ -1897,10 +2034,10 @@ function isSafeArg(arg) {
   return false;
 }
 function instantiate(spec, args) {
-  const byName = new Map(spec.params.map((p, i) => [p, args[i]]));
+  const byName2 = new Map(spec.params.map((p, i) => [p, args[i]]));
   const build = (n, parent, key) => {
     if (libExports.isIdentifier(n) && !(parent && libExports.isMemberExpression(parent) && key === "property" && !parent.computed)) {
-      const arg = byName.get(n.name);
+      const arg = byName2.get(n.name);
       const inCalleeSlot = !!parent && ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && key === "callee");
       if (inCalleeSlot && (libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg) || libExports.isIdentifier(arg, { name: "eval" }))) {
         return libExports.sequenceExpression([libExports.numericLiteral(0), arg]);
@@ -6459,8 +6596,10 @@ async function buildRestoredView(script, dry, opts = {}) {
   };
   expandAliases();
   let apiItems = [];
+  let constants = null;
   try {
-    apiItems = apiRoleNames(ast, mapStart);
+    constants = detectCryptoConstants(ast);
+    apiItems = apiRoleNames(ast, mapStart, constants);
   } catch {
     apiItems = [];
   }
@@ -6674,7 +6813,15 @@ async function buildRestoredView(script, dry, opts = {}) {
   const apiAt = new Set(apiItems.map((a) => a.declStart));
   const plan = [
     ...plan0.filter((p) => !(p.status === "structural" && apiAt.has(p.declStart))),
-    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: "structural", name: a.name, facts: a.facts, basis: "按加密库的参数约定" }))
+    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({
+      declStart: a.declStart,
+      original: a.original,
+      status: "structural",
+      name: a.name,
+      facts: a.facts,
+      basis: a.digest ? "按代码结构推测" : "按加密库的参数约定",
+      ...a.fn && opts.readableNames && saysNothing(a.original) ? { topLevel: true } : {}
+    }))
   ].sort((a, b) => a.declStart - b.declStart);
   const semanticRecords = applySemanticNames(ast, plan, mapStart);
   for (const rec2 of semanticRecords) {
@@ -6956,7 +7103,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
     return anchors.get(at2);
   };
-  for (const f of detectCryptoConstants(ast)) {
+  if (!constants || opts.fixedValues?.length || opts.observedFields?.length || material.applied.length) constants = detectCryptoConstants(ast);
+  for (const f of constants) {
     const text = findingNote(f);
     const node = nodeAt(f.anchor);
     if (node) addLineNote(node, lineNotes, text);
@@ -7271,17 +7419,36 @@ function literalNode(value) {
 }
 function foldLiterals(ast, out) {
   const empty2 = (n) => n.type === "ArrayExpression" && n.elements.length === 0 || n.type === "ObjectExpression" && n.properties.length === 0;
-  const foldable = (n) => n.type === "BinaryExpression" ? literalOnly(n) : n.type === "UnaryExpression" && n.operator === "!" && (empty2(n.argument) || literalOnly(n.argument) || n.argument.type === "UnaryExpression" && empty2(n.argument.argument));
+  const tail = (n) => n.type === "BinaryExpression" && n.operator === "+" && n.left.type === "BinaryExpression" && n.left.operator === "+" && literalOnly(n.right) && literalOnly(n.left.right);
+  const foldable = (n) => n.type === "BinaryExpression" ? literalOnly(n) || tail(n) : n.type === "UnaryExpression" && n.operator === "!" && (empty2(n.argument) || literalOnly(n.argument) || n.argument.type === "UnaryExpression" && empty2(n.argument.argument));
   const visitor = {
     noScope: true,
-    BinaryExpression(path) {
-      const v = evalLiteral(path);
-      if (!v.ok) return;
-      const next = literalNode(v.value);
-      if (!next) return;
-      record(path, "fold-literals", compactCode(next), out);
-      path.replaceWith(next);
-      path.skip();
+    BinaryExpression: {
+      enter(path) {
+        const v = evalLiteral(path);
+        if (!v.ok) return;
+        const next = literalNode(v.value);
+        if (!next) return;
+        record(path, "fold-literals", compactCode(next), out);
+        path.replaceWith(next);
+        path.skip();
+      },
+      // 里面的先折好
+      exit(path) {
+        const n = path.node, l = n.left;
+        if (n.operator !== "+" || !libExports.isStringLiteral(n.right) || !libExports.isBinaryExpression(l, { operator: "+" }) || !libExports.isStringLiteral(l.right) || libExports.isPrivateName(l.left)) return;
+        const text = libExports.stringLiteral(l.right.value + n.right.value);
+        text.start = l.right.start;
+        text.end = n.right.end;
+        text.loc = l.right.loc;
+        const next = libExports.binaryExpression("+", l.left, text);
+        next.start = n.start;
+        next.end = n.end;
+        next.loc = n.loc;
+        record(path, "fold-literals", compactCode(next), out);
+        path.replaceWith(next);
+        path.skip();
+      }
     },
     UnaryExpression(path) {
       if (path.node.operator !== "!") return;

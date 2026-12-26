@@ -1,4 +1,4 @@
-import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, u as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, h as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, j as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, I as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, E as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, k as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, G as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-6uyUv1Zr.js";
+import { _ as _traverse$1, p as parseCode, l as libExports, t as traverse$3, U as arrayTables, v as arrayTableReads, V as tableElementText, W as globalIdiomRefs, X as rotatedTable, Y as GLOBAL_IDIOM_NAMES, g as generate, Z as libExports$1, j as getScriptAst, $ as findFunctionPathsByEntry, a0 as resolveFunctionName, k as findCallPathsAt, a1 as resolveCalleeIdentity, a2 as argsCallee, a3 as resolveWrappedCall, a4 as hasConstMemberArgs, a5 as callArgValues, a6 as wrapperInnerCallOf, a7 as isSelfReplacementOf, a8 as applyPrivateCache, a9 as analyzeFunctionFeatures, aa as cacheShapeRecipe, ab as utf8Text, ac as hexBytes, ad as base64Bytes, ae as hexOf$1, af as sha1, ag as sha256, b as traverseWhere, ah as base64Of$2, ai as base64Canonical, aj as DIGESTS, ak as utf8Bytes$3, al as hmac, am as SWAPPABLE, an as initOf, ao as MD5_SHIFTS, ap as swappedDigest, aq as guessByShape, ar as publishedNames, as as walkUp, w as walk$1, at as standardVectorMatch, au as aliasPairsExpression, av as freeGlobalReads, aw as globalValuesExpression, ax as parseGlobalValues, ay as resolvePauseBindings, az as informative, aA as structuralNamesAt, aB as listEvalDecoderCalls, aC as pausedFunctionRange, aD as VM_KIND_TEXT, aE as lineStartOffsets, aF as planSemanticNames, aG as observedConstantFields, aH as highlightLines, aI as HIGHLIGHT_MAX_LINES, aJ as CODE_CHUNK_ROWS, aK as highlightLinesFrom, aL as unpackState, aM as HIGHLIGHT_START, aN as SM4_FK, aO as SM4_SBOX, aP as DES_TABLES, aQ as gunzip, aR as zlibInflate, aS as aesSbox, aT as evpBytesToKey, aU as blockCipher, aV as decryptMode, aW as concatBytes, aX as aesGcmDecrypt, aY as rc4, aZ as md5, a_ as unpad, a$ as KEY_SIZES, b0 as traverseLight, b1 as fnName$3, b2 as lightPathsTo, b3 as NeedScope, b4 as utf16leBytes, d as detectCryptoConstants, b5 as LightPath, b6 as boundInside, b7 as sm3, b8 as extractWireFields, b9 as isSbox, ba as encryptMode, bb as addPad, bc as isMd5Shifts, bd as vmReturnChain, F as detectInterpreters, O as hashCandidates, be as aesBoxes, bf as sha256$1, bg as replacementOf, bh as helperReportFor, bi as checkArgValues, bj as checkArg, m as replacementParentProblem, bk as functionOfBinding, bl as MAX_HELPER_DEPTH, bm as validateCaptures, bn as requestLabel, bo as matchPauseValues, R as aliasPairKey, bp as recordFieldObservations, H as fieldValueText, bq as __vitePreload, J as findingNote } from "./chunks/__vite-browser-external-B9hfLzPR.js";
 import { H as msTimestampNear, B as nativeName, A as callersOf, v as readerExpression, I as dispatchExpression, J as rangeCondition, b as wasmFrameUrl, F as FN_SOURCE_MAX, K as reachedImports, L as heldPulled, M as wasmStringTokens, k as noHash, N as expiryText, O as valueLifecycle, P as sharedBlock, Q as neverChanged, R as rmScriptSrcs, S as htmlTags, T as secretHeaders, U as pickSamples, V as notWhole, X as defaultPath, Y as setCookieAttrs, Z as isDeletion, p as parseSetCookie, _ as SAMPLE_MAX, o as observedRequest, $ as msTimestampParam, a0 as utf8Text$1, j as sampleOf, l as longText, s as sameLong, a1 as dataHasText, a2 as wasmCallGraph, D as exportedFunctions, a3 as functionExpr, a4 as evalExpr, a5 as exprText$1, a6 as functionJs } from "./chunks/wasm-code-6ptnc5eU.js";
 import { i as STAGE2_WINDOW_MS, g as STAGE2_CAP_COUNT, d as STAGE2_CAP_BYTES, h as PAGE_CAP_COUNT, P as PAGE_CAP_BYTES, R as ROUND_FILE, s as scriptFileName, f as STAGE2_MAX_SCRIPTS, a as STAGE2_MAX_BYTES, O as ONE_PAGE } from "./chunks/round-target-BSHv1wsf.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
@@ -10741,7 +10741,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-D1NT8tAb.js",
+          "/assets/decoder-analysis.worker-DnnBv6Q6.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -14557,7 +14557,7 @@ function plainFieldWrite(text, field, ignoreCase) {
   return new RegExp("(?:^|[^\\w$])[\"'`]?" + esc2 + "[\"'`]?\\s*(?:[:=,)\\]]|\\+)", ignoreCase ? "i" : "").test(text);
 }
 function escapedFieldWrite(text, field, ignoreCase) {
-  return hasEscapes(text) && new RegExp("[\"'`]" + quotedNameSource(field, ignoreCase) + "[\"'`]\\s*(?:[:=,)\\]]|\\+)").test(text);
+  return hasEscapes(text) && new RegExp("[\"'`](?:" + quotedNameSource("?") + "|" + quotedNameSource("&") + ")?" + quotedNameSource(field, ignoreCase) + "(?:[\"'`]\\s*(?:[:=,)\\]]|\\+)|" + quotedNameSource("=") + ")").test(text);
 }
 function definesGlobalIn(src, names2) {
   if (!names2.length) return false;
@@ -21583,6 +21583,181 @@ function constString(at, n) {
   if (n.start != null && n.start < d.end && b.path.getFunctionParent()?.node === at.getFunctionParent()?.node) return null;
   return { value, name: n.name, start: d.start, end: d.end };
 }
+const addsMemo = /* @__PURE__ */ new WeakMap();
+function addsArgs(f, depth) {
+  const n = f.node;
+  if (!libExports.isFunction(n) || n.async || n.generator || n.params.length !== 2 || depth > 4) return null;
+  const got = addsMemo.get(n);
+  if (got !== void 0) return got;
+  addsMemo.set(n, null);
+  const [a, b] = n.params;
+  let e = f.get("body");
+  if (e.isBlockStatement()) {
+    const st = e.get("body"), last = st[st.length - 1];
+    if (!last?.isReturnStatement() || !st.slice(0, -1).every((x2) => x2.isVariableDeclaration() && x2.node.declarations.every((d) => libExports.isIdentifier(d.id) && libExports.isIdentifier(d.init)))) return null;
+    e = last.get("argument");
+  }
+  if (!e.node || !libExports.isIdentifier(a) || !libExports.isIdentifier(b) || a.name === b.name) return null;
+  const inner2 = e.isBinaryExpression({ operator: "+" }) ? { swap: false, known: true } : e.isCallExpression() ? addCall(e, depth + 1) : null;
+  const [x, y] = e.isBinaryExpression() ? [e.node.left, e.node.right] : e.isCallExpression() ? e.node.arguments : [];
+  if (!inner2 || !libExports.isIdentifier(x) || !libExports.isIdentifier(y)) return null;
+  const same2 = x.name === a.name && y.name === b.name;
+  if (!same2 && !(x.name === b.name && y.name === a.name)) return null;
+  const out = { swap: inner2.swap === same2, known: inner2.known };
+  addsMemo.set(n, out);
+  return out;
+}
+function addCall(p, depth = 0) {
+  const n = p.node;
+  if (!libExports.isCallExpression(n) || n.arguments.length !== 2) return null;
+  const c = n.callee, id = libExports.isIdentifier(c) ? c : libExports.isMemberExpression(c) && libExports.isIdentifier(c.object) ? c.object : null, b = id && p.scope.getBinding(id.name);
+  if (!b || b.constantViolations.length) return null;
+  const init2 = b.path.isVariableDeclarator() ? b.path.get("init") : b.path;
+  if (c === id) return addsArgs(init2, depth);
+  if (!libExports.isMemberExpression(c) || !init2.isObjectExpression()) return null;
+  const key2 = keyOf$1(c.property, c.computed) ?? constString(p, c.property)?.value ?? null;
+  for (const q2 of init2.get("properties")) {
+    if (q2.isSpreadElement() || key2 !== null && keyOf$1(q2.node.key, q2.node.computed) !== key2) continue;
+    const r = addsArgs(q2.isObjectMethod() ? q2 : q2.get("value"), depth);
+    if (r && (key2 !== null || !r.swap)) return { swap: r.swap, known: r.known && key2 !== null };
+    if (key2 !== null) return null;
+  }
+  return null;
+}
+function joinRoot(p) {
+  for (let q2 = p; ; ) {
+    const par = q2.parentPath;
+    if (!par || !(par.isBinaryExpression({ operator: "+" }) || par.isParenthesizedExpression() || par.isTemplateLiteral() || par.isCallExpression() && q2.listKey === "arguments" && addCall(par))) return q2;
+    q2 = par;
+  }
+}
+function joinPieces(root) {
+  const out = { pieces: [], undecoded: false };
+  const visit = (start) => {
+    const rights = [];
+    let p = start;
+    for (; ; ) {
+      if (p.isParenthesizedExpression()) p = p.get("expression");
+      else if (p.isBinaryExpression({ operator: "+" })) {
+        rights.push(p.get("right"));
+        p = p.get("left");
+      } else break;
+    }
+    const n = p.node, call = addCall(p);
+    if (libExports.isStringLiteral(n)) out.pieces.push({ text: n.value, at: p });
+    else if (libExports.isTemplateLiteral(n)) {
+      const es = p.get("expressions");
+      p.get("quasis").forEach((q2, i) => {
+        out.pieces.push({ text: q2.node.value.cooked ?? q2.node.value.raw, at: q2 });
+        if (es[i]) visit(es[i]);
+      });
+    } else if (call) {
+      if (!call.known) out.undecoded = true;
+      const [a, b] = p.get("arguments");
+      visit(call.swap ? b : a);
+      visit(call.swap ? a : b);
+    } else {
+      const via = constString(p, n);
+      out.pieces.push(via ? { text: via.value, at: p, via } : { text: null, at: p });
+    }
+    while (rights.length) visit(rights.pop());
+  };
+  visit(root);
+  return out;
+}
+function matchJoined(j, re) {
+  const out = [], all = new RegExp(re.source, re.flags.replace("g", "") + "g"), ps = j.pieces;
+  for (let i = 0; i < ps.length; ) {
+    if (ps[i].text === null) {
+      i++;
+      continue;
+    }
+    let k = i, text = "";
+    const ends = [];
+    for (; k < ps.length && ps[k].text !== null; k++) ends.push((text += ps[k].text).length);
+    for (const m of text.matchAll(all)) {
+      const stop = m.index + m[0].length, a = ends.findIndex((e) => e > m.index), b = ends.findIndex((e) => e >= stop);
+      out.push({ first: ps[i + a], last: ps[i + b], value: stop === text.length && k < ps.length ? ps[k].at : null });
+    }
+    i = k;
+  }
+  return out;
+}
+function memberRoot(p) {
+  let q2 = p;
+  while (q2.isMemberExpression()) {
+    if (keyOf$1(q2.node.property, q2.node.computed) === null) return null;
+    q2 = q2.get("object");
+  }
+  return q2 !== p && q2.isIdentifier() ? q2 : null;
+}
+const SAME_VALUE = /* @__PURE__ */ new Set(["encodeURIComponent", "encodeURI", "String"]);
+function valueSource(value) {
+  let v = value, name, whole = null;
+  for (let i = 0; v?.node && i < 6; i++) {
+    while (v.isParenthesizedExpression()) v = v.get("expression");
+    if (v.isCallExpression()) {
+      const c = v.node.callee, a = v.get("arguments")[0];
+      if (!libExports.isIdentifier(c) || !SAME_VALUE.has(c.name) || v.node.arguments.length !== 1 || v.scope.hasBinding(c.name, true) || !(a.isIdentifier() || memberRoot(a))) break;
+      v = a;
+      continue;
+    }
+    const from = v, root = memberRoot(from);
+    if (!from.isIdentifier() && !root) break;
+    const fn = from.getFunctionParent(), body = fn ?? from.findParent((p) => p.isProgram());
+    if (root) {
+      const own2 = [];
+      let odd2 = false;
+      body?.traverse({ AssignmentExpression(p) {
+        if (!libExports.isNodesEquivalent(p.node.left, from.node) || p.scope.getBinding(root.node.name) !== root.scope.getBinding(root.node.name)) return;
+        if (p.node.operator === "=" && p.getFunctionParent()?.node === fn?.node) own2.push(p);
+        else odd2 = true;
+      } });
+      if (odd2 || own2.length > 1) return void 0;
+      if (own2.length) {
+        name ??= (function text(n2) {
+          return libExports.isIdentifier(n2) ? n2.name : text(n2.object) + "." + keyOf$1(n2.property, n2.computed);
+        })(from.node);
+        whole = own2[0];
+        v = whole.get("right");
+        continue;
+      }
+    }
+    const idAt = root ?? from, id = idAt.node.name, b = idAt.scope.getBinding(id), set = [];
+    let odd = false;
+    const take = (p) => {
+      if (p.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left, { name: id })) set.push(p);
+      else odd = true;
+    };
+    if (b) {
+      if (!b.path.isVariableDeclarator() || b.path.getFunctionParent()?.node !== fn?.node) {
+        if (root) break;
+        return void 0;
+      }
+      if (b.path.node.init) set.push(b.path);
+      b.constantViolations.forEach(take);
+    } else {
+      body?.traverse({ AssignmentExpression(p) {
+        if (libExports.isIdentifier(p.node.left, { name: id }) && !p.scope.getBinding(id)) take(p);
+      } });
+    }
+    if (odd || set.length !== 1 || set[0].getFunctionParent()?.node !== fn?.node) {
+      if (root) break;
+      return void 0;
+    }
+    name ??= id;
+    whole = set[0];
+    v = whole.get(whole.isVariableDeclarator() ? "init" : "right");
+  }
+  const n = v?.node && (!v.isLiteral() || v.isTemplateLiteral()) ? (whole ?? v).node : null;
+  return n && n.start != null && n.end != null ? { start: n.start, end: n.end, ...name ? { name } : {} } : void 0;
+}
+function recordedAt(w, all, at) {
+  if (at.some((o) => o >= w.start && o <= w.end)) return "line";
+  const v = w.valueAt;
+  if (v && !("role" in w && w.role === "after-call") && at.some((o) => o >= v.start && o <= v.end) && (w.conds.every((a) => v.start >= a.start && v.end <= a.end) || all.filter((y) => y.valueAt?.start === v.start).length <= 1)) return "line";
+  return w.fn && at.some((o) => o >= w.fn.start && o <= w.fn.end) ? "fn" : null;
+}
 function fnName(f) {
   const n = f.node;
   if (n.id && libExports.isIdentifier(n.id)) return n.id.name;
@@ -21639,7 +21814,7 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
   const mayBe = (k, n) => k !== null ? k.toLowerCase() === field.toLowerCase() : libExports.isIdentifier(n) && carriers.has(n.name);
   const keyMay = (k, computed) => mayBe(keyOf$1(k, computed), computed ? k : null);
   const argMay = (a) => mayBe(libExports.isStringLiteral(a) ? a.value : null, a);
-  const add = (kind, node, p, via) => {
+  const add = (kind, node, p, via, value, undecoded = false) => {
     if (node.start == null || node.end == null || seen.has(node.start)) return;
     seen.add(node.start);
     const f = p.getFunctionParent();
@@ -21653,8 +21828,14 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
       conds: conditionalArms(p),
       ...via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}
     };
-    const vk = valueKind(writtenValue$1(node));
+    const vk = node === p.node ? valueKind(writtenValue$1(p.node)) : void 0, from = undecoded ? void 0 : valueSource(value);
     if (vk) w.value = vk;
+    if (from) w.valueAt = from;
+    if (undecoded) w.undecoded = true;
+    if (kind === "object-key" && p.parentPath?.isObjectExpression()) {
+      const names2 = p.parentPath.node.properties.map((x) => libExports.isSpreadElement(x) ? null : keyOf$1(x.key, x.computed));
+      if (names2.length > 1 && names2.length <= 40 && names2.every((x) => x !== null)) w.siblings = names2;
+    }
     writerPaths.set(w, p);
     out.push(w);
   };
@@ -21686,11 +21867,11 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
       return rest === "" || /^[A-Z_$0-9]/.test(rest) || /^cookie/i.test(rest);
     };
     const onCookieString = (n) => libExports.isMemberExpression(n) && libExports.isMemberExpression(n.object) && keyOf$1(n.object.property, n.object.computed) === "cookie";
-    const wanted2 = (n) => n.type === "AssignmentExpression" ? libExports.isMemberExpression(n.left) && keyOf$1(n.left.property, n.left.computed) === "cookie" && hasName(n.right) : n.type === "CallExpression" && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee);
+    const wanted2 = (n) => n.type === "AssignmentExpression" ? libExports.isMemberExpression(n.left) && keyOf$1(n.left.property, n.left.computed) === "cookie" : n.type === "CallExpression" && n.arguments.length >= 2 && argMay(n.arguments[0]) && cookieName(n.callee);
     traverseWhere(ast, wanted2, {
       AssignmentExpression(p) {
         const l = p.node.left;
-        if (libExports.isMemberExpression(l) && keyOf$1(l.property, l.computed) === "cookie" && hasName(p.node.right)) add("cookie", p.node, p);
+        if (libExports.isMemberExpression(l) && keyOf$1(l.property, l.computed) === "cookie" && (hasName(p.node.right) || matchJoined(joinPieces(p.get("right")), named).length)) add("cookie", p.node, p);
       },
       CallExpression(p) {
         const a0 = p.node.arguments[0];
@@ -21703,6 +21884,29 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
     return out.sort((a, b) => a.start - b.start);
   }
   const inQuery = new RegExp("(^|[?&])" + escapeRe(field) + "=", ignoreCase ? "i" : "");
+  const opens = new RegExp("(^|[?&])(?:" + [...field].map((_, i, cs) => escapeRe(cs.slice(0, i + 1).join(""))).join("|") + ")$", ignoreCase ? "i" : "");
+  const joinedBy = /* @__PURE__ */ new Map();
+  const joinedAt = (p) => {
+    const root = joinRoot(p);
+    let r = joinedBy.get(root.node);
+    if (!r) {
+      const joined2 = joinPieces(root);
+      joinedBy.set(root.node, r = { joined: joined2, hits: matchJoined(joined2, inQuery) });
+    }
+    return r;
+  };
+  const afterQuery = (p) => {
+    const { joined: joined2, hits: hits2 } = joinedAt(p);
+    return joined2.undecoded ? null : hits2.find((h) => h.last.at.node === p.node || h.last.at.parent === p.node)?.value ?? null;
+  };
+  const splitQuery = (p) => {
+    const { joined: joined2, hits: hits2 } = joinedAt(p);
+    for (const { first, last, value } of hits2) {
+      if (first === last) continue;
+      const [a, b] = [first.at.node, last.at.node].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), via = joined2.pieces.find((x) => x.via && same2(x.via.value))?.via;
+      add("query-string", { start: a.start, end: b.end, loc: a.loc }, first.at, via, value, joined2.undecoded);
+    }
+  };
   const definesFn = (v, p) => {
     if (!v) return false;
     if (libExports.isFunction(v) || libExports.isClass(v)) return true;
@@ -21721,9 +21925,14 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
         return (m === "append" || m === "set" || m === "setRequestHeader") && argMay(n.arguments[0]);
       }
       case "StringLiteral":
-        return inQuery.test(n.value);
+        return inQuery.test(n.value) || opens.test(n.value);
       case "TemplateLiteral":
-        return n.quasis.some((q2) => inQuery.test(q2.value.cooked ?? q2.value.raw));
+        return n.quasis.some((q2) => {
+          const x = q2.value.cooked ?? q2.value.raw;
+          return inQuery.test(x) || x !== "" && opens.test(x);
+        });
+      case "Identifier":
+        return carriers.has(n.name);
     }
     return false;
   };
@@ -21731,13 +21940,13 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
     ObjectProperty(p) {
       if (p.parentPath.isObjectPattern()) return;
       const k = keyAt(p, p.node.key, p.node.computed);
-      if (same2(k.key) && !definesFn(p.node.value, p)) add("object-key", p.node, p, k.via);
+      if (same2(k.key) && !definesFn(p.node.value, p)) add("object-key", p.node, p, k.via, p.get("value"));
     },
     AssignmentExpression(p) {
       const l = p.node.left;
       if (!libExports.isMemberExpression(l)) return;
       const k = keyAt(p, l.property, l.computed);
-      if (same2(k.key) && !definesFn(p.node.right, p)) add("assign", p.node, p, k.via);
+      if (same2(k.key) && !definesFn(p.node.right, p)) add("assign", p.node, p, k.via, p.get("right"));
     },
     CallExpression(p) {
       const c = p.node.callee;
@@ -21746,14 +21955,19 @@ function findFieldWriters(ast, code2, field, ignoreCase = false, cookie = false)
       if (m !== "append" && m !== "set" && m !== "setRequestHeader") return;
       const name = nameArg(p, p.node.arguments[0]);
       if (name.key === null) return;
-      if (m !== "setRequestHeader" && same2(name.key)) add("append", p.node, p, name.via);
-      else if (m === "setRequestHeader" && name.key.toLowerCase() === field.toLowerCase()) add("header", p.node, p, name.via);
+      if (m !== "setRequestHeader" && same2(name.key)) add("append", p.node, p, name.via, p.get("arguments")[1]);
+      else if (m === "setRequestHeader" && name.key.toLowerCase() === field.toLowerCase()) add("header", p.node, p, name.via, p.get("arguments")[1]);
     },
     StringLiteral(p) {
-      if (inQuery.test(p.node.value)) add("query-string", p.node, p);
+      if (inQuery.test(p.node.value)) add("query-string", p.node, p, void 0, afterQuery(p));
+      if (opens.test(p.node.value)) splitQuery(p);
     },
     TemplateLiteral(p) {
-      if (p.node.quasis.some((q2) => inQuery.test(q2.value.cooked ?? q2.value.raw))) add("query-string", p.node, p);
+      if (p.node.quasis.some((q2) => inQuery.test(q2.value.cooked ?? q2.value.raw))) add("query-string", p.node, p, void 0, afterQuery(p));
+      if (p.node.quasis.some((q2) => opens.test(q2.value.cooked ?? q2.value.raw))) splitQuery(p);
+    },
+    Identifier(p) {
+      if (carriers.has(p.node.name)) splitQuery(p);
     }
   });
   if (ignoreCase && !cookie && out.length) {
@@ -22636,6 +22850,52 @@ function relateAcrossScripts(scripts2) {
       }
     }
   }
+  const registries = /* @__PURE__ */ new Map();
+  const registriesOf = (c) => {
+    let out = registries.get(c);
+    if (!out) {
+      const list2 = out = [];
+      registries.set(c, out);
+      traverseWhere(c.s.ast, (n) => n.type === "ObjectProperty" && keyOf$1(n.key, n.computed) === "ajaxPrefilter" && libExports.isCallExpression(n.value), {
+        ObjectProperty(p) {
+          const v = p.node.value, a = libExports.isCallExpression(v) && v.arguments.length === 1 ? v.arguments[0] : null, b = keyOf$1(p.node.key, p.node.computed) === "ajaxPrefilter" && libExports.isIdentifier(a) ? p.scope.getBinding(a.name) : null;
+          if (b) list2.push({ binding: b, made: v });
+        }
+      });
+    }
+    return out;
+  };
+  const intoConfigUrl = (w, host) => {
+    let q2 = writerPaths.get(w);
+    for (; q2?.parentPath && !q2.parentPath.isAssignmentExpression(); q2 = q2.parentPath) {
+      const par = q2.parentPath;
+      if (!(par.isBinaryExpression({ operator: "+" }) || par.isParenthesizedExpression() || par.isTemplateLiteral() || par.isLogicalExpression() && q2.key === "left" && par.node.operator !== "&&" || addCall(par)?.known)) return false;
+    }
+    const set = q2?.parentPath, l = set?.isAssignmentExpression() ? set.node.left : null, config = host.path.node.params[0];
+    return !!q2 && q2.key === "right" && /^\+?=$/.test(set.node.operator) && libExports.isMemberExpression(l) && keyOf$1(l.property, l.computed) === "url" && libExports.isIdentifier(l.object) && libExports.isIdentifier(config) && set.scope.getBinding(l.object.name)?.identifier === config;
+  };
+  const prefilterRun = (c, w, host) => {
+    const call = host.path.parentPath, callee = call?.isCallExpression() ? call.node.callee : null;
+    if (!call?.isCallExpression() || !libExports.isMemberExpression(callee) || keyOf$1(callee.property, callee.computed) !== "ajaxPrefilter" || !call.node.arguments.includes(host.path.node)) return null;
+    for (const f of frames) {
+      const rs = f.host ? registriesOf(f.ctx) : [];
+      const runs = rs.length && scanOf(f.ctx, f.host).sites.some((x) => !rs.some((r) => r.made === x.node) && before(f, x.node.start, x.node.end) && x.arms.every((a) => f.offset >= a.start && f.offset <= a.end) && x.node.arguments.some((a) => libExports.isIdentifier(a) && rs.some((r) => r.binding === x.path.scope.getBinding(a.name))));
+      if (!runs) continue;
+      let early = false;
+      host.path.traverse({ Function(p) {
+        p.skip();
+      }, "ReturnStatement|ThrowStatement"(p) {
+        if (p.node.start < w.start) early = true;
+      } });
+      const upper = hostOf$1(c, (() => {
+        const up = call.getFunctionParent();
+        return up ? c.byNode.get(up.node) ?? null : null;
+      })());
+      const sure = !upper && armsToHost(call).length === 0 && call.node.arguments.length === 1 && w.conds.length === 0 && !w.undecoded && !early && w.fn?.start === host.start && intoConfigUrl(w, host);
+      return { frame: f.frame, via: displayName(f.ctx, f.host) || "(匿名函数)", hook: calleeText(callee), ...sure ? { certain: true } : {} };
+    }
+    return null;
+  };
   const related = ctxs.map((c) => {
     const out = c.s.writers.map((w) => {
       const me = w.fn ? c.fns.find((f) => f.start === w.fn.start && f.end === w.fn.end) ?? null : null;
@@ -22692,6 +22952,8 @@ function relateAcrossScripts(scripts2) {
         }
         if (best) return { ...w, role: "used", frame: best.frame, via: best.via || "(匿名函数)", object: obj.name };
       }
+      const run2 = host ? prefilterRun(c, w, host) : null;
+      if (run2) return { ...w, role: "called-before", ...run2 };
       const cb = host ? callbackOf(host.path) : null;
       if (cb) return { ...w, role: "callback", frame: null, via: cb };
       return { ...w, role: "elsewhere", frame: null };
@@ -24120,7 +24382,8 @@ function sourceMayName(code2, field) {
     if (other === "\n" || other === "\r\n" || other === "\r" || other === "\u2028" || other === "\u2029") return "";
     return "nrtbfv".includes(other) ? " " : other;
   }) : code2;
-  return text.toLowerCase().includes(field.toLowerCase());
+  const has = (x) => x.toLowerCase().includes(field.toLowerCase());
+  return has(text) || has(text.replace(/["'`][\s)]*[+,]\s*["'`]/g, ""));
 }
 function viewGain(ast, field, ignoreCase = false, cookie = false) {
   try {
@@ -24140,6 +24403,7 @@ function gainOf(ast, field, ignoreCase, cookie) {
   const emptyInit = /* @__PURE__ */ new Set();
   const assigned = [];
   const aliases = /* @__PURE__ */ new Map();
+  const texts = /* @__PURE__ */ new Map();
   let dispatch = false;
   let split = false;
   let numberExprs = 0;
@@ -24200,6 +24464,13 @@ function gainOf(ast, field, ignoreCase, cookie) {
             const k = p.key.type === "Identifier" ? p.key.name : p.key.type === "StringLiteral" ? p.key.value : null;
             if (k !== null) addProp(n.id.name, k, p.value);
           }
+        } else if (n.init.type === "StringLiteral") {
+          let s = texts.get(n.id.name);
+          if (!s) {
+            s = /* @__PURE__ */ new Set();
+            texts.set(n.id.name, s);
+          }
+          s.add(n.init.value);
         } else if (n.init.type === "Identifier") {
           let s = aliases.get(n.id.name);
           if (!s) {
@@ -24379,6 +24650,46 @@ function gainOf(ast, field, ignoreCase, cookie) {
     if (r === "many") why = "many";
     else if (r.some((v) => typeof v === "string" && inText.test(v))) why = "query";
   };
+  const joined2 = /* @__PURE__ */ new Set();
+  const isJoin = (n) => n.type === "BinaryExpression" && n.operator === "+" || n.type === "TemplateLiteral" && n.expressions.length > 0;
+  const joinAt = (root) => {
+    let run2 = [""];
+    let derived = false;
+    const put2 = (r, fromView) => {
+      if (r === null) {
+        if (derived) textAt(run2);
+        run2 = [""];
+        derived = false;
+        return;
+      }
+      if (r === "many" || run2 === "many" || run2.length * r.length > MAX_VALUES) {
+        why = "many";
+        return;
+      }
+      run2 = [...new Set(run2.flatMap((a) => r.map((b) => String(a) + String(b))))];
+      if (fromView) derived = true;
+    };
+    const rest = [root];
+    while (rest.length && !why) {
+      const n = rest.pop();
+      if (typeof n === "string") {
+        put2([n], false);
+        continue;
+      }
+      const r = n.type === "Identifier" ? texts.has(n.name) ? [...texts.get(n.name)] : null : ev(n, null);
+      if (r || !isJoin(n)) {
+        put2(r, n.type !== "Identifier" && n.type !== "StringLiteral");
+        continue;
+      }
+      joined2.add(n);
+      if (n.type === "BinaryExpression") rest.push(n.right, n.left);
+      else for (let i = n.quasis.length - 1; i >= 0; i--) {
+        rest.push(n.quasis[i].value.cooked ?? n.quasis[i].value.raw);
+        if (i > 0) rest.push(n.expressions[i - 1]);
+      }
+    }
+    if (!why) put2(null, false);
+  };
   const walk2 = (n, folded) => {
     if (why || !n || typeof n.type !== "string") return;
     let inside2 = folded;
@@ -24393,8 +24704,11 @@ function gainOf(ast, field, ignoreCase, cookie) {
           if (r) {
             inside2 = true;
             textAt(r);
-          }
+          } else if (isJoin(n) && !joined2.has(n)) joinAt(n);
         }
+        break;
+      case "TemplateLiteral":
+        if (!folded && isJoin(n) && !joined2.has(n)) joinAt(n);
         break;
       case "MemberExpression":
       case "OptionalMemberExpression":
@@ -29280,7 +29594,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-D1NT8tAb.js",
+        "/assets/decoder-analysis.worker-DnnBv6Q6.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -30014,7 +30328,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-D1NT8tAb.js",
+          "/assets/decoder-analysis.worker-DnnBv6Q6.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -31215,7 +31529,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-D1NT8tAb.js",
+        "/assets/decoder-analysis.worker-DnnBv6Q6.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -32220,7 +32534,7 @@ function reqSection(title, tip, count) {
 const ROLE_TEXT = {
   last: "调用栈上最后一次写入",
   "on-stack": "在调用栈上",
-  branch: "在调用栈上的分支里（这次走没走要断点确认）",
+  branch: "在调用栈上的分支里（这次走没走还没确认）",
   "called-before": "发请求前调用过",
   used: "写进的对象发请求前被用到",
   callback: "回调里写入",
@@ -36037,6 +36351,12 @@ function chainFrame(c, texts, bytes) {
   return c.frames[Math.min(Math.max(1, k), c.frames.length - 1)];
 }
 const scriptLabel = (sc) => sc.url ? shortUrl(sc.url) + (isInlineScript(sc) ? "（内联脚本）" : "") : (sc.scriptId ? "VM" + sc.scriptId + "（eval 之类生成的，" : "没有地址的脚本（eval 之类生成的，") + sc.source.length.toLocaleString() + " 个字符）";
+function nameInView(sc, fn, offset) {
+  let hit = null;
+  for (const r of sc._semanticRenames ?? [])
+    if (r.original === fn && (!hit || r.declStart <= offset && (hit.declStart > offset || r.declStart > hit.declStart))) hit = r;
+  return hit ? hit.renamedTo + "（原名 " + fn + "）" : fn;
+}
 function frameSpot(fr) {
   const fn = fr.functionName || "(匿名函数)";
   const at = frameScriptOffset(fr);
@@ -36051,7 +36371,7 @@ function frameSpot(fr) {
     for (let i = rec.indexOf("\n"); i >= 0 && i < g2; i = rec.indexOf("\n", i + 1)) line++;
     const inView = (code2, x, ln2) => {
       const ls2 = code2.lastIndexOf("\n", x - 1) + 1, le2 = code2.indexOf("\n", x);
-      return { text: scriptLabel(sc) + " 还原后第 " + ln2 + " 行 · " + fn, code: code2.slice(ls2, le2 < 0 ? code2.length : le2).trim().slice(0, 240) };
+      return { text: scriptLabel(sc) + " 还原后第 " + ln2 + " 行 · " + nameInView(sc, fn, at.offset), code: code2.slice(ls2, le2 < 0 ? code2.length : le2).trim().slice(0, 240) };
     };
     const spot = viewSpotAt(pm, g2);
     return { ...inView(rec, g2, line), ...spot ? { view: { sc, spot, inView } } : {} };
@@ -37226,9 +37546,16 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
     s2.newCookies = s2.newCookies.filter((c) => !isHome(c.value));
   }
   const stage2Vals = s2.missing === null ? [...setCookieValues(s2.meta), ...s2.setCookies.map((c) => c.value), ...s2.newCookies.map((c) => c.value)] : [];
-  const protect = [.../* @__PURE__ */ new Set([...setCookieValues(meta), ...list2.map((c) => c.value), ...stage2Vals])].filter((v) => v.length >= 8 && !isHome(v));
+  let site = "";
+  try {
+    site = "." + new URL(seed.url).hostname.toLowerCase();
+  } catch {
+  }
+  const secretVals = (vals) => vals.filter((v) => !(site && site.includes(v.toLowerCase())));
+  const protect = secretVals([.../* @__PURE__ */ new Set([...setCookieValues(meta), ...list2.map((c) => c.value), ...stage2Vals])]).filter((v) => v.length >= 8 && !isHome(v));
   const guard = fragmentWindows(protect);
-  const addr = (u) => is412 || !hasAnyFragment(u, guard) ? u : u.replace(/[?#;].*$/s, "");
+  const bare = (u) => hasAnyFragment(u, guard) ? u.replace(/[?#;].*$/s, "") : u;
+  const addr = (u) => is412 ? u : bare(u);
   const allReqs = s2.missing === null ? s2.requests : (own2?.requests ?? []).map(cleanRequest);
   const observed = allReqs.filter((r) => !hasAnyFragment(JSON.stringify(r), guard));
   const marks = (xs) => Promise.all(xs.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), ...c.httpOnly !== void 0 ? { httpOnly: c.httpOnly } : {} })));
@@ -37252,14 +37579,14 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
     ts: { nsd: ts.nsd, cdChars: ts.cd?.length ?? 0, cdSha256: ts.cd === null ? null : await sha256Hex(ts.cd) },
     metas: rmMetas(seed.html),
     warnings: seeds.warnings,
-    stage1: { html: HTML1, header: HEADER1, scripts: [stage1Script, ...await Promise.all((own1?.scripts ?? []).map((x) => script(x.file, addr(x.url), x.source)))], ...own1 ? { dropped: own1.dropped.map((x) => ({ ...x, url: addr(x.url) })), truncated: own1.truncated } : {} },
+    stage1: { html: HTML1, header: HEADER1, scripts: [stage1Script, ...await Promise.all((own1?.scripts ?? []).map((x) => script(x.file, bare(x.url), x.source)))], ...own1 ? { dropped: own1.dropped.map((x) => ({ ...x, url: bare(x.url) })), truncated: own1.truncated } : {} },
     stage2: s2.missing !== null ? { state: "missing", why: s2.missing } : {
       state: "ok",
       url: addr(s2.url),
       html: ROUND_FILE.html2,
       header: ROUND_FILE.header2,
-      scripts: await Promise.all(s2.scripts.map((x) => script(x.file, addr(x.url), x.source))),
-      dropped: s2.dropped.map((x) => ({ ...x, url: addr(x.url) })),
+      scripts: await Promise.all(s2.scripts.map((x) => script(x.file, bare(x.url), x.source))),
+      dropped: s2.dropped.map((x) => ({ ...x, url: bare(x.url) })),
       truncated: s2.truncated,
       setCookies: await marks(s2.setCookies),
       newCookies: await marks(s2.newCookies),
@@ -37271,7 +37598,7 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
     ...added.length ? { addedParams: added } : {},
     ...clean(clicked) ? { clickedRequest: clicked } : {}
   };
-  const header = await seedHeaderText(seed.status, meta, list2.map((c) => c.value));
+  const header = await seedHeaderText(seed.status, meta, secretVals(list2.map((c) => c.value)));
   const roundText = JSON.stringify(json, null, 2) + "\n";
   const part = s2.missing === null ? { loaderId: stage2?.loaderId, samples: stage2?.samples } : { loaderId: meta.loaderId, samples: own2?.samples };
   const sampleClicked = clicked?.type === "Document" ? null : clicked;
@@ -37289,12 +37616,16 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   if (unmasked.length) return { ok: false, why: HEADER1 + " 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
   const leak = (name, text) => {
     if (!hasAnyFragment(text, guard)) return null;
-    const bare = text.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, "");
-    return hasAnyFragment(bare, guard) ? "打码之后 " + name + " 里还有 Cookie 原值里的一段（8 个字符以上），不导出" : "Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），" + name + " 过不了「不出现原值片段」的核对，不导出";
+    const bare2 = text.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, "");
+    return hasAnyFragment(bare2, guard) ? "打码之后 " + name + " 里还有 Cookie 原值里的一段（8 个字符以上），不导出" : "Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），" + name + " 过不了「不出现原值片段」的核对，不导出";
   };
   const headerLeak = leak(HEADER1, header);
   if (headerLeak) return { ok: false, why: headerLeak };
-  if (hasAnyFragment(roundText, guard)) return { ok: false, why: ROUND_FILE.meta + " 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出" };
+  if (hasAnyFragment(roundText, guard)) {
+    const hit = [...list2, ...s2.missing === null ? [...s2.setCookies, ...s2.newCookies] : [], ...meta.setCookies].find((c) => protect.includes(c.value) && hasAnyFragment(roundText, fragmentWindows([c.value])));
+    const at = hit && Object.entries(json).find(([, v]) => hasAnyFragment(JSON.stringify(v) ?? "", fragmentWindows([hit.value])))?.[0];
+    return { ok: false, why: ROUND_FILE.meta + " 里出现了 Cookie 原值里的一段（8 个字符以上" + (hit && at ? "：Cookie「" + hit.name + "」和 " + at + " 里的一段相同" : "，例如值和页面地址、UA 里的某一段相同") + "），不导出" };
+  }
   const publicMeta = [
     seed.url,
     ua,
@@ -37356,12 +37687,12 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   };
   const headerValueLeak1 = headerValueLeak(ROUND_FILE.meta, roundText) ?? headerValueLeak(HEADER1, header);
   if (headerValueLeak1) return { ok: false, why: headerValueLeak1 };
-  const seedWindows = fragmentWindows(list2.map((c) => c.value));
+  const seedWindows = fragmentWindows(secretVals(list2.map((c) => c.value)));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
   if (htmlSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 " + HTML1 + " 里（" + page + "的响应体本来就带着，改不了）：" + HTML1 + " 也含凭据，别随目录一起分享");
   const jsSecret = hasAnyFragment(bundle.source, seedWindows);
   if (jsSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 " + bundleFile + " 里（抓到的挑战 JS 本来就带着，改不了）：" + bundleFile + " 也含凭据，别随目录一起分享");
-  const stage2Windows = fragmentWindows(stage2Vals);
+  const stage2Windows = fragmentWindows(secretVals(stage2Vals));
   const html2In1 = !htmlSecret && hasAnyFragment(seed.html, stage2Windows);
   if (html2In1) notes.push("第 2 段的 Cookie 原值里的一段（8 个字符以上）出现在 " + HTML1 + " 里（" + page + "的响应体本来就带着，改不了）：" + HTML1 + " 也含凭据，别随目录一起分享");
   const js2In1 = !jsSecret && hasAnyFragment(bundle.source, stage2Windows);
@@ -37381,7 +37712,7 @@ async function buildRound(seed, bundles, fallbackUa, stage2, extras) {
   };
   await pageScripts(own1?.scripts ?? []);
   if (s2.missing === null) {
-    const header2 = await seedHeaderText(200, s2.meta, stage2Vals);
+    const header2 = await seedHeaderText(200, s2.meta, secretVals(stage2Vals));
     const unmasked2 = setCookieSlots(header2).filter((s) => !s.ok);
     if (unmasked2.length) return { ok: false, why: ROUND_FILE.header2 + " 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked2.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
     const header2Leak = leak(ROUND_FILE.header2, header2);
@@ -44797,7 +45128,7 @@ async function showFieldProvenance(r, f, out) {
     return true;
   };
   const decodeIfHidden = async (sc) => {
-    if (prepared.some((p) => p.writers.length > 0)) return true;
+    if (prepared.some((p) => p.writers.some((w) => !w.undecoded))) return true;
     let gate = decodableWithoutPause(sc);
     if (!gate) return true;
     const header = f.where === "header";
@@ -44812,7 +45143,7 @@ async function showFieldProvenance(r, f, out) {
         keepWriters(wk, got2);
         raw = got2;
       }
-      const confirmed22 = header ? raw.some((w) => w.toHeader) : raw.length > 0;
+      const confirmed22 = header ? raw.some((w) => w.toHeader) : raw.some((w) => !w.undecoded);
       if (confirmed22) return true;
     }
     if ("analyzing" in gate) {
@@ -44892,7 +45223,7 @@ async function showFieldProvenance(r, f, out) {
     if (!got) return;
     res = got;
   }
-  const confirmed2 = () => res.related.some((ws, i) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before" || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
+  const confirmed2 = () => res.related.some((ws, i) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before" || !!prepared[i] && recordedAt(w, prepared[i].writers, prepared[i].rec) === "line"));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed2()) {
@@ -44973,7 +45304,7 @@ async function showFieldProvenance(r, f, out) {
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
       const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn.start && o <= w.fn.end);
-      const rec = p.rec.some((o) => o >= w.start && o <= w.end) ? "line" : w.fn && p.rec.some((o) => o >= w.fn.start && o <= w.fn.end) ? "fn" : null;
+      const rec = recordedAt(w, p.writers, p.rec);
       found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, code: p.code, offStack: p.offStack, ...pausedIn ? { pausedIn } : {}, ...rec ? { rec } : {} });
     }
   });
@@ -45020,21 +45351,52 @@ async function showFieldProvenance(r, f, out) {
       lines.push(provEvidence((extra ? "找过的脚本里" : "调用栈上的脚本里") + "只有这一处把「" + f.field + "」写进请求头"));
     }
   }
+  const inUrl = f.where === "query" ? wireFieldsOf(r).filter((g2) => g2.where === "query" && g2.field === f.field).length : 0;
+  const onlyHook = (x) => !!x.w.hook && !!x.w.certain && x.w.kind === "query-string" && inUrl === 1 && !found.some((y) => y !== x && y.w.role !== "elsewhere" && y.w.role !== "after-call") && scripts.filter((sc) => /\bajaxPrefilter["']?\s*:/.test(sc.source)).length === 1;
+  const sent = f.path === f.field ? [...new Set(wireFieldsOf(r).filter((g2) => g2.where === f.where).map((g2) => g2.path))] : [];
+  const sameKeys = (x) => (f.where === "body" || f.where === "form" || f.where === "query") && sent.length > 1 && !!x.w.siblings && new Set(x.w.siblings).size === sent.length && sent.every((k) => x.w.siblings.includes(k));
+  const sure = (x) => x.w.role === "last" || x.rec === "line" || onlyHook(x);
+  const stray = (x) => !sure(x) && !x.rec && !x.pausedIn && (x.w.role === "callback" || x.w.role === "elsewhere" || x.w.role === "after-call");
+  const strays = found.filter(stray).length, fold = strays >= 4 && found.some((x) => sure(x) || sameKeys(x) && !stray(x)) ? document.createElement("details") : null;
+  if (fold) {
+    fold.className = "req-writers-more";
+    const s = document.createElement("summary");
+    s.textContent = "另外 " + strays + " 处也写了「" + f.field + "」，没有确认是这次请求用的";
+    s.title = "它们不在这次请求的调用栈上，只是写了同名的字段。点一下展开";
+    fold.append(s);
+  }
+  const live = (x) => x.w.role === "last" || x.w.role === "on-stack" || x.w.role === "branch";
+  const outer2 = found.find((x) => x.rec === "line" && live(x));
+  let toConfirm = !callRec.active && !found.some(sure);
   for (const x of found.slice(0, 40)) {
+    const into = (...els) => {
+      if (fold && stray(x)) fold.append(...els);
+      else lines.push(...els);
+    };
     const row = document.createElement("div");
     row.className = "req-writer role-" + x.w.role;
     const tag = document.createElement("span");
     tag.className = "req-tag" + (x.w.role === "elsewhere" || x.w.role === "after-call" ? " lib" : "");
     const calledAt = x.w.role === "called-before" && x.w.callScript ? callAtText(x.w.callScript, x.w.callLine) : null;
-    const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.through?.length ? "，经 " + x.w.through.join(" → ") + " 调到这里" : "") + (calledAt ? "，在 " + calledAt.text : "") + (x.w.calledAs ? "，调用时用的名字是 " + x.w.calledAs : "") + (x.w.callbackOf ? "，是它传给 " + x.w.callbackOf + " 的回调" : "") + "）" : x.w.role === "used" ? "（静态推断）（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + " 用到了 " + x.w.object + "）" : null;
+    const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.through?.length ? "，经 " + x.w.through.join(" → ") + " 调到这里" : "") + (calledAt ? "，在 " + calledAt.text : "") + (x.w.calledAs ? "，调用时用的名字是 " + x.w.calledAs : "") + (x.w.callbackOf ? "，是它传给 " + x.w.callbackOf + " 的回调" : "") + (x.w.hook ? "，它发请求前会执行 " + x.w.hook + " 登记的回调" : "") + "）" : x.w.role === "used" ? "（静态推断）（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + " 用到了 " + x.w.object + "）" : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role];
     if (x.w.value && x.w.role !== "elsewhere" && x.w.role !== "after-call") tag.textContent += x.w.value === "join" ? " · 拼接位置" : " · 写入请求位置";
-    if (x.rec === "line" && x.w.role !== "last" && x.w.role !== "on-stack") {
+    if (x.w.undecoded) tag.textContent += " · 拼接用的函数名还没解码，按写法认的";
+    if (!sure(x) && sameKeys(x)) tag.textContent += " · 字段名和这次请求的完全一样（" + sent.slice(0, 6).join("、") + (sent.length > 6 ? "……" : "") + "）";
+    if (x.rec === "line" && outer2 && !live(x)) {
+      tag.classList.remove("lib");
+      tag.textContent = "算出来先存在这里（算出它的那次加密调用经过" + (x.w.valueAt?.name ? "给 " + x.w.valueAt.name + " 赋值的那一行" : "这一行") + "），再由 " + (outer2.w.fn?.name || "(匿名函数)") + " 写进请求";
+      tag.title = "这一行所在的函数发请求之前就返回了；记录到的那次加密调用的调用栈上，外层是 " + (outer2.w.fn?.name || "(匿名函数)") + "，它发请求时还在调用栈上，把这个值写进了请求（绿色的那一行）";
+    } else if (x.rec === "line" && x.w.role !== "last" && x.w.role !== "on-stack") {
       row.className = "req-writer role-last";
       tag.classList.remove("lib");
-      tag.textContent = "这次的值写在这里（算出它的那次加密调用经过这一行）";
-      tag.title = "发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；上面记录到的那次加密调用返回的正是这个值，它的调用栈经过这一行";
+      tag.textContent = "这次的值写在这里（算出它的那次加密调用经过" + (x.w.valueAt?.name ? "给 " + x.w.valueAt.name + " 赋值的那一行" : "这一行") + "）";
+      tag.title = (x.w.role === "branch" ? "这一行在 if 之类的分支里。发请求那一刻，调用栈上的 " + (x.w.fn?.name || "(匿名函数)") + "（帧 #" + x.w.frame + "）已经执行到分支后面，只看调用栈定不了这次走没走这个分支；" : "发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；") + "上面记录到的那次加密调用返回的正是这个值，它的调用栈经过" + (x.w.valueAt?.name ? "给 " + x.w.valueAt.name + " 赋值的那一行，这里再把 " + x.w.valueAt.name + " 写进请求" : "这一行");
+    } else if (onlyHook(x)) {
+      row.className = "req-writer role-last";
+      tag.textContent = "这次的值写在这里（" + x.w.hook + " 登记的回调，jQuery 发每个请求之前都会执行）";
+      tag.title = "发请求那一刻的调用栈上没有这一行：回调执行完就返回了。调用栈上的 " + x.w.via + "（帧 #" + x.w.frame + "）在发出之前把登记的回调都执行一遍，这一处不在任何分支里，每次都往地址后面拼上 " + f.field + "=；这个地址里只有一个 " + f.field + "，代码里别处也没找到拼它的";
     } else if (x.rec === "line" || x.rec === "fn") {
       tag.classList.remove("lib");
       tag.textContent += x.rec === "line" ? " · 算出这个值的那次加密调用经过这一行" : " · 算出这个值的那次加密调用发生在这个函数里";
@@ -45057,9 +45419,16 @@ async function showFieldProvenance(r, f, out) {
     prefetchRowView(x.sc, false);
     row.addEventListener("click", spot.jump);
     spot.follow(loc);
-    lines.push(row, ...headerValueSourceLines(x));
+    into(row, ...headerValueSourceLines(x));
+    if (toConfirm && x.w.role === "branch") {
+      toConfirm = false;
+      lines.push(actionLink("要确认这次的值是不是写在这里：点这里开始记录加密调用", "这一行在 if 之类的分支里，发请求那一刻已经执行到分支后面，只看调用栈定不了这次走没走。记录加密调用以后，算出这个值的那次调用经过哪一行就看得出来（只读，不改页面）。开始以后" + recomputeHint(r, f), () => {
+        void startCallRecording();
+      }));
+    }
   }
-  if (found.length > 40) lines.push(provLine("info", "……共 " + found.length + " 处，只列前 40 处"));
+  if (found.length > 40) (fold ?? { append: (e) => lines.push(e) }).append(provLine("info", "……共 " + found.length + " 处，只列前 40 处"));
+  if (fold) lines.push(fold);
   out.replaceChildren(...lines);
   if (ruleShown) await ruleStepsByCode(ruleShown, r, f, found, prepared, () => seq === session.provSeq);
   if (hashSlot && seq === session.provSeq) {
