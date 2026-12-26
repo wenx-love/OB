@@ -1,5 +1,5 @@
-import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, O as ONE_PAGE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-Dqn6C3j2.js";
-const STEP_MS = 1e4;
+import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, O as ONE_PAGE, b as badDirName, e as exportTarget, c as credentialWarning } from "./chunks/round-target-BSHv1wsf.js";
+const STEP_MS = 3e4;
 const WRITE_TOGETHER = 16;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
@@ -43,7 +43,7 @@ async function writeAndCheck(dir, f) {
   const buf = await (await (await dir.getFileHandle(f.name)).getFile()).arrayBuffer();
   return buf.byteLength === f.bytes && await sha256Hex(buf) === f.sha256;
 }
-async function writeTogether(dir, files, ms) {
+async function writeTogether(dir, files, ms, wrote) {
   const writing = /* @__PURE__ */ new Set(), failed = /* @__PURE__ */ new Map();
   let next = 0, moved = () => void 0;
   for (; ; ) {
@@ -51,7 +51,8 @@ async function writeTogether(dir, files, ms) {
       const i = next++;
       writing.add(i);
       void writeAndCheck(dir, files[i]).then((same) => {
-        if (!same) failed.set(i, {});
+        if (same) wrote();
+        else failed.set(i, {});
       }, (error) => {
         failed.set(i, { error });
       }).then(() => {
@@ -126,7 +127,7 @@ async function checkRound(dir, files, mark) {
   }
   return problems;
 }
-async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now()) {
+async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now(), onFile) {
   const step = (p, what) => withTimeout(p, stepMs, what);
   const bad = notARound(files);
   if (bad) return { ok: false, why: "交来的不是一轮的文件（" + bad + "），一个都没写", timedOut: false, removed: false, left: "none" };
@@ -135,6 +136,8 @@ async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now(
   let out = null;
   let mine = false;
   let removingMark = false;
+  let done = 0;
+  const wrote = () => onFile?.(++done);
   try {
     out = await step(parent.getDirectoryHandle(name, { create: true }), "建目录 " + name);
     const before = await step(listNames(out), "看目录是不是空的");
@@ -146,10 +149,11 @@ async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now(
     const order = writeOrder(files);
     const tail = /* @__PURE__ */ new Set([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
     const page = order.filter((f) => !tail.has(f.name));
-    why = await writeTogether(out, page, stepMs);
+    why = await writeTogether(out, page, stepMs, wrote);
     for (const f of order.filter((x) => tail.has(x.name))) {
       if (why) break;
       if (!await step(writeAndCheck(out, f), "写 " + f.name)) why = "写完读回来核对不上：" + f.name;
+      else wrote();
     }
     if (!why) {
       const problems = await step(checkRound(out, files, true), "写完自检");
@@ -258,6 +262,20 @@ async function saveRoot(h) {
   });
 }
 let none = null;
+let typed = null;
+const dirName = () => (typed ?? round?.dir ?? "").trim();
+function renderTarget() {
+  const why = round ? badDirName(dirName()) : null;
+  $("root-name").textContent = (root ? root.name : "项目目录") + "/";
+  const input = $("dir-name");
+  input.disabled = !round || busy;
+  input.setAttribute("aria-invalid", String(!!why));
+  const hint = $("dir-hint");
+  hint.className = why ? "bad" : "muted";
+  hint.textContent = why ?? (round && !root ? "先选项目目录（例如 iv8 的 main.py 所在的目录），会写到它下面" : "");
+  $("btn-write").disabled = !round || !root || busy || !!why;
+  $("btn-pick").disabled = busy;
+}
 function render() {
   const s = $("summary");
   s.className = "";
@@ -267,9 +285,8 @@ function render() {
     s.textContent = none ? "这一轮导不出来：" + none : "等面板把这一轮交过来……";
     $("notes").textContent = "";
     $("files").hidden = true;
-    $("target").textContent = "";
-    $("btn-write").disabled = true;
-    $("btn-pick").disabled = busy;
+    $("dir-name").value = "";
+    renderTarget();
     return;
   }
   const j = round.json;
@@ -307,12 +324,8 @@ function render() {
     body.append(tr);
   }
   table.hidden = false;
-  const t = $("target");
-  t.textContent = "";
-  if (root) t.append(el("span", "muted", "写到："), el("code", "", root.name + "/" + exportTarget(root.name, round.dir).rel + "/"));
-  else t.append(el("span", "muted", "先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面：" + round.dir + "/"));
-  $("btn-write").disabled = !root || busy;
-  $("btn-pick").disabled = busy;
+  $("dir-name").value = typed ?? round.dir;
+  renderTarget();
 }
 function say(cls, text) {
   const d = el("div", "row " + cls, text);
@@ -320,7 +333,8 @@ function say(cls, text) {
   return d;
 }
 async function exportNow() {
-  if (!round || !root || busy) return;
+  const wanted = dirName();
+  if (!round || !root || busy || badDirName(wanted)) return;
   busy = true;
   render();
   $("result").textContent = "";
@@ -339,10 +353,16 @@ async function exportNow() {
       if (swept.removed.length) say("warn", "删掉了上次留下的半截目录：" + swept.removed.join("、"));
       if (swept.left.length) say("bad", "上次留下的半截目录删不掉：" + swept.left.join("、") + "，里面不是完整的一轮，别拿去复放");
       if (swept.busy.length) say("warn", swept.busy.join("、") + " 带着 5 分钟内放下的标记，可能另一个导出窗口还在写，没碰；它要是半截的，5 分钟后再导出时会删");
-      let name = r.dir;
-      for (let n = 2; await dirExists(dir, name); n++) name = r.dir + "-" + n;
+      let name = wanted;
+      for (let n = 2; await dirExists(dir, name); n++) name = wanted + "-" + n;
       const t = exportTarget(base.name, name);
-      const res = await writeRound(dir, name, r.files);
+      const progress = say("muted", "");
+      const show = (done) => {
+        progress.textContent = "正在写入：" + done + "/" + r.files.length + " 个文件已写好。.js 文件要等安全软件查过，常要几秒到十几秒";
+      };
+      show(0);
+      const res = await writeRound(dir, name, r.files, STEP_MS, Date.now(), show);
+      progress.remove();
       if (!res.ok) {
         const at = base.name + "/" + t.rel + "/";
         const left = res.removed ? "。已删掉这个目录，没留半截的一轮" : res.left === "marked" ? "。这个目录没删掉：" + at + "，里面带着标记文件，是半截的一轮，别拿去复放；下次导出时（5 分钟以后）会删" : res.left === "unmarked" ? "。这个目录没删掉：" + at + "，里面已经没有标记文件，是不是完整的一轮说不准（删它的那一步还没返回），别拿去复放；下次导出不会自动删，请手动删掉" : res.left === "untouched" ? "。" + at + " 没动" : "";
@@ -382,6 +402,10 @@ $("btn-pick").addEventListener("click", async () => {
 $("btn-write").addEventListener("click", () => {
   void exportNow();
 });
+$("dir-name").addEventListener("input", () => {
+  typed = $("dir-name").value;
+  renderTarget();
+});
 window.addEventListener("beforeunload", (e) => {
   if (busy) {
     e.preventDefault();
@@ -397,10 +421,12 @@ window.addEventListener("message", (e) => {
     return;
   }
   if (d.type === "ob-ruishu-export-round" && d.round) {
+    if (d.round.dir !== round?.dir) typed = null;
     round = d.round;
     none = null;
   } else {
     round = null;
+    typed = null;
     none = d.why ?? "面板没给原因";
   }
   $("result").textContent = "";
