@@ -11,16 +11,17 @@
  * 所选目录本身叫 js_reverse_cache 时曾提示在上一级运行（低 7，2026-12-15 起不再套子目录，直接写所选目录下，这条提示已经按新布局改）；
  * 种子写明来源，取自请求的提示「可能是陈旧值，复放可能失败」（中 2）；
  * 含凭据的文件都列出来（seed.html 也可能是，低 14）
- * 2026-12-08 用户（报告 8.10 第 1 条）：写盘交给 core/round-writer.ts——每一步限时 10 秒，超时、出错、核对不上都删掉半截目录；
+ * 2026-12-08 用户（报告 8.10 第 1 条）：写盘交给 core/round-writer.ts——每一步限时 10 秒（2026-12-26 改成 30 秒），超时、出错、核对不上都删掉半截目录；
  * 写完自检五个文件齐全、sha256 与内存里的一致才报成功；关窗口、崩溃留下的半截目录（带标记文件）下次导出时删。正在写时关窗口，浏览器先问一声
  * 2026-12-09 用户：五个文件改成人能看懂的名字（core/round-target.ts 的 ROUND_FILE），文件表里照写盘的名字列；上面说的 seed.html 是原来的名字。
  * 同日（两段导出那张卡）：一个目录两段，文件数不固定；摘要里多写第 2 段（有没有、几个脚本、缺了为什么）和看到的请求数
  * 2026-12-17 用户：「我要如果有瑞数的都要有导出这一轮」：不是 412 的（先返回 404、202，或者第一次就返回 200 的）摘要里多写第 1 段自己的脚本；
  * 只有一段的是本来就一段，不说缺了什么；main.py 的那一行命令只给 412 的
  * 同日（导出件补三样）：摘要里多写一行接口样例几条
+ * 2026-12-25 用户（截图批注）：「写到」改成地址输入框，目录名可以改（默认还是 <host>-<时间>）；「选择项目目录」挪到输入框右边
  */
 import type { RoundExport } from '../../core/ruishu-round.js';
-import { exportTarget, credentialWarning, ROUND_FILE, ONE_PAGE } from '../../core/round-target.js';
+import { exportTarget, badDirName, credentialWarning, ROUND_FILE, ONE_PAGE } from '../../core/round-target.js';
 import { writeRound, sweepHalfRounds, dirExists, withTimeout, withExportLock, STEP_MS, type WDir, type LockManagerLike } from '../../core/round-writer.js';
 
 let round: RoundExport | null = null;
@@ -68,6 +69,24 @@ async function saveRoot(h: FileSystemDirectoryHandle): Promise<void> {
 /** 面板拼不成这一轮时给的原因（窗口里清掉上一轮，写这个） */
 let none: string | null = null;
 
+/** 用户在「写到」输入框里改过的目录名；没改过是 null，用面板给的 round.dir */
+let typed: string | null = null;
+const dirName = (): string => (typed ?? round?.dir ?? '').trim();
+
+/** 「写到」一行、下面的提示、两个按钮能不能点。输入框里每改一下只重画这些，光标不跳 */
+function renderTarget(): void {
+  const why = round ? badDirName(dirName()) : null;
+  $('root-name').textContent = (root ? root.name : '项目目录') + '/';
+  const input = $('dir-name') as HTMLInputElement;
+  input.disabled = !round || busy;
+  input.setAttribute('aria-invalid', String(!!why));
+  const hint = $('dir-hint');
+  hint.className = why ? 'bad' : 'muted';
+  hint.textContent = why ?? (round && !root ? '先选项目目录（例如 iv8 的 main.py 所在的目录），会写到它下面' : '');
+  ($('btn-write') as HTMLButtonElement).disabled = !round || !root || busy || !!why;
+  ($('btn-pick') as HTMLButtonElement).disabled = busy;
+}
+
 function render(): void {
   const s = $('summary');
   s.className = '';
@@ -77,9 +96,8 @@ function render(): void {
     s.textContent = none ? '这一轮导不出来：' + none : '等面板把这一轮交过来……';
     $('notes').textContent = '';
     ($('files') as HTMLTableElement).hidden = true;
-    $('target').textContent = '';
-    ($('btn-write') as HTMLButtonElement).disabled = true;
-    ($('btn-pick') as HTMLButtonElement).disabled = busy;
+    ($('dir-name') as HTMLInputElement).value = '';
+    renderTarget();
     return;
   }
   const j = round.json;
@@ -115,12 +133,8 @@ function render(): void {
     body.append(tr);
   }
   table.hidden = false;
-  const t = $('target');
-  t.textContent = '';
-  if (root) t.append(el('span', 'muted', '写到：'), el('code', '', root.name + '/' + exportTarget(root.name, round.dir).rel + '/'));
-  else t.append(el('span', 'muted', '先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面：' + round.dir + '/'));
-  ($('btn-write') as HTMLButtonElement).disabled = !root || busy;
-  ($('btn-pick') as HTMLButtonElement).disabled = busy;
+  ($('dir-name') as HTMLInputElement).value = typed ?? round.dir;
+  renderTarget();
 }
 
 function say(cls: string, text: string): HTMLElement {
@@ -130,7 +144,8 @@ function say(cls: string, text: string): HTMLElement {
 }
 
 async function exportNow(): Promise<void> {
-  if (!round || !root || busy) return;
+  const wanted = dirName();
+  if (!round || !root || busy || badDirName(wanted)) return;
   busy = true;
   render();
   $('result').textContent = '';
@@ -152,13 +167,18 @@ async function exportNow(): Promise<void> {
       if (swept.removed.length) say('warn', '删掉了上次留下的半截目录：' + swept.removed.join('、'));
       if (swept.left.length) say('bad', '上次留下的半截目录删不掉：' + swept.left.join('、') + '，里面不是完整的一轮，别拿去复放');
       if (swept.busy.length) say('warn', swept.busy.join('、') + ' 带着 5 分钟内放下的标记，可能另一个导出窗口还在写，没碰；它要是半截的，5 分钟后再导出时会删');
-      // 同一秒导出两次：目录名加 -2、-3，不覆盖已有的
-      let name = r.dir;
-      // 查目录在不在也限时（ob-recover-7a 低 ⑤）：卡住时报「查目录 X 超过 10 秒没完成」
-      for (let n = 2; await dirExists(dir as unknown as WDir, name); n++) name = r.dir + '-' + n;
+      // 同名的目录已经有了（同一秒导出两次、填了用过的名字）：加 -2、-3，不覆盖已有的
+      let name = wanted;
+      // 查目录在不在也限时（ob-recover-7a 低 ⑤）：卡住时报「查目录 X 超过 30 秒没完成」
+      for (let n = 2; await dirExists(dir as unknown as WDir, name); n++) name = wanted + '-' + n;
       const t = exportTarget(base.name, name);
       // round.json 最后写；每一步限时；超时、出错、读回来对不上、自检不过：删掉这个目录，不留半截的一轮
-      const res = await writeRound(dir as unknown as WDir, name, r.files);
+      // 2026-12-26 用户：「导出有点慢」。慢在每个 .js 写完后要等安全软件查过才算写好（实测每个几秒到十几秒，省不掉）：写的时候显示写好了几个
+      const progress = say('muted', '');
+      const show = (done: number): void => { progress.textContent = '正在写入：' + done + '/' + r.files.length + ' 个文件已写好。.js 文件要等安全软件查过，常要几秒到十几秒'; };
+      show(0);
+      const res = await writeRound(dir as unknown as WDir, name, r.files, STEP_MS, Date.now(), show);
+      progress.remove();
       if (!res.ok) {
         // 没删掉时按目录现在的样子说（ob-recover-7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）
         const at = base.name + '/' + t.rel + '/';
@@ -201,6 +221,7 @@ $('btn-pick').addEventListener('click', async () => {
   }
 });
 $('btn-write').addEventListener('click', () => { void exportNow(); });
+$('dir-name').addEventListener('input', () => { typed = ($('dir-name') as HTMLInputElement).value; renderTarget(); });
 // 正在写时关窗口：浏览器先问一声（真关了，留下的目录带着标记文件，下次导出时删）
 window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -211,8 +232,9 @@ window.addEventListener('message', (e: MessageEvent) => {
   if (d?.type !== 'ob-ruishu-export-round' && d?.type !== 'ob-ruishu-export-none') return;
   // 正在写上一轮：不换（换了会把写到一半的和新的一轮搅在一起）
   if (busy) { say('warn', '正在写上一轮，写完再在面板里点一次「导出这一轮」'); return; }
-  if (d.type === 'ob-ruishu-export-round' && d.round) { round = d.round; none = null; }
-  else { round = null; none = d.why ?? '面板没给原因'; }
+  // 换了一轮，目录名回到这一轮默认的；同一轮又交来一次时，改过的名字留着
+  if (d.type === 'ob-ruishu-export-round' && d.round) { if (d.round.dir !== round?.dir) typed = null; round = d.round; none = null; }
+  else { round = null; typed = null; none = d.why ?? '面板没给原因'; }
   $('result').textContent = '';
   render();
 });

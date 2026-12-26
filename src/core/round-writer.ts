@@ -1,6 +1,6 @@
 /**
  * 2026-12-08 用户（报告 8.10 第 1 条）：「导出这一轮」写盘的三道保护。
- *   1. 写入超时：每一步（建目录、写一个文件并读回、自检、删标记）超过 10 秒，提示并删掉半截目录；
+ *   1. 写入超时：每一步（建目录、写一个文件并读回、自检、删标记）超过 30 秒（2026-12-26 前是 10 秒），提示并删掉半截目录；
  *   2. 失败、中断都清理半截目录：出错、读回核对不上、超时，当场删；关窗口、崩溃这类当场删不了的，靠目录里的标记文件，下次导出时删；
  *   3. 写完自检：目录里正好是交来的这些文件，每个读回来的字节数和 sha256 与内存里的一致，才算成功。
  * 2026-12-09 用户（两段导出那张卡）：一轮不再是固定的五个文件——固定的 412.html、412.headers.txt、round.json、round.secret.json、说明.md，
@@ -8,6 +8,8 @@
  * 根因（同日查的，未证实，记 P1）：Chrome 用 File System Access 写完一个文件、关闭时，会给它打「来自网络」的标记（Zone.Identifier），
  * 这一步会让杀毒软件扫这个文件，扫完 close() 才返回。12-08 10:02 那次，Windows Defender 的云查询一直失败（10:03:38 起），
  * 导出停在了 challenge.js 之后。
+ * 2026-12-26 上面那条根因查实（Edge 实测）：Windows Defender 把每个新的 .js 传到云端分析（事件 2050），close() 要等 2.5～11 秒；
+ * .html、.json、.md、.txt 约 0.1～0.4 秒；不走代理、关掉 SmartScreen 都没有变快
  * 2026-12-17 用户（有瑞数的都要有「导出这一轮」）：第 1 段不是 412 的，两个文件叫 seed.html、seed.headers.txt；它自己加载的脚本也从 002 起，没有第 2 段时也有。
  * 2026-12-08 ob-recover-7a 审查 3e0c449 的 5 条低（都不是假成功），这一版改了：
  *   ① 当场没删掉目录时，按目录里实际还有没有标记写提示（原来一律写「半截的、下次会删」）；
@@ -23,8 +25,11 @@
  */
 import { writeOrder, ROUND_FILE, SCRIPT_FILE_RE } from './round-target.js';
 
-/** 每一步最多等多久（毫秒）。页面抓到的文件是同时写的，那一步按「这么久一个都没写完」算（见 writeTogether） */
-export const STEP_MS = 10_000;
+/**
+ * 每一步最多等多久（毫秒）。页面抓到的文件是同时写的，那一步按「这么久一个都没写完」算（见 writeTogether）
+ * 2026-12-26 用户：10 秒改 30 秒。Defender 查单个 .js 实测有超过 10 秒的，只有一个脚本的一轮会被误报失败
+ */
+export const STEP_MS = 30_000;
 /**
  * 页面抓到的文件最多几个一起写（2026-12-17 真机，23 个文件）：全部一起写，后面的排队等浏览器的安全检查，一共 6～14 秒，单个最长 14 秒；
  * 16 个一起，一共 6～7 秒，单个最长 5.5 秒。再少就慢了（4 个一起要 12～15 秒）
@@ -106,7 +111,7 @@ async function writeAndCheck(dir: WDir, f: RoundFileLike): Promise<boolean> {
  * 限时按「ms 毫秒里一个都没写完」算，不按单个文件自己用了多久：浏览器写完一个 .js、.html 要等下载安全检查，连不上检查的服务器时
  * （2026-12-17 实测：代理关着）每个都要等 9 秒多，它们在往前走，不是卡住；真卡住的，照旧过 ms 毫秒就停
  */
-async function writeTogether(dir: WDir, files: RoundFileLike[], ms: number): Promise<string | null> {
+async function writeTogether(dir: WDir, files: RoundFileLike[], ms: number, wrote: () => void): Promise<string | null> {
   const writing = new Set<number>(), failed = new Map<number, { error?: unknown }>();
   let next = 0, moved = (): void => undefined;
   for (;;) {
@@ -114,7 +119,7 @@ async function writeTogether(dir: WDir, files: RoundFileLike[], ms: number): Pro
     while (!failed.size && next < files.length && writing.size < WRITE_TOGETHER) {
       const i = next++;
       writing.add(i);
-      void writeAndCheck(dir, files[i]).then((same) => { if (!same) failed.set(i, {}); }, (error) => { failed.set(i, { error }); })
+      void writeAndCheck(dir, files[i]).then((same) => { if (same) wrote(); else failed.set(i, {}); }, (error) => { failed.set(i, { error }); })
         .then(() => { writing.delete(i); moved(); });
     }
     if (!writing.size) break;
@@ -194,9 +199,10 @@ export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolea
  * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是一轮的样子 → 建目录、看它是空的 → 标记文件
  * → 页面抓到的文件（同时写）→ 凭据、说明 → round.json 最后（见 writeOrder）
  * → 自检（带着标记）→ 删标记 → 再看一遍目录正好是这些文件。
- * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left
+ * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left。
+ * onFile：一个文件写完、读回来对上时调一次，给的是到现在写好了几个（导出窗口显示进度用）
  */
-export async function writeRound(parent: WDir, name: string, files: RoundFileLike[], stepMs = STEP_MS, now = Date.now()): Promise<WriteOutcome> {
+export async function writeRound(parent: WDir, name: string, files: RoundFileLike[], stepMs = STEP_MS, now = Date.now(), onFile?: (done: number) => void): Promise<WriteOutcome> {
   const step = <T>(p: Promise<T>, what: string) => withTimeout(p, stepMs, what);
   const bad = notARound(files);
   if (bad) return { ok: false, why: '交来的不是一轮的文件（' + bad + '），一个都没写', timedOut: false, removed: false, left: 'none' };
@@ -207,6 +213,8 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
   let mine = false;
   /** 正在删标记文件（7a 第二轮 L1：这一步超时时它还没返回，过后可能删成，标记在不在说不准） */
   let removingMark = false;
+  let done = 0;
+  const wrote = (): void => onFile?.(++done);
   try {
     out = await step(parent.getDirectoryHandle(name, { create: true }), '建目录 ' + name);
     const before = await step(listNames(out), '看目录是不是空的');
@@ -222,10 +230,11 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
     const order = writeOrder(files);
     const tail = new Set<string>([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
     const page = order.filter((f) => !tail.has(f.name));
-    why = await writeTogether(out, page, stepMs);
+    why = await writeTogether(out, page, stepMs, wrote);
     for (const f of order.filter((x) => tail.has(x.name))) {
       if (why) break;
       if (!(await step(writeAndCheck(out, f), '写 ' + f.name))) why = '写完读回来核对不上：' + f.name;
+      else wrote();
     }
     if (!why) {
       const problems = await step(checkRound(out, files, true), '写完自检');

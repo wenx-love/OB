@@ -68,16 +68,29 @@ export const ONE_PAGE = '这次打开直接返回 200，脚本和请求都在第
 export const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 
 /**
+ * 用户在导出窗口里填的目录名（2026-12-25 起可以改；前后空格由调用方去掉）不能用时说为什么，能用是 null。
+ * 这里查常见的几样；浏览器另有限制的名字，建目录那一步会报出来
+ */
+export function badDirName(name: string): string | null {
+  if (!name) return '目录名不能为空';
+  if (name.search(BAD_NAME_CHARS) >= 0) return '目录名里不能有 < > : " / \\ | ? *';
+  if (name.endsWith('.')) return '目录名不能以点结尾';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) return '「' + name + '」是 Windows 的保留名，换一个';
+  return null;
+}
+
+/**
  * 所选目录下的相对路径、给 iv8 的运行提示。
  * 2026-12-15 用户：导出到本地时不要套那么多子目录 —— 现在直接写在所选目录下面（一轮一个 <host>-<时间> 文件夹），
  * 不再套 js_reverse_cache/ruishu/rounds 三层（原来那样；选的目录本身叫 js_reverse_cache 时也直接写它下面）。
+ * 2026-12-25 目录名可以改了：有空格、括号这类命令行会另作解释的字符时，命令里加引号
  */
 export function exportTarget(rootName: string, dir: string): { subdirs: string[]; rel: string; runIn: string; cmd: string } {
   return {
     subdirs: [],
     rel: dir,
     runIn: rootName + ' 目录',
-    cmd: 'python main.py --round ' + dir,
+    cmd: 'python main.py --round ' + (/^[\p{L}\p{N}._-]+$/u.test(dir) ? dir : '"' + dir + '"'),
   };
 }
 
