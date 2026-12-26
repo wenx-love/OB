@@ -874,10 +874,17 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   }
   // 第 2 段的请求只有名字；名字、路径里出现了 Cookie 原值片段的不记（下面整个 round.json 还会再查一遍）
   const stage2Vals = s2.missing === null ? [...setCookieValues(s2.meta), ...s2.setCookies.map((c) => c.value), ...s2.newCookies.map((c) => c.value)] : [];
-  const protect = [...new Set([...setCookieValues(meta), ...list.map((c) => c.value), ...stage2Vals])].filter((v) => v.length >= 8 && !isHome(v));
+  // 2026-12-26 用户：维普「点击导出这一轮无法导出」。统计脚本把网站域名本身写进 Cookie（__root_domain_v=.cqvip.com），页面地址、
+  // 200.html、请求的主机名里天然就有这一段，老访客一点导出就被拒。整个值就是网站域名里的一段的，不是凭据，不查（种子照样收）
+  let site = '';
+  try { site = '.' + new URL(seed.url).hostname.toLowerCase(); } catch { /* 地址不完整 */ }
+  const secretVals = (vals: string[]): string[] => vals.filter((v) => !(site && site.includes(v.toLowerCase())));
+  const protect = secretVals([...new Set([...setCookieValues(meta), ...list.map((c) => c.value), ...stage2Vals])]).filter((v) => v.length >= 8 && !isHome(v));
   const guard = fragmentWindows(protect);
-  // 不是 412 的：地址的参数里碰巧有 Cookie 原值的一段（都带着当时的时间戳这种），写的时候去掉参数；412 的照旧不导出
-  const addr = (u: string): string => (is412 || !hasAnyFragment(u, guard) ? u : u.replace(/[?#;].*$/s, ''));
+  // 地址的参数里有 Cookie 原值的一段时去掉参数。脚本地址一律这样处理（2026-12-26 维普：时间戳、登录 Cookie 被拼在脚本地址里，
+  // 脚本内容另存成文件，复放用不上那些参数）；页面地址复放要用：不是 412 的去掉参数，412 的照旧不导出
+  const bare = (u: string): string => (hasAnyFragment(u, guard) ? u.replace(/[?#;].*$/s, '') : u);
+  const addr = (u: string): string => (is412 ? u : bare(u));
   // 没有第 2 段、又不是 412 的：接口请求就在这一页里
   const allReqs = s2.missing === null ? s2.requests : (own?.requests ?? []).map(cleanRequest);
   const observed = allReqs.filter((r) => !hasAnyFragment(JSON.stringify(r), guard));
@@ -908,11 +915,11 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     ts: { nsd: ts.nsd, cdChars: ts.cd?.length ?? 0, cdSha256: ts.cd === null ? null : await sha256Hex(ts.cd) },
     metas: rmMetas(seed.html),
     warnings: seeds.warnings,
-    stage1: { html: HTML1, header: HEADER1, scripts: [stage1Script, ...await Promise.all((own1?.scripts ?? []).map((x) => script(x.file, addr(x.url), x.source)))], ...(own1 ? { dropped: own1.dropped.map((x) => ({ ...x, url: addr(x.url) })), truncated: own1.truncated } : {}) },
+    stage1: { html: HTML1, header: HEADER1, scripts: [stage1Script, ...await Promise.all((own1?.scripts ?? []).map((x) => script(x.file, bare(x.url), x.source)))], ...(own1 ? { dropped: own1.dropped.map((x) => ({ ...x, url: bare(x.url) })), truncated: own1.truncated } : {}) },
     stage2: s2.missing !== null ? { state: 'missing', why: s2.missing } : {
       state: 'ok', url: addr(s2.url), html: F.html2, header: F.header2,
-      scripts: await Promise.all(s2.scripts.map((x) => script(x.file, addr(x.url), x.source))),
-      dropped: s2.dropped.map((x) => ({ ...x, url: addr(x.url) })), truncated: s2.truncated,
+      scripts: await Promise.all(s2.scripts.map((x) => script(x.file, bare(x.url), x.source))),
+      dropped: s2.dropped.map((x) => ({ ...x, url: bare(x.url) })), truncated: s2.truncated,
       setCookies: await marks(s2.setCookies), newCookies: await marks(s2.newCookies),
       ...(s2.via.length ? { via: s2.via } : {}),
     },
@@ -922,7 +929,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     ...(added.length ? { addedParams: added } : {}),
     ...(clean(clicked) ? { clickedRequest: clicked } : {}),
   };
-  const header = await seedHeaderText(seed.status, meta, list.map((c) => c.value));
+  const header = await seedHeaderText(seed.status, meta, secretVals(list.map((c) => c.value)));
   const roundText = JSON.stringify(json, null, 2) + '\n';
   // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value。
   // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）也只在这里。接口样例取自 observedRequests 的那一段，值也只在这里（2026-12-17）
@@ -952,7 +959,13 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   };
   const headerLeak = leak(HEADER1, header);
   if (headerLeak) return { ok: false, why: headerLeak };
-  if (hasAnyFragment(roundText, guard)) return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
+  if (hasAnyFragment(roundText, guard)) {
+    // 说清是哪个 Cookie、撞在哪一项（只写名字和字段名，不写值）
+    const hit = [...list, ...(s2.missing === null ? [...s2.setCookies, ...s2.newCookies] : []), ...meta.setCookies]
+      .find((c) => protect.includes(c.value) && hasAnyFragment(roundText, fragmentWindows([c.value])));
+    const at = hit && Object.entries(json).find(([, v]) => hasAnyFragment(JSON.stringify(v) ?? '', fragmentWindows([hit.value])))?.[0];
+    return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上' + (hit && at ? '：Cookie「' + hit.name + '」和 ' + at + ' 里的一段相同' : '，例如值和页面地址、UA 里的某一段相同') + '），不导出' };
+  }
   // 点开的请求头值、接口样例的请求头值只许在 round.secret.json；round.json / 说明.md / 返回头文件里出现了（除去 URL、UA、请求元数据里本来就有的段）就不导出
   const publicMeta = [
     seed.url, ua,
@@ -996,13 +1009,13 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const headerValueLeak1 = headerValueLeak(F.meta, roundText) ?? headerValueLeak(HEADER1, header);
   if (headerValueLeak1) return { ok: false, why: headerValueLeak1 };
   // 412.html、001 的挑战 JS 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；挑战 JS 是 cf 新发现 5）
-  const seedWindows = fragmentWindows(list.map((c) => c.value));
+  const seedWindows = fragmentWindows(secretVals(list.map((c) => c.value)));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
   if (htmlSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + HTML1 + ' 里（' + page + '的响应体本来就带着，改不了）：' + HTML1 + ' 也含凭据，别随目录一起分享');
   const jsSecret = hasAnyFragment(bundle.source, seedWindows);
   if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + bundleFile + ' 里（抓到的挑战 JS 本来就带着，改不了）：' + bundleFile + ' 也含凭据，别随目录一起分享');
   // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）出现在第 1 段原样抓到的文件里：同样标「含凭据」
-  const stage2Windows = fragmentWindows(stage2Vals);
+  const stage2Windows = fragmentWindows(secretVals(stage2Vals));
   const html2In1 = !htmlSecret && hasAnyFragment(seed.html, stage2Windows);
   if (html2In1) notes.push('第 2 段的 Cookie 原值里的一段（8 个字符以上）出现在 ' + HTML1 + ' 里（' + page + '的响应体本来就带着，改不了）：' + HTML1 + ' 也含凭据，别随目录一起分享');
   const js2In1 = !jsSecret && hasAnyFragment(bundle.source, stage2Windows);
@@ -1024,7 +1037,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   await pageScripts(own1?.scripts ?? []);
   if (s2.missing === null) {
     // 2026-12-09 用户：200.headers.txt、200.html 都不许出现原值，出现了不导出（200.html 是原样的，改不了）
-    const header2 = await seedHeaderText(200, s2.meta, stage2Vals);
+    const header2 = await seedHeaderText(200, s2.meta, secretVals(stage2Vals));
     const unmasked2 = setCookieSlots(header2).filter((s) => !s.ok);
     if (unmasked2.length) return { ok: false, why: F.header2 + ' 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked2.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
     const header2Leak = leak(F.header2, header2);
