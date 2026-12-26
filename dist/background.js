@@ -1,5 +1,5 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, x as samePlace$1, y as readText, z as readJsonOf, A as callersOf$1, C as CallFinisher, B as exportedFunctions, D as wasmBytesKey } from "./chunks/wasm-code-f1WF05Mt.js";
-import { a as STAGE2_MAX_BYTES, b as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, d as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, g as PAGE_CAP_COUNT, h as STAGE2_WINDOW_MS } from "./chunks/round-target-Dqn6C3j2.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, l as longText, s as sameLong, h as isJsonType, j as sampleOf, o as observedRequest, k as noHash, r as riverPage, p as parseSetCookie, m as heldBefore, q as stopsBefore, t as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, u as resultExpression, v as readerExpression, x as samePlace$1, y as readText, z as readJsonOf, A as callersOf$1, B as nativeName, C as CallFinisher, D as exportedFunctions, G as wasmBytesKey } from "./chunks/wasm-code-6ptnc5eU.js";
+import { a as STAGE2_MAX_BYTES, d as STAGE2_CAP_BYTES, P as PAGE_CAP_BYTES, f as STAGE2_MAX_SCRIPTS, g as STAGE2_CAP_COUNT, h as PAGE_CAP_COUNT, i as STAGE2_WINDOW_MS } from "./chunks/round-target-BSHv1wsf.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -302,14 +302,14 @@ function ownCallee(text) {
   }
   return [...keys].some((k) => !numbers.has(k));
 }
-const NAME = "[\\w$\\u00a0-\\uffff]+";
-const NAMES = "(?:" + NAME + "\\s*,\\s*)*" + NAME + "\\s*";
-const OPERAND = "(?:#?" + NAME + `|"[^"\\\\
+const NAME$1 = "[\\w$\\u00a0-\\uffff]+";
+const NAMES = "(?:" + NAME$1 + "\\s*,\\s*)*" + NAME$1 + "\\s*";
+const OPERAND = "(?:#?" + NAME$1 + `|"[^"\\\\
 ]*"|'[^'\\\\
 ]*')\\s*`;
 const BINARY = "(?:[=!]==?|=(?![=>])|(?:\\*\\*|<<|>>>?|[+\\-*%^<>]|&(?!&)|\\|(?!\\|))=?|,|(?:in|instanceof)(?![\\w$]))";
 const ONWARD = "(?:\\(\\s*|(?:[!~+\\-]|(?:typeof|void|delete)(?![\\w$]))\\s*|" + OPERAND + "(?:\\.(?!\\.)|" + BINARY + "|(?:\\+\\+|--)\\s*(?=[=!<>*%&|^,i])" + BINARY + ")\\s*)*(?:" + OPERAND + ")?";
-const STRAIGHT = new RegExp(`^\\s*(?:(?:\\{|;|(["'])use \\w+\\1\\s*;|(?:var|let)\\s+` + NAMES + ";|" + NAME + "\\s*:|(?:do|try)\\b|for\\s*\\(\\s*;\\s*;\\s*\\)|while\\s*\\(\\s*(?:1|!0|true)\\s*\\))\\s*)*(?:(?:for\\s*\\(\\s*)?(?:var|let|const)\\s+" + NAMES + "=\\s*|for\\s*\\(\\s*;\\s*|(?:if|switch|with|while)\\s*\\(\\s*|(?:return|throw)\\b\\s*)?" + ONWARD + "$");
+const STRAIGHT = new RegExp(`^\\s*(?:(?:\\{|;|(["'])use \\w+\\1\\s*;|(?:var|let)\\s+` + NAMES + ";|" + NAME$1 + "\\s*:|(?:do|try)\\b|for\\s*\\(\\s*;\\s*;\\s*\\)|while\\s*\\(\\s*(?:1|!0|true)\\s*\\))\\s*)*(?:(?:for\\s*\\(\\s*)?(?:var|let|const)\\s+" + NAMES + "=\\s*|for\\s*\\(\\s*;\\s*|(?:if|switch|with|while)\\s*\\(\\s*|(?:return|throw)\\b\\s*)?" + ONWARD + "$");
 function reachedFirst(src, from, at) {
   return from >= 0 && at >= from && at - from <= 400 && STRAIGHT.test(src.slice(from, at).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " "));
 }
@@ -584,7 +584,7 @@ function paramsOf(src, fn) {
   if (code === null || code.includes("\\")) return null;
   const names = /* @__PURE__ */ new Set();
   let depth = 0, value = -1;
-  for (const m of code.matchAll(new RegExp(NAME + "|=>|[=!<>]=+|[()\\[\\]{},=]", "g"))) {
+  for (const m of code.matchAll(new RegExp(NAME$1 + "|=>|[=!<>]=+|[()\\[\\]{},=]", "g"))) {
     const t = m[0];
     if ("([{".includes(t)) depth++;
     else if (")]}".includes(t)) {
@@ -603,7 +603,7 @@ function asyncOnly(src, fn) {
   const t1 = backToken(src, fn), t2 = t1 && backToken(src, t1.s);
   return t1?.text !== "*" && t2?.text !== "*";
 }
-const PLAIN = `\\{|;|(["'])use \\w+\\1\\s*;|(?:var|let)\\s+` + NAMES + ";|" + NAME + "\\s*:|try\\b";
+const PLAIN = `\\{|;|(["'])use \\w+\\1\\s*;|(?:var|let)\\s+` + NAMES + ";|" + NAME$1 + "\\s*:|try\\b";
 const LEAD = "(?:" + PLAIN + "|do\\b|for\\s*\\(\\s*;\\s*;\\s*\\)|while\\s*\\(\\s*(?:1|!0|true)\\s*\\))\\s*";
 const FOR_HEAD = new RegExp("^\\s*(?:" + LEAD + ")*for\\s*(?:await\\s*)?\\(");
 const LOOP_LEAD = /(?<![\w$.])(?:do(?![\w$])|while\s*\(|for\s*\(\s*;)/;
@@ -656,7 +656,7 @@ function firstPlace(src, from, places) {
   return { i: j, sure: onward(src, start, places[j]), loop };
 }
 const PLAIN_LEAD = new RegExp("^\\s*(?:(?:" + PLAIN + ")\\s*)*");
-const NESTED_STATEMENT = new RegExp("^(?:(?:if|try|switch|with|function|class|async|let|const|var)(?![\\w$])|" + NAME + "\\s*:)");
+const NESTED_STATEMENT = new RegExp("^(?:(?:if|try|switch|with|function|class|async|let|const|var)(?![\\w$])|" + NAME$1 + "\\s*:)");
 function loopEnd(src, i, depth = 0) {
   const word = /^(?:do|while|for)(?![\w$])/.exec(src.slice(i, i + 6))?.[0];
   if (!word || depth > 8) return -1;
@@ -967,7 +967,7 @@ const ASSIGN_MAX = 2e5;
 const STORE = "\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])", STEP = "(?:\\+\\+|--)";
 const MUTATE = "\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set)\\s*\\(";
 const ARGUMENTS = /(?<![\w$]|(?<!\.\.)\.\s*)arguments(?![\w$])/g, ARGUMENTS_READ = new RegExp("(?<![\\w$]|\\.\\s*)(?<!" + STEP + "\\s*)(?<!delete\\s+)arguments\\s*(?:\\.\\s*length(?![\\w$])|\\[[^\\[\\]]*\\])(?!" + STORE + "|\\s*" + STEP + ")|\\.\\s*apply\\s*\\([^()]*,\\s*arguments\\s*\\)|\\.\\s*slice\\s*\\.\\s*call\\s*\\(\\s*arguments(?![\\w$])|(?:\\.\\.\\.|(?<![\\w$.])of\\s)\\s*arguments\\s*\\)", "g");
-const NESTED_FUNCTION = new RegExp("(?<![\\w$\\u0080-\\uffff]|\\.\\s*)function(?![\\w$\\u0080-\\uffff])\\s*\\*?\\s*(?:" + NAME + "\\s*)?\\(", "g");
+const NESTED_FUNCTION = new RegExp("(?<![\\w$\\u0080-\\uffff]|\\.\\s*)function(?![\\w$\\u0080-\\uffff])\\s*\\*?\\s*(?:" + NAME$1 + "\\s*)?\\(", "g");
 function ownArgumentsOnly(code) {
   let out = "", done = 0;
   NESTED_FUNCTION.lastIndex = 0;
@@ -982,7 +982,7 @@ function ownArgumentsOnly(code) {
 }
 let lastCode = null;
 function mayAssign(src, fn, from, end, name) {
-  if (end - from > ASSIGN_MAX || !new RegExp("^" + NAME + "(?:\\.|$)").test(name)) return true;
+  if (end - from > ASSIGN_MAX || !new RegExp("^" + NAME$1 + "(?:\\.|$)").test(name)) return true;
   if (lastCode?.src !== src || lastCode.fn !== fn || lastCode.from !== from || lastCode.end !== end) {
     const head = fn >= 0 && fn < from ? codeOnly(src, fn, from + (src[from] === "{" ? 0 : src[from - 1] === "{" ? -1 : 0)) : null;
     const plainHead = head !== null && !/=>|(?<![\w$.])(?:function|class)(?![\w$])|\)\s*\{/.test(head.replace(/=>[\s(]*$/, ""));
@@ -1024,11 +1024,11 @@ function mayAssign(src, fn, from, end, name) {
 }
 function paramNames(src, fn, from) {
   const head = fn >= 0 && fn < from ? codeOnly(src, fn, from + (src[from] === "{" ? 0 : src[from - 1] === "{" ? -1 : 0)) : null;
-  const m = head === null ? null : new RegExp("^(?:async(?![\\w$\\u00a0-\\uffff]))?\\s*(?:\\(([^()]*)\\)|(" + NAME + "))\\s*(?:=>\\s*)?$").exec(head);
+  const m = head === null ? null : new RegExp("^(?:async(?![\\w$\\u00a0-\\uffff]))?\\s*(?:\\(([^()]*)\\)|(" + NAME$1 + "))\\s*(?:=>\\s*)?$").exec(head);
   if (!m) return null;
   const list = (m[1] ?? m[2]).split(",").map((x) => x.trim());
   if (!list[list.length - 1]) list.pop();
-  return list.every((x) => new RegExp("^" + NAME + "$").test(x)) ? list : null;
+  return list.every((x) => new RegExp("^" + NAME$1 + "$").test(x)) ? list : null;
 }
 function shapeOf(src, fn, end) {
   if (!(fn >= 0 && end > fn && end <= src.length)) return null;
@@ -3654,16 +3654,16 @@ class CallRecorder {
   frameValues(scan2, got) {
     const out = [];
     const seen = /* @__PURE__ */ new Set();
-    const add = (name, s) => {
+    const add2 = (name, s) => {
       if (s.length && s.length <= 2e4 && !seen.has(s) && out.length < 16) {
         seen.add(s);
         out.push({ name, frame: scan2.index, s });
       }
     };
-    (Array.isArray(scan2.args) ? scan2.args : got[scan2.args.list] ?? []).forEach((s, i) => add("arguments[" + i + "]", s));
+    (Array.isArray(scan2.args) ? scan2.args : got[scan2.args.list] ?? []).forEach((s, i) => add2("arguments[" + i + "]", s));
     for (const st of scan2.steps) {
-      if ("s" in st) add(st.name, st.s);
-      else (got[st.list] ?? []).forEach((x, i) => add(st.name + "[" + i + "]", x));
+      if ("s" in st) add2(st.name, st.s);
+      else (got[st.list] ?? []).forEach((x, i) => add2(st.name + "[" + i + "]", x));
     }
     return out;
   }
@@ -6854,6 +6854,12 @@ class ManualCapture {
     if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
     return out;
   }
+  /** 这次暂停的第 frameIndex 帧；alive：还停在这一次上 */
+  frameAt(frameIndex, pauseId) {
+    if (pauseId !== this.pauseSeq) return { error: STALE_PAUSE };
+    const p = this.pick(frameIndex);
+    return p.frame ? { callFrameId: p.frame.callFrameId, alive: () => this.pauseSeq === pauseId } : { error: p.error ?? NOT_PAUSED };
+  }
   /**
    * 在指定 callFrameId 中求值表达式（不 resume，不 step）
    */
@@ -8123,6 +8129,396 @@ class CallWatcher {
     }));
   }
 }
+const TYPED = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
+const ROOTS = [
+  "Object",
+  "Function",
+  "Array",
+  "String",
+  "Number",
+  "Boolean",
+  "Symbol",
+  "BigInt",
+  "Math",
+  "JSON",
+  "Reflect",
+  "Date",
+  "RegExp",
+  "Error",
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "WeakRef",
+  "Promise",
+  "Proxy",
+  "ArrayBuffer",
+  "DataView",
+  "Atomics",
+  ...TYPED,
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "encodeURI",
+  "encodeURIComponent",
+  "decodeURI",
+  "decodeURIComponent",
+  "escape",
+  "unescape",
+  "eval"
+];
+const byName = /* @__PURE__ */ new Map();
+const BUILTIN_OBJECTS = [{ keys: ["globalThis"] }];
+const isObject = (v) => typeof v === "object" && v !== null || typeof v === "function";
+function add(keys, v) {
+  if (typeof v === "function") {
+    const list = byName.get(v.name) ?? [];
+    list.push({ keys });
+    byName.set(v.name, list);
+  } else if (isObject(v)) BUILTIN_OBJECTS.push({ keys });
+}
+function addMembers(at, o, inherited) {
+  for (let p = o; p && p !== Object.prototype && p !== Function.prototype; p = inherited ? Object.getPrototypeOf(p) : null) {
+    for (const k of Reflect.ownKeys(p)) {
+      const v = Object.getOwnPropertyDescriptor(p, k)?.value, key = typeof k === "string" ? k : /^Symbol\(Symbol\.(\w+)\)$/.exec(String(k))?.[1];
+      if (typeof v === "function" && key && k !== "constructor") add([...at, typeof k === "string" ? k : "@@" + key], v);
+    }
+  }
+}
+for (const root of ROOTS) {
+  const v = globalThis[root];
+  if (!isObject(v)) continue;
+  add([root], v);
+  addMembers([root], v, false);
+  const proto = v.prototype;
+  if (typeof v === "function" && isObject(proto)) {
+    if (typeof proto === "object") BUILTIN_OBJECTS.push({ keys: [root, "prototype"] });
+    addMembers([root, "prototype"], proto, TYPED.includes(root));
+  }
+}
+for (const p of Object.getOwnPropertyNames(Object.prototype)) {
+  const v = Object.getOwnPropertyDescriptor(Object.prototype, p)?.value;
+  if (typeof v === "function" && p !== "constructor") add(["Object", "prototype", p], v);
+}
+for (const p of ["apply", "bind", "call", "toString"]) add(["Function", "prototype", p], Function.prototype[p]);
+const builtinNamed = (name) => byName.get(name) ?? [];
+const pathCode = (p) => p.keys.map((k, i) => k.startsWith("@@") ? "[Symbol." + k.slice(2) + "]" : (i ? "." : "") + k).join("");
+const HOST = { Window: "window", HTMLDocument: "document", Document: "document", Navigator: "navigator", Location: "location", Screen: "screen", History: "history", Performance: "performance", Crypto: "crypto" };
+const VARS_MAX = 4e3, JSON_MAX = 4e6, ENTRIES_MAX = 5e3;
+const SAME = "function (lists, ...xs) { var out = [], k, i, j, hit, n, at = 0; for (k = 0; k < lists.length; k++) { n = lists[k][1]; for (i = lists[k][0]; i < n; i++) { hit = -1; for (j = 0; j < i; j++) if (xs[at + j] === xs[at + i]) { hit = j; break; } out[out.length] = hit; } at += n; } return out; }";
+const AT_PATH = 'function (paths) { var i, j, o, k; for (i = 0; i < paths.length; i++) { o = globalThis; for (j = 0; j < paths[i].length && o !== undefined && o !== null; j++) { k = paths[i][j]; o = o[k[0] === "@" ? Symbol[k.slice(2)] : k]; } if (o === this) return i; } return -1; }';
+const ALL_AT = "function (paths, ...xs) { var out = [], at = [], i, j, o; for (i = 0; i < paths.length; i++) { o = globalThis; for (j = 0; j < paths[i].length && o !== undefined && o !== null; j++) o = o[paths[i][j]]; at[at.length] = o; } for (i = 0; i < xs.length; i++) { o = -1; for (j = 0; j < at.length; j++) if (at[j] === xs[i]) { o = j; break; } out[out.length] = o; } return out; }";
+const FROM_SCOPES = 'function (lists, ...xs) { var out = [], s, k, i, j, has; for (k = 0; k < xs.length; k++) { s = xs[k]; for (i = 0; i < lists[k].length; i++) { has = false; for (j = 0; j < s.length; j++) if (s[j].description !== "Global" && lists[k][i] in s[j].object) { has = true; out[out.length] = 1; out[out.length] = s[j].object[lists[k][i]]; break; } if (!has) { out[out.length] = 0; out[out.length] = 0; } } } return out; }';
+const NAME = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+const namesExpr = (names) => "[" + names.map((n) => n === "this" ? "1, this" : "typeof " + n + ' === "undefined" ? ' + JSON.stringify(n) + " in globalThis ? 1 : 0 : 1, typeof " + n + ' === "undefined" ? void 0 : ' + n).join(", ") + "]";
+const messageOf = (r) => String(r.exceptionDetails?.exception?.description || r.exceptionDetails?.text || "求值出错");
+const reasonOf = (text) => text.includes("Possible side-effect in debug-evaluate") ? "refused" : /is not defined/.test(text) ? "unbound" : text.split("\n")[0].slice(0, 160);
+class LiveReader {
+  constructor(send, frame) {
+    this.send = send;
+    this.frame = frame;
+  }
+  at = null;
+  seq = 0;
+  /** 同一次读取里的几问依次做：编号是一起编的 */
+  queue = Promise.resolve();
+  run(op) {
+    const p = this.queue.then(() => this.answer(op));
+    this.queue = p;
+    return p;
+  }
+  async answer(op) {
+    try {
+      if (op.op === "close") {
+        if (this.at?.id === op.id) this.release();
+        return { ok: true, id: op.id };
+      }
+      if (op.op === "open") {
+        this.release();
+        const frame = this.frame(op.frameIndex, op.pauseId);
+        if ("error" in frame) return { ok: false, error: frame.error };
+        const id = ++this.seq, s2 = this.at = { id, group: "ob-recover-live-" + id, frame, objs: [], buckets: /* @__PURE__ */ new Map(), seen: /* @__PURE__ */ new Map(), globals: /* @__PURE__ */ new Map(), dataFn: op.dataFn };
+        const got = [];
+        for (const e of op.exprs) got.push(await this.inFrame(s2, e));
+        const values = await this.intern(s2, got);
+        if (!frame.alive()) {
+          this.release();
+          return { ok: false, error: "暂停已经变了，请重新选中" };
+        }
+        return { ok: true, id, values };
+      }
+      const s = this.at;
+      if (!s || s.id !== op.id) return { ok: false, error: "这次读取已经结束了" };
+      const reply = await this.read(s, op.ask);
+      return s.frame.alive() ? { ok: true, id: s.id, reply } : { ok: false, error: "读到一半，页面继续运行了" };
+    } catch (e) {
+      return { ok: false, error: String(e?.message ?? e).slice(0, 200) };
+    }
+  }
+  /** 放掉取到的对象，页面才能回收它们 */
+  release() {
+    const s = this.at;
+    this.at = null;
+    if (s) this.send("Runtime.releaseObjectGroup", { objectGroup: s.group }).catch(() => {
+    });
+  }
+  async inFrame(s, expression) {
+    let r;
+    try {
+      r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId: s.frame.callFrameId, expression, objectGroup: s.group, silent: true, throwOnSideEffect: true });
+    } catch (e) {
+      return { no: reasonOf(String(e?.message ?? e)) };
+    }
+    return r.exceptionDetails ? { no: reasonOf(messageOf(r)) } : r.result;
+  }
+  async call(s, objectId, fn, args, byValue) {
+    let r;
+    try {
+      r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: fn, arguments: args, objectGroup: s.group, returnByValue: byValue, silent: true, throwOnSideEffect: true });
+    } catch (e) {
+      return { no: reasonOf(String(e?.message ?? e)) };
+    }
+    return r.exceptionDetails ? { no: reasonOf(messageOf(r)) } : { value: byValue ? r.result?.value : r.result };
+  }
+  /** 数组（或者 V8 列作用域的那种）里的各项 */
+  async items(objectId) {
+    const r = await this.send("Runtime.getProperties", { objectId, ownProperties: true });
+    return (r.result ?? []).filter((p) => /^\d+$/.test(p.name) && p.value).sort((a, b) => Number(a.name) - Number(b.name)).map((p) => p.value);
+  }
+  // ── 编号 ──
+  async intern(s, remotes) {
+    const out = [], groups = /* @__PURE__ */ new Map();
+    remotes.forEach((r, i) => {
+      if (!r || r.no !== void 0) {
+        out[i] = { no: r?.no ?? "没有读到" };
+        return;
+      }
+      if (r.objectId && r.type !== "symbol") {
+        const was = s.seen.get(r);
+        if (was !== void 0) {
+          out[i] = { ref: was };
+          return;
+        }
+        const key = [r.type, r.subtype ?? "", r.className ?? "", r.description ?? ""].join("|");
+        groups.set(key, [...groups.get(key) ?? [], { at: i, remote: r }]);
+        return;
+      }
+      out[i] = { code: r.type === "undefined" ? "undefined" : r.unserializableValue ?? (r.type === "symbol" ? symbolCode(r.description) : r.subtype === "null" ? "null" : JSON.stringify(r.value)) };
+    });
+    const all = [...groups].map(([key, list]) => ({ key, list, known: s.buckets.get(key) ?? [] })), many = all.filter((g) => g.known.length + g.list.length > 1);
+    let same = [], next = 0;
+    if (many.length) {
+      const r = await this.call(s, many[0].list[0].remote.objectId, SAME, [{ value: many.map((g) => [g.known.length, g.known.length + g.list.length]) }, ...many.flatMap((g) => [...g.known.map((k) => ({ objectId: s.objs[k].objectId })), ...g.list.map((x) => ({ objectId: x.remote.objectId }))])], true);
+      if ("no" in r || !Array.isArray(r.value)) throw new Error("比不出页面里的几个对象是不是同一个" + ("no" in r ? "：" + r.no : ""));
+      same = r.value;
+    }
+    for (const { key, list, known } of all) {
+      const refs = [...known], compared = known.length + list.length > 1;
+      for (const x of list) {
+        const hit = compared ? same[next++] : -1;
+        let ref = hit >= 0 ? refs[hit] : -1;
+        if (ref < 0) {
+          ref = s.objs.length;
+          s.objs.push({ objectId: x.remote.objectId, remote: x.remote });
+          known.push(ref);
+        }
+        refs.push(ref);
+        s.seen.set(x.remote, ref);
+        out[x.at] = { ref };
+      }
+      s.buckets.set(key, known);
+    }
+    return out;
+  }
+  props(s, ref) {
+    const o = s.objs[ref];
+    return o.props ??= this.send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true }).then((r) => ({ result: (r.result ?? []).filter((p) => p.isOwn !== false), internal: r.internalProperties ?? [] }));
+  }
+  /** 这几个对象的原型（up）认好 */
+  async ups(s, refs) {
+    const fresh = [...new Set(refs)].filter((r) => s.objs[r].up === void 0);
+    if (!fresh.length) return;
+    const protos = await Promise.all(fresh.map((r) => this.inner(s, r, "[[Prototype]]"))), got = await this.intern(s, protos.map((p) => p?.objectId ? p : null));
+    fresh.forEach((r, i) => {
+      s.objs[r].up = got[i].ref ?? null;
+    });
+  }
+  async inner(s, ref, name) {
+    return (await this.props(s, ref)).internal.find((p) => p.name === name)?.value;
+  }
+  // ── 是什么 ──
+  async nodes(s, refs) {
+    const fresh = [...new Set(refs)].filter((r) => !s.objs[r].node), objects = fresh.filter((r) => s.objs[r].remote.type !== "function");
+    if (objects.length) {
+      const r = await this.call(s, s.objs[objects[0]].objectId, ALL_AT, [{ value: BUILTIN_OBJECTS.map((p) => p.keys) }, ...objects.map((x) => ({ objectId: s.objs[x].objectId }))], true);
+      if (!("no" in r) && Array.isArray(r.value)) objects.forEach((x, i) => {
+        const p = BUILTIN_OBJECTS[r.value[i]];
+        if (p) s.objs[x].node = p.keys[0] === "globalThis" ? { kind: "host", name: "window", cls: "Window" } : { kind: "builtin", path: pathCode(p) };
+      });
+    }
+    await this.ups(s, objects.filter((r) => !s.objs[r].node && !s.objs[r].remote.subtype));
+    for (const ref of fresh) await this.node(s, ref);
+    return refs.map((r) => s.objs[r].node);
+  }
+  async node(s, ref, depth = 0) {
+    const o = s.objs[ref];
+    return o.node ??= o.remote.type === "function" ? await this.fnNode(s, ref) : await this.objectNode(s, ref, depth);
+  }
+  async fnNode(s, ref) {
+    const { remote, objectId } = s.objs[ref], source = String(remote.description ?? ""), name = nativeName(source);
+    if (remote.subtype === "proxy") return { kind: "object", cls: "Proxy", sub: "proxy" };
+    if (name === null) {
+      const at = await this.inner(s, ref, "[[FunctionLocation]]");
+      return { kind: "fn", source, at: at?.value ?? null };
+    }
+    const target = await this.inner(s, ref, "[[TargetFunction]]");
+    if (target) {
+      const args = await this.inner(s, ref, "[[BoundArgs]]"), [t, self, ...rest] = await this.intern(s, [target, await this.inner(s, ref, "[[BoundThis]]") ?? { type: "undefined" }, ...args?.objectId ? await this.items(args.objectId) : []]);
+      return { kind: "bound", target: t, self, args: rest };
+    }
+    const known = builtinNamed(name), own = NAME.test(name) && !known.some((p) => p.keys.length === 1 && p.keys[0] === name) ? [{ keys: [name] }] : [], paths = [...known, ...own];
+    const r = paths.length ? await this.call(s, objectId, AT_PATH, [{ value: paths.map((p) => p.keys) }], true) : { value: -1 }, hit = "no" in r ? void 0 : paths[r.value];
+    if (hit && known.includes(hit)) return { kind: "builtin", path: pathCode(hit) };
+    if (hit) return { kind: "host", name, cls: "Function" };
+    return known.length === 1 ? { kind: "builtin", path: pathCode(known[0]) } : { kind: "host", name: null, cls: name || "Function" };
+  }
+  async objectNode(s, ref, depth) {
+    const { remote, objectId } = s.objs[ref], cls = String(remote.className ?? ""), sub = String(remote.subtype ?? "");
+    if (sub === "node") return { kind: "host", name: HOST[cls] ?? null, cls };
+    if (sub === "regexp") return { kind: "code", code: String(remote.description) };
+    if (sub === "date") {
+      const r = await this.call(s, objectId, "function () { return +this; }", [], true);
+      return "no" in r ? { kind: "object", cls, sub } : { kind: "code", code: "new Date(" + (r.value ?? "NaN") + ")" };
+    }
+    if (sub) return { kind: "object", cls, sub };
+    if (depth < 12) {
+      const { result } = await this.props(s, ref), made = result.find((p) => p.name === "constructor")?.value;
+      const native = made?.type === "function" ? nativeName(String(made.description ?? "")) : null;
+      if (native && !builtinNamed(native).some((p) => p.keys.length === 1)) return { kind: "host", name: HOST[cls] ?? null, cls: native };
+      await this.ups(s, [ref]);
+      const proto = s.objs[ref].up;
+      if (proto != null) {
+        const [up] = await this.nodes(s, [proto]);
+        if (up.kind === "host") return { kind: "host", name: HOST[cls] ?? null, cls };
+      }
+    }
+    return { kind: "object", cls, sub };
+  }
+  // ── 闭包、全局、属性 ──
+  /** 每个函数的闭包里这些名字现在的值；闭包里没有的看全局 */
+  async vars(s, asks) {
+    const out = asks.map((a) => ({ remotes: a.names.map(() => null), global: a.names.map(() => false) })), scopes = await Promise.all(asks.map((a) => a.names.length ? this.inner(s, a.ref, "[[Scopes]]") : null));
+    const left = [], miss = (a, i) => {
+      const name = asks[a].names[i];
+      if (NAME.test(name)) left.push({ a, i, name });
+      else out[a].remotes[i] = { no: "unbound" };
+    };
+    const read = async (some) => {
+      if (!some.length) return;
+      const r = await this.call(s, scopes[some[0]].objectId, FROM_SCOPES, [{ value: some.map((a) => asks[a].names) }, ...some.map((a) => ({ objectId: scopes[a].objectId }))], false);
+      if ("no" in r) {
+        if (some.length === 1) out[some[0]].remotes.fill(r);
+        else for (const a of some) await read([a]);
+        return;
+      }
+      const got = await this.items(r.value.objectId);
+      let k = 0;
+      for (const a of some) asks[a].names.forEach((_, i) => {
+        if (got[k]?.value === 1) out[a].remotes[i] = got[k + 1];
+        else miss(a, i);
+        k += 2;
+      });
+    };
+    await read(asks.flatMap((_, a) => scopes[a]?.objectId ? [a] : []));
+    asks.forEach((x, a) => {
+      if (!scopes[a]?.objectId) x.names.forEach((_, i) => miss(a, i));
+    });
+    const fresh = [...new Set(left.map((x) => x.name))].filter((n) => !s.globals.has(n));
+    if (fresh.length) await this.globals(s, s.objs[asks[left[0].a].ref].objectId, fresh);
+    for (const x of left) {
+      out[x.a].remotes[x.i] = s.globals.get(x.name);
+      out[x.a].global[x.i] = !("no" in s.globals.get(x.name)) || s.globals.get(x.name).no === "unbound";
+    }
+    return out;
+  }
+  async globals(s, objectId, names) {
+    const g = await this.call(s, objectId, "function () { return " + namesExpr(names) + "; }", [], false);
+    if ("no" in g) {
+      if (names.length === 1) s.globals.set(names[0], g);
+      else for (const n of names) await this.globals(s, objectId, [n]);
+      return;
+    }
+    const list = await this.items(g.value.objectId);
+    names.forEach((n, k) => s.globals.set(n, list[k * 2]?.value === 1 ? list[k * 2 + 1] : { no: "unbound" }));
+  }
+  async frameNames(s, names) {
+    if (!names.length) return [];
+    const r = await this.inFrame(s, namesExpr(names));
+    if (r.no !== void 0) return names.length === 1 ? [r] : (await Promise.all(names.map((n) => this.frameNames(s, [n])))).flat();
+    const list = await this.items(r.objectId);
+    return names.map((_, i) => list[i * 2]?.value === 1 ? list[i * 2 + 1] : { no: "unbound" });
+  }
+  async propsOf(s, asks) {
+    const own = await Promise.all(asks.map((a) => this.props(s, a.ref))), raw = asks.map(() => []);
+    let look = asks.flatMap((a, k) => (a.keys ?? []).map((key, i) => ({ k, i, key, at: a.ref })));
+    asks.forEach((a, k) => {
+      if (!a.keys) raw[k] = own[k].result.map((p) => ({ p, holder: a.ref }));
+    });
+    for (let up = 0; up < 20 && look.length; up++) {
+      const at = new Map(await Promise.all([...new Set(look.map((x) => x.at))].map(async (r) => [r, new Map((await this.props(s, r)).result.filter((p) => !p.symbol).map((p) => [String(p.name), p]))])));
+      look = look.filter((x) => {
+        const p = at.get(x.at).get(x.key);
+        if (p) raw[x.k][x.i] = { p, holder: x.at };
+        return !p;
+      });
+      await this.ups(s, look.map((x) => x.at));
+      look = look.flatMap((x) => {
+        const to = s.objs[x.at].up;
+        return to == null ? [] : [{ ...x, at: to }];
+      });
+    }
+    const none = { type: "undefined" }, found = raw.map((r) => r.filter(Boolean));
+    await this.ups(s, asks.map((a) => a.ref));
+    const vals = await this.intern(s, found.flatMap((r) => r.flatMap(({ p }) => [p.value ?? none, p.get ?? none, p.set ?? none])));
+    let n = 0;
+    return asks.map((a, k) => ({
+      proto: s.objs[a.ref].up == null ? { code: own[k].internal.some((x) => x.name === "[[Prototype]]") ? "null" : "undefined" } : { ref: s.objs[a.ref].up },
+      props: found[k].map(({ p, holder }) => {
+        const [value, get, set] = [vals[n++], vals[n++], vals[n++]], out = { key: String(p.name), enumerable: !!p.enumerable, ...p.symbol ? { symbol: symbolCode(p.symbol.description) } : {} };
+        return { ...out, holder, ...p.get || p.set ? { get, set } : { value } };
+      })
+    }));
+  }
+  async read(s, ask) {
+    const names = await this.intern(s, await this.frameNames(s, ask.names ?? [])), nodes = await this.nodes(s, ask.nodes ?? []);
+    const vars = [];
+    const got = await this.vars(s, (ask.vars ?? []).slice(0, VARS_MAX)), flat = await this.intern(s, got.flatMap((g) => g.remotes));
+    let k = 0;
+    for (const g of got) vars.push(g.remotes.map((_, i) => ({ ...flat[k++], ...g.global[i] ? { global: true } : {} })));
+    const props = await this.propsOf(s, ask.props ?? []), data = [], entries = [];
+    for (const ref of ask.data ?? []) {
+      const r = await this.call(s, s.objs[ref].objectId, s.dataFn, [], true);
+      data.push("no" in r || typeof r.value !== "string" || r.value.length > JSON_MAX ? null : r.value);
+    }
+    for (const ref of ask.entries ?? []) {
+      const r = await this.call(s, s.objs[ref].objectId, "function () { var out = []; if (this.size > " + ENTRIES_MAX + ") return null; this.forEach(function (v, k) { out[out.length] = k; out[out.length] = v; }); return out; }", [], false);
+      entries.push("no" in r || !r.value?.objectId ? null : await this.intern(s, await this.items(r.value.objectId)));
+    }
+    return { names, nodes, vars, props, data, entries };
+  }
+}
+function symbolCode(description) {
+  const text = /^Symbol\((.*)\)$/s.exec(String(description ?? ""))?.[1] ?? "";
+  return /^Symbol\.\w+$/.test(text) ? text : "Symbol(" + JSON.stringify(text) + ")";
+}
 const panelPorts = /* @__PURE__ */ new Map();
 const scriptCollectors = /* @__PURE__ */ new Map();
 const tinyScripts = /* @__PURE__ */ new Map();
@@ -8234,6 +8630,15 @@ function getOrCreateWatcher(tabId) {
   }
   return cw;
 }
+const liveReaders = /* @__PURE__ */ new Map();
+function getOrCreateLiveReader(tabId) {
+  let lr = liveReaders.get(tabId);
+  if (!lr) {
+    lr = new LiveReader((method, params) => sendCommand(tabId, method, params), (frameIndex, pauseId) => getOrCreateManualCapture(tabId).frameAt(frameIndex, pauseId));
+    liveReaders.set(tabId, lr);
+  }
+  return lr;
+}
 function wasmScriptReported(tabId, scriptId) {
   try {
     callRecorders.get(tabId)?.onWasmScript(scriptId);
@@ -8315,6 +8720,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetTiny(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
+  liveReaders.delete(tabId);
   vmTracers.get(tabId)?.reset("标签页已关闭");
   vmTracers.delete(tabId);
   callRecorders.get(tabId)?.reset("标签页已关闭");
@@ -8562,6 +8968,11 @@ async function handlePanelCommand(msg, port) {
       case "manual-capture-watch-call": {
         const data = await getOrCreateWatcher(msg.tabId).start(msg.spec);
         port.postMessage({ type: "manual-capture-watch-call-response", ok: true, data });
+        break;
+      }
+      case "manual-capture-live": {
+        const data = await getOrCreateLiveReader(msg.tabId).run(msg.op);
+        port.postMessage({ type: "manual-capture-live-response", ok: true, data });
         break;
       }
       case "manual-capture-finish-cancel": {
